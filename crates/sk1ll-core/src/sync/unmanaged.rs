@@ -2,6 +2,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::*;
+use skill::{observe_skill, refuse_source_marker};
+use swap::{Displace, remove_displacing};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Location {

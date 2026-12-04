@@ -1,6 +1,7 @@
 //! What sync placed where: the Item ID and provenance of each skill and
-//! rule file it placed, and what it last wrote to a block instructions
-//! file it created. Kept in the recovery area's state directory
+//! rule file it placed, and the store that also keeps what it last wrote
+//! to a block instructions file it created (see [`super::instructions`]).
+//! Kept in the recovery area's state directory
 //! (`.placements`, see [`crate::recovery::root`]), where they always were:
 //! recovery tags each entry it sets aside with the record of what was
 //! placed there, so Adopt finds the item it came from.
@@ -14,7 +15,7 @@ pub(crate) struct PlacementId {
     pub(crate) provenance: Provenance,
 }
 
-fn placement_path(kind: Kind, dest: &Path) -> Result<PathBuf> {
+pub(super) fn placement_path(kind: Kind, dest: &Path) -> Result<PathBuf> {
     use sha2::{Digest, Sha256};
     let absolute = std::path::absolute(dest).at(dest)?;
     let digest = Sha256::digest(crate::git::path_bytes(&absolute));
@@ -35,7 +36,7 @@ fn placement_record(repo: &Repo, source: Option<&Path>, id: Option<&ItemId>) -> 
         .transpose()
 }
 
-fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
+pub(super) fn write_record<T: Serialize>(path: &Path, record: &T) -> Result<()> {
     crate::recovery::make_private_dirs(path.parent().unwrap())?;
     let bytes = serde_json::to_vec(record).map_err(|e| Error::Invalid(e.to_string()))?;
     crate::config_file::replace_private(path, &bytes)
@@ -87,48 +88,7 @@ pub(super) fn settle_placement(kind: Kind, dest: &Path, made: bool) -> Result<()
     remove_if_there(&pending)
 }
 
-/// What sync last wrote to a block instructions file it created: the
-/// hash of the whole text, and the file it published: its identity and
-/// payload fingerprint (bytes and mode).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CreatedBlock {
-    pub(crate) written: String,
-    pub(crate) file: FileId,
-    pub(crate) payload: String,
-}
-
-impl CreatedBlock {
-    /// Whether `path` is still the very file sync published (its
-    /// identity), whatever it holds now.
-    pub(super) fn same_file(&self, path: &Path) -> Result<bool> {
-        Ok(rule_identity(path)? == Some(self.file))
-    }
-
-    /// Whether `path` is still the very file sync published, unchanged.
-    pub(super) fn is(&self, path: &Path) -> Result<bool> {
-        Ok(rule_identity(path)? == Some(self.file)
-            && crate::recovery::fingerprint(Kind::Instructions, path)?.as_deref() == Some(self.written.as_str())
-            && hash_payload(path)? == self.payload)
-    }
-}
-
-/// What sync last wrote to the block instructions file at `dest`, if
-/// sync created it (see [`record_created_block`]).
-pub(super) fn created_block(dest: &Path) -> Result<Option<CreatedBlock>> {
-    read_placement::<CreatedBlock>(&placement_path(Kind::Instructions, dest)?)
-}
-
-/// Records that sync created the block instructions file at `dest`
-/// and last published `created` there; `None` forgets it, for good.
-pub(super) fn record_created_block(dest: &Path, created: Option<&CreatedBlock>) -> Result<()> {
-    let path = placement_path(Kind::Instructions, dest)?;
-    match created {
-        Some(created) => write_record(&path, created),
-        None => remove_if_there(&path),
-    }
-}
-
-fn read_placement<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+pub(super) fn read_placement<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     crate::config_file::read_text(path, false)?
         .map(|text| {
             serde_json::from_str::<T>(&text)
