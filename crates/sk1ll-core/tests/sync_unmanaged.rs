@@ -6,7 +6,7 @@ use sk1ll_core::failpoints::{self, Point};
 use sk1ll_core::hash::hash_dir;
 use sk1ll_core::recovery;
 use sk1ll_core::sync::{unmanaged::*, *};
-use sk1ll_core::{Assignment, Harness, LinkMode, Repo};
+use sk1ll_core::{Assignment, Harness, HarnessAssignment, LinkMode, Repo};
 use sk1ll_testkit::{Home, SkillsRepo, write};
 
 use sync_common::*;
@@ -101,7 +101,8 @@ fn adopts_only_chosen_variant_preserves_originals_in_recovery_and_respects_defau
     assert!(!discover(&repo, &hs).unwrap()[0].clashes_with_repo);
     let mut assignment = Assignment::default();
     for h in hs.keys() {
-        assignment.set_new_skills_default(h, false);
+        let off = HarnessAssignment { new_skills_default: false, ..HarnessAssignment::uniform(true) };
+        assignment.harnesses.insert(h.to_string(), off);
     }
     for l in &adoption.locations {
         assignment.set_skill(&l.harness, &id, true);

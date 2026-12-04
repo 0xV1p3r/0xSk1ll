@@ -8,9 +8,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::Connection;
+use sk1ll_core::assignment::{ExistingItems, Toggle};
 use sk1ll_proto::{
-    Assignment, AssignmentSnapshot, CopyMode, Expected, HarnessAssignment, HarnessMapping, ItemId, ItemRef, LogCause,
-    LogEntry, MachineAssignmentCopy, ToggleChange, ToggleKind,
+    Assignment, AssignmentSnapshot, CopyMode, Expected, HarnessMapping, ItemId, ItemRef, LogCause, LogEntry,
+    MachineAssignmentCopy, ToggleChange, ToggleKind,
 };
 
 use crate::db;
@@ -48,52 +49,19 @@ impl Change {
             cause: LogCause::Change,
         }
     }
-}
 
-/// Current value of a toggle. Defaults are always `Some` (a harness without
-/// an entry has the defaults of a new harness, both off); item toggles are
-/// `None` when unset.
-pub fn get(a: &Assignment, harness: &str, kind: ToggleKind, id: Option<&ItemId>) -> Option<bool> {
-    let h = a.harnesses.get(harness);
-    match kind {
-        ToggleKind::Skill => h.and_then(|h| h.skills.get(id?).copied()),
-        ToggleKind::Rule => h.and_then(|h| h.rules.get(id?).copied()),
-        ToggleKind::NewSkillsDefault => Some(a.harness(harness).new_skills_default),
-        ToggleKind::NewRulesDefault => Some(a.harness(harness).new_rules_default),
+    fn toggle(&self) -> Toggle<'_> {
+        Toggle { harness: &self.harness, kind: self.kind, item_id: self.item_id.as_ref(), value: self.after }
     }
 }
 
-fn set(a: &mut Assignment, harness: &str, kind: ToggleKind, id: Option<&ItemId>, value: Option<bool>) {
-    match (kind, id, value) {
-        (ToggleKind::Skill, Some(id), Some(v)) => a.set_skill(harness, id, v),
-        (ToggleKind::Rule, Some(id), Some(v)) => a.set_rule(harness, id, v),
-        (ToggleKind::Skill | ToggleKind::Rule, Some(id), None) => {
-            if let Some(h) = a.harnesses.get_mut(harness) {
-                let toggles = if kind == ToggleKind::Skill { &mut h.skills } else { &mut h.rules };
-                toggles.remove(id);
-            }
-        }
-        (ToggleKind::NewSkillsDefault, _, Some(v)) => a.set_new_skills_default(harness, v),
-        (ToggleKind::NewRulesDefault, _, Some(v)) => a.set_new_rules_default(harness, v),
-        // `validate` rejects the rest: unset defaults, item toggles without an id.
-        _ => {}
-    }
-}
-
-/// Checks a change's shape: ids only for item toggles, values for defaults.
+/// Checks a change's shape ([`Toggle::validate`]) and that what it names
+/// fits the log.
 pub fn validate(c: &Change) -> Result<()> {
     crate::check_name("harness", &c.harness)?;
-    match (c.kind.has_item(), &c.item_id) {
-        (true, Some(id)) if id.to_string().len() > MAX_ITEM => {
-            return Err(ApiError::BadRequest(format!("item id `{id}` is too long")));
-        }
-        (true, Some(_)) => {}
-        (true, None) => return Err(ApiError::BadRequest("skill and rule toggles need an `item_id`".into())),
-        (false, Some(_)) => return Err(ApiError::BadRequest("defaults take no `item_id`".into())),
-        (false, None) if c.after.is_none() => {
-            return Err(ApiError::BadRequest("defaults need `enabled`: true or false".into()));
-        }
-        (false, None) => {}
+    c.toggle().validate().map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(id) = c.item_id.as_ref().filter(|id| id.to_string().len() > MAX_ITEM) {
+        return Err(ApiError::BadRequest(format!("item id `{id}` is too long")));
     }
     if c.name.as_ref().is_some_and(|n| n.len() > MAX_ITEM || n.chars().any(char::is_control)) {
         return Err(ApiError::BadRequest("an item name must be one short line".into()));
@@ -269,9 +237,15 @@ pub fn apply(
         .filter(|c| c.cause == LogCause::HarnessAdded && !a.harnesses.contains_key(&c.harness))
         .map(|c| c.harness.clone())
         .collect();
+    let existing = match materialize {
+        true => {
+            let of = |kind| known.keys().filter(move |(_, k)| *k == kind).map(|(id, _)| (*id).clone());
+            ExistingItems::new(of(ToggleKind::Skill), of(ToggleKind::Rule))
+        }
+        false => ExistingItems::default(),
+    };
     let mut entries = Vec::new();
-    let mut log = |a: &mut Assignment, c: Change, before: Option<bool>| -> Result<()> {
-        set(a, &c.harness, c.kind, c.item_id.as_ref(), c.after);
+    let mut log = |c: Change, before: Option<bool>| -> Result<()> {
         let name = match c.item_id.as_ref() {
             Some(id) => c
                 .name
@@ -297,50 +271,27 @@ pub fn apply(
         Ok(())
     };
     for c in changes {
-        let before = match c.cause == LogCause::HarnessAdded && registered.contains(&c.harness) {
-            true => None,
-            false => get(&a, &c.harness, c.kind, c.item_id.as_ref()),
-        };
-        if before == c.after {
-            continue;
+        let registering = c.cause == LogCause::HarnessAdded && registered.contains(&c.harness);
+        if registering {
+            a.add_harness(&c.harness);
         }
-        if materialize {
-            for m in materialize_changes(&a, &c.harness, c.kind, &known) {
-                log(&mut a, m, None)?;
+        let applied = a.apply(c.toggle(), &existing).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        let Some(applied) = applied else {
+            if registering {
+                log(c, None)?;
             }
+            continue;
+        };
+        for m in applied.materialized {
+            let item_id = Some(m.item_id);
+            let (harness, after, cause) = (c.harness.clone(), Some(m.value), LogCause::DefaultMaterialized);
+            log(Change { harness, kind: m.kind, item_id, name: None, after, cause }, None)?;
         }
-        log(&mut a, c, before)?;
+        let before = if registering { None } else { applied.earlier };
+        log(c, before)?;
     }
     let revision = if entries.is_empty() { snapshot.revision } else { db::save_assignment(tx, machine, &a)? };
     Ok(Applied { assignment: a, revision, entries })
-}
-
-/// For a change of `kind`'s default in `harness`: an explicit toggle with the
-/// current effective value for each known item of that kind without one.
-fn materialize_changes(
-    a: &Assignment,
-    harness: &str,
-    kind: ToggleKind,
-    known: &BTreeMap<(&ItemId, ToggleKind), &ItemRef>,
-) -> Vec<Change> {
-    let h = a.harness(harness);
-    let (item_kind, current, toggles) = match kind {
-        ToggleKind::NewSkillsDefault => (ToggleKind::Skill, h.new_skills_default, &h.skills),
-        ToggleKind::NewRulesDefault => (ToggleKind::Rule, h.new_rules_default, &h.rules),
-        ToggleKind::Skill | ToggleKind::Rule => return Vec::new(),
-    };
-    known
-        .iter()
-        .filter(|((id, kind), _)| *kind == item_kind && !toggles.contains_key(*id))
-        .map(|((id, _), item)| Change {
-            harness: harness.to_string(),
-            kind: item_kind,
-            item_id: Some((*id).clone()),
-            name: Some(item.name().to_string()),
-            after: Some(current),
-            cause: LogCause::DefaultMaterialized,
-        })
-        .collect()
 }
 
 /// The change that undoes log entry `id`: restore its `before`. `allowed`
@@ -351,7 +302,7 @@ pub fn undo_change(conn: &Connection, id: i64, allowed: impl FnOnce(&str) -> Res
     if e.cause == LogCause::MachineRemoved {
         return Err(ApiError::Conflict("a removed machine's assignment can't be restored; join it again".into()));
     }
-    if e.before.is_none() && !e.kind.has_item() {
+    if !e.kind.restorable(e.before) {
         return Err(ApiError::Conflict(format!("log entry {id} has no earlier value to restore")));
     }
     let change = Change {
@@ -382,17 +333,6 @@ pub fn new_harness_changes(a: &Assignment, reported: &[sk1ll_proto::ReportedHarn
             })
         })
         .collect()
-}
-
-/// Every value of one harness entry, as `(kind, item, value)`.
-fn values(h: &HarnessAssignment) -> Vec<(ToggleKind, Option<ItemId>, bool)> {
-    let defaults = [
-        (ToggleKind::NewSkillsDefault, None, h.new_skills_default),
-        (ToggleKind::NewRulesDefault, None, h.new_rules_default),
-    ];
-    let skills = h.skills.iter().map(|(id, v)| (ToggleKind::Skill, Some(id.clone()), *v));
-    let rules = h.rules.iter().map(|(id, v)| (ToggleKind::Rule, Some(id.clone()), *v));
-    defaults.into_iter().chain(skills).chain(rules).collect()
 }
 
 /// Moves `machine`'s harness `from` (toggles and defaults) to `to`,
@@ -457,27 +397,19 @@ pub fn rename_harness(
         entries.push(entry);
         Ok(())
     };
-    for (kind, id, value) in moved.iter().flat_map(values) {
+    for (kind, id, value) in moved.iter().flat_map(|h| h.values()) {
         log(from, kind, id, Some(value), None)?;
     }
     let after_to = a.harnesses.get(to);
-    let keys: BTreeSet<_> = before_to.iter().chain(after_to).flat_map(values).map(|(k, id, _)| (k, id)).collect();
+    let keys: BTreeSet<_> =
+        before_to.iter().chain(after_to).flat_map(|h| h.values()).map(|(k, id, _)| (k, id)).collect();
     for (kind, id) in keys {
-        let before = before_to.as_ref().and_then(|a| get_in(a, kind, id.as_ref()));
-        let after = after_to.and_then(|a| get_in(a, kind, id.as_ref()));
+        let before = before_to.as_ref().and_then(|h| h.value(kind, id.as_ref()));
+        let after = after_to.and_then(|h| h.value(kind, id.as_ref()));
         log(to, kind, id, before, after)?;
     }
     let revision = db::save_assignment(tx, id, &a)?;
     Ok(Applied { assignment: a, revision, entries })
-}
-
-fn get_in(h: &HarnessAssignment, kind: ToggleKind, id: Option<&ItemId>) -> Option<bool> {
-    match kind {
-        ToggleKind::Skill => h.skills.get(id?).copied(),
-        ToggleKind::Rule => h.rules.get(id?).copied(),
-        ToggleKind::NewSkillsDefault => Some(h.new_skills_default),
-        ToggleKind::NewRulesDefault => Some(h.new_rules_default),
-    }
 }
 
 /// `(harness, kind, id)` of each of `a`'s toggles whose id is not `known`.
@@ -498,7 +430,7 @@ pub fn remove_machine(conn: &mut Connection, machine: &str, author: &str, now: i
     let a = db::assignment(&tx, machine)?.ok_or_else(|| ApiError::NotFound(format!("no machine `{machine}`")))?;
     let mut entries = Vec::new();
     for (harness, h) in &a.harnesses {
-        for (kind, item_id, value) in values(h) {
+        for (kind, item_id, value) in h.values() {
             let name = item_id.as_ref().map(|id| db::last_name(&tx, id)).transpose()?.flatten();
             let mut entry = LogEntry {
                 id: 0,

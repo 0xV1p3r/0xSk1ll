@@ -5,6 +5,15 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
+## [Unreleased]
+
+### Changed
+
+- On a standalone Machine, an Assignment change that sets what is already
+  there does nothing, as it does at the Server: setting a new-items default to
+  its current value no longer gives every item an explicit toggle, and clearing
+  a toggle on a Harness without an entry no longer creates one.
+
 ## [0.3.0] - 2026-11-27
 
 ### Added

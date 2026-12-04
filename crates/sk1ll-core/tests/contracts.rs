@@ -227,7 +227,7 @@ fn the_assignment_file_round_trips_and_a_missing_one_is_the_default() {
 
     let mut a = Assignment::default();
     a.set_skill("claude", &id("01J0000000000000000000PDF0"), false);
-    a.set_new_rules_default("claude", false);
+    a.harnesses.get_mut("claude").unwrap().new_rules_default = false;
     a.save(&path).unwrap();
     assert_eq!(Assignment::load(&path).unwrap(), a);
 

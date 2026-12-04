@@ -2,7 +2,7 @@
 // the UI flow tests (`src/flows`), which drive the real App against it.
 import { mockIPC } from '@tauri-apps/api/mocks';
 import type * as T from '../types';
-import { uniformHarness } from '../model';
+import { harnessOf, own, uniformHarness } from '../model';
 
 export interface MockOptions {
   // Multiplies every simulated Daemon latency; tests pass 0.
@@ -41,6 +41,26 @@ const report = (overrides: Partial<T.MachineReport> = {}): T.MachineReport => ({
 });
 const harness = (skills: Record<string, boolean> = {}, rules: Record<string, boolean> = {}): T.HarnessAssignment =>
   ({ new_skills_default: true, new_rules_default: false, skills, rules });
+// One change, as the engine's `Assignment::apply` makes it: from what the Harness has (without an entry, the
+// Assignment's `new_harnesses_default`), nothing if it sets what is there, and a changed default first gives
+// `existing` items of its kind without a toggle the earlier default. Returns the earlier value; `undefined`: a no-op.
+function applyChange(assignment: T.Assignment, change: T.ToggleChange, existing: Pick<T.ItemView, 'item' | 'id'>[]): { before: boolean | null } | undefined {
+  const { harness, kind, item_id: id, enabled } = change;
+  const toggles = kind === 'skill' || kind === 'new_skills_default' ? 'skills' : 'rules';
+  const before = kind === 'skill' || kind === 'rule' ? own(own(assignment.harnesses, harness)?.[toggles] ?? {}, id!) ?? null
+    : harnessOf(assignment, harness)[kind];
+  if (before === enabled) return undefined;
+  const h = assignment.harnesses[harness] ??= uniformHarness(assignment.new_harnesses_default);
+  if (kind === 'skill' || kind === 'rule') {
+    if (enabled === null) delete h[toggles][id!]; else h[toggles][id!] = enabled;
+  } else {
+    for (const item of existing) {
+      if (item.id != null && item.item.startsWith(`${toggles.slice(0, -1)}:`) && !Object.hasOwn(h[toggles], item.id)) h[toggles][item.id] = before!;
+    }
+    h[kind] = !!enabled;
+  }
+  return { before };
+}
 
 export function installMock(scenario: string, options: MockOptions = {}): MockDaemon {
   let standalone = scenario.startsWith('standalone');
@@ -122,6 +142,12 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     before: i % 2 ? null : true, after: i % 2 ? true : false,
     cause: i === 5 ? { type: 'undo', entry: 101 } : i === 6 ? { type: 'harness_added' } : { type: 'change' },
   } as T.LogEntry));
+  // Log entries a copy wrote: like the Server, their undo materializes nothing.
+  const copied = new Set<number>();
+  // What a changed default gives an explicit toggle on `machine`, as the Server knows it: the Baseline and that
+  // Machine's last report.
+  const existingFor = (machine: string): Pick<T.ItemView, 'item' | 'id'>[] =>
+    [...items.filter(item => item.in_baseline), ...machines.find(m => m.id === machine)?.report?.items ?? []];
   const orphanToggles = (): T.Orphan[] => {
     const known = new Set(items.filter(item => item.in_baseline || item.draft !== 'deleted').map(item => item.id));
     for (const machine of machines) {
@@ -434,6 +460,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (entries.length) {
           target.revision++;
           log.unshift(...entries.slice().reverse());
+          for (const entry of entries) copied.add(entry.id);
         }
         return delay({ assignment: { harnesses: next }, revision: target.revision, entries });
       }
@@ -444,14 +471,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (expected && (expected.revision !== snapshot.revision || (expected.registration && expected.registration !== registration))) {
           return Promise.reject({ status: 409, message: `the assignment of \`${a.machine}\` changed since revision ${expected.revision} (now ${snapshot.revision}); reload it` });
         }
-        for (const change of changes) {
-          const h = snapshot.harnesses[change.harness] ??= uniformHarness(snapshot.new_harnesses_default);
-          if (change.kind === 'skill' || change.kind === 'rule') {
-            const map = change.kind === 'skill' ? h.skills : h.rules;
-            if (change.enabled === null) delete map[change.item_id!]; else map[change.item_id!] = change.enabled;
-          } else h[change.kind] = !!change.enabled;
-        }
-        snapshot.revision++;
+        const existing = existingFor(a.machine as string);
+        let changed = false;
+        for (const change of changes) changed = applyChange(snapshot, change, existing) !== undefined || changed;
+        if (changed) snapshot.revision++;
         const { revision, ...assignment } = snapshot;
         return delay({ revision, assignment: structuredClone(assignment), entries: [] }, 400);
       }
@@ -599,11 +622,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const entry = log.find(e => e.id === a.entry);
         if (!entry) return Promise.reject({ status: 404, message: 'No such log entry' });
         const snapshot = assignments[entry.machine];
-        const h = snapshot.harnesses[entry.harness] ??= uniformHarness(snapshot.new_harnesses_default);
-        if (entry.kind === 'skill' || entry.kind === 'rule') {
-          const map = entry.kind === 'skill' ? h.skills : h.rules;
-          if (entry.before === null) delete map[entry.item_id!]; else map[entry.item_id!] = entry.before;
-        } else h[entry.kind] = !!entry.before;
+        if (entry.before === null && entry.kind !== 'skill' && entry.kind !== 'rule')
+          return Promise.reject({ status: 409, message: `log entry ${entry.id} has no earlier value to restore` });
+        applyChange(snapshot, { harness: entry.harness, kind: entry.kind, item_id: entry.item_id ?? undefined, enabled: entry.before },
+          copied.has(entry.id) ? [] : existingFor(entry.machine));
         snapshot.revision++;
         const restored: T.LogEntry = { ...entry, id: Math.max(...log.map(e => e.id)) + 1, at: Math.floor(Date.now() / 1000), author: status.machine_id,
           before: entry.after, after: entry.before, cause: { type: 'undo', entry: entry.id } };
