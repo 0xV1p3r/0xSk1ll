@@ -11,7 +11,7 @@ use sk1ll_core::draft::{Keep, KeptPull, Unkept};
 use common::*;
 use sk1ll_core::draft::PullOutcome;
 use sk1ll_core::failpoints::{self, Action, Point};
-use sk1ll_core::sync::displaced;
+use sk1ll_core::recovery;
 use sk1ll_core::{EngineLock, Repo, Result};
 
 fn keep(repo: &Repo, selection: &Keep) -> Result<KeptPull> {
@@ -128,14 +128,14 @@ fn keep_mine_that_cant_put_a_file_back_leaves_it_in_recovery() {
         .and_then(|rest| rest.split(' ').next())
         .unwrap_or_else(|| panic!("{err}"));
     assert!(err.contains(&format!("`sk1ll recover adopt {id}`")), "{err}");
-    let entry = displaced::get(id).unwrap();
+    let entry = recovery::entry(&f.b, id).unwrap();
     assert_eq!(read(&entry.path), "b's edit\n");
     assert!(!keep_pending(&b));
     // The rest went back.
     assert_eq!(read(&f.b.join("personal/pdf/notes.md")), "b's notes\n");
     b.restore(&[item("skill:pdf")]).unwrap();
     let lock = EngineLock::acquire(b.root()).unwrap();
-    displaced::adopt(&b, id, &lock).unwrap();
+    recovery::adopt(&b, id, &lock).unwrap();
     assert_eq!(read(&skill), "b's edit\n");
 }
 
@@ -168,7 +168,7 @@ fn keep_mine_never_overwrites_a_save_made_during_its_restore() {
     assert_eq!(read(&notes), "notes saved again\n", "a Draft-only path isn't deleted");
     assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base, "nothing pulled");
     assert!(err.contains("`sk1ll recover adopt "), "{err}");
-    let kept: Vec<String> = displaced::list()
+    let kept: Vec<String> = recovery::entries(&f.b)
         .unwrap()
         .into_iter()
         .filter(|e| e.dest.starts_with(f.b.canonicalize().unwrap()) && e.changed)
@@ -346,9 +346,9 @@ fn an_interrupted_keep_s_report_stays_until_each_version_is_acted_on() {
         let listed = |id: &String| b.keep_report().unwrap().iter().any(|u| u.entry.as_ref() == Some(id));
         if !adopt_both {
             let id = &ids[0];
-            let entry = displaced::get(id).unwrap();
+            let entry = recovery::entry(&f.b, id).unwrap();
             let dir = entry.path.parent().unwrap();
-            let index = displaced::root().unwrap().join(".index").join(id);
+            let index = recovery::root().unwrap().join(".index").join(id);
             for file in [dir.join("entry.json"), index.clone()] {
                 let bytes = fs::read(&file).unwrap();
                 write(&file, "invalid json");
@@ -369,10 +369,10 @@ fn an_interrupted_keep_s_report_stays_until_each_version_is_acted_on() {
         let lock = EngineLock::acquire(b.root()).unwrap();
         let mut dests = Vec::new();
         for id in adopted {
-            let dest = displaced::get(id).unwrap().dest;
+            let dest = recovery::entry(&f.b, id).unwrap().dest;
             let rel = dest.strip_prefix(&f.b).unwrap().to_str().unwrap().to_owned();
             let (_, original) = originals.iter().find(|(path, _)| *path == rel).expect("a kept file");
-            displaced::adopt(&b, id, &lock).unwrap();
+            recovery::adopt(&b, id, &lock).unwrap();
             assert_eq!(read(&dest), *original, "{rel}");
             dests.push(rel);
         }
@@ -382,7 +382,7 @@ fn an_interrupted_keep_s_report_stays_until_each_version_is_acted_on() {
             assert_eq!(dests, originals.map(|(path, _)| path), "each kept file is adopted once");
         } else {
             assert!(!listed(&ids[0]) && listed(&ids[1]));
-            displaced::discard(&ids[1]).unwrap();
+            recovery::discard(&b, &ids[1]).unwrap();
         }
         for _ in 0..2 {
             let notes = b.keep_report().unwrap();
@@ -493,7 +493,7 @@ fn an_interrupted_keep_preserves_originals_and_later_edits_at_every_checkpoint()
             if moved {
                 assert!(
                     report.iter().filter_map(|u| u.entry.as_ref()).any(|id| {
-                        let entry = displaced::get(id).unwrap();
+                        let entry = recovery::entry(&f.b, id).unwrap();
                         entry.changed && entry.dest == *path && fs::read(entry.path).unwrap() == bytes
                     }),
                     "{case}: {path:?} missing from {report:?}"

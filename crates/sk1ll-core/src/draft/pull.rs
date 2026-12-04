@@ -52,7 +52,8 @@ use worktree::{Content, Node, Outcome, Worktree};
 /// `fetch`: fetch [`REMOTE`] first. Without it, the pull moves onto the
 /// baseline fetched last (see [`fetch`]).
 pub(super) fn run(repo: &Repo, fetch: bool) -> Result<PullOutcome> {
-    let _ = crate::sync::displaced::prune();
+    // Housekeeping, as everywhere: a failed prune never fails the pull.
+    let _ = crate::recovery::prune(std::time::SystemTime::now());
     with_pull(repo, |pull| pull.run(fetch))
 }
 
@@ -68,7 +69,7 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<PullOutcome>> {
     if !pending(repo)? {
         return Ok(None);
     }
-    let _ = crate::sync::displaced::prune();
+    let _ = crate::recovery::prune(std::time::SystemTime::now());
     with_pull(repo, |pull| {
         let Some(mut journal) = Journal::load(pull)? else { return Ok(None) };
         match pull.finish(&Worktree::open(&pull.root, &pull.git_dir)?, &mut journal, false)? {
@@ -118,7 +119,7 @@ pub(super) fn pending(repo: &Repo) -> Result<bool> {
 /// turn), so nothing is lost. A vacant path takes it whatever `HEAD` and
 /// the index say there: a Draft deletion, or a restore that stopped after
 /// moving the file aside (see [`super::keep`]), holds nothing to lose.
-pub(super) fn adopt(repo: &Repo, entry: &crate::sync::displaced::Entry) -> Result<()> {
+pub(super) fn adopt(repo: &Repo, entry: &crate::recovery::Record) -> Result<()> {
     if pending(repo)? {
         return Err(Error::PullPending);
     }

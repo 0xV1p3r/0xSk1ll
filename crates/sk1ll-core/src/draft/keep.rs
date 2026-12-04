@@ -32,7 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{ItemRef, PullOutcome, pull, quote_path, rev, unquote_path};
 use crate::git::{path_bytes, path_from_bytes};
-use crate::sync::displaced;
+use crate::recovery;
 use crate::{Error, IoExt, Repo, Result};
 
 /// The journal's file name in the worktree's git directory.
@@ -366,7 +366,7 @@ fn settle(repo: &Repo, journal: &Journal) -> Result<Vec<Unkept>> {
 /// is vacant while `HEAD` has a file there was emptied by someone else.
 fn put_back(repo: &Repo, kept: &Kept) -> Result<()> {
     let Some(id) = &kept.entry else { return pull::take_out(repo, &kept.dest) };
-    let entry = displaced::get(id)?;
+    let entry = recovery::get(id)?;
     let vacant = matches!(fs::symlink_metadata(&kept.dest), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
     if vacant && in_head(repo, &kept.dest)? {
         return Err(Error::Invalid(format!(
@@ -418,7 +418,7 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<Vec<Unkept>>> {
             report.push(note(&kept.item, why));
         }
         let error = match &kept.entry {
-            Some(id) => match displaced::find(id) {
+            Some(id) => match recovery::find(id) {
                 Ok(Some(_)) => format!("{when}; your version is in recovery"),
                 // Journaled, then stopped before the file moved: it is where
                 // it was, and its empty entry goes as any abandoned one.
@@ -491,7 +491,7 @@ fn report_with(repo: &Repo, prune: bool) -> Result<Vec<Unkept>> {
     let mut left = Vec::new();
     for unkept in &saved {
         let keep = match &unkept.entry {
-            Some(id) => match displaced::find(id) {
+            Some(id) => match recovery::find(id) {
                 Ok(found) => found.is_some(),
                 Err(_) => true,
             },

@@ -283,7 +283,7 @@ pub fn rollback(repo: &Repo, adoption: &Adoption, id: &crate::ItemId) -> Result<
         }
         let displace = Displace {
             repo,
-            kind: displaced::Kind::Skill,
+            kind: Kind::Skill,
             harness: "adopt",
             expected: expected.as_deref(),
             ownership: None,

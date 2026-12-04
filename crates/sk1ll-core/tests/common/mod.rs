@@ -261,3 +261,13 @@ pub fn pending(repo: &Repo) -> bool {
 pub fn keep_pending(repo: &Repo) -> bool {
     repo.root().join(".git/sk1ll-keep.json").exists()
 }
+
+/// A moment past the grace period of everything set aside until now.
+pub fn after_grace() -> std::time::SystemTime {
+    std::time::SystemTime::now() + sk1ll_core::recovery::GRACE
+}
+
+/// The recovery entries that hold a change, classified for the repo at `root`.
+pub fn changed(root: &Path) -> Vec<sk1ll_core::recovery::Entry> {
+    sk1ll_core::recovery::entries(root).unwrap().into_iter().filter(|e| e.changed).collect()
+}

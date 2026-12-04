@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use sk1ll_core::recovery::{Source, State};
 use sk1ll_core::{ImportState, MachineConfig, Origin, Repo};
 use sk1ll_daemon::client::{
     AddImportRequest, ChangeKind, CommitRequest, ConflictTarget, ConflictView, ContentType, CreateItemRequest,
@@ -540,7 +541,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 println!("! {:<10} {} {}{reason}", e.harness, e.name, e.dest.display());
             }
             // The recovery entries that hold a change need a decision too.
-            for e in s.block(c.recovered())?.into_iter().filter(|e| e.changed && !e.overwritten) {
+            for e in s.block(c.recovered())?.into_iter().filter(|e| e.recovered_state().is_some_and(State::needs_user))
+            {
                 print_recovered(&e, false);
             }
         }
@@ -758,14 +760,14 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             // Changed entries are what the user still has to adopt or discard,
             // but for the edits they chose to overwrite, which only wait there.
             let recovered = s.block(c.recovered_fresh())?;
-            let kept = recovered.iter().filter(|e| e.changed && !e.overwritten).count();
+            let kept = recovered.iter().filter(|e| e.recovered_state().is_some_and(State::needs_user)).count();
             if kept > 0 {
                 println!(
                     "recovery: {} to adopt or discard; review with `sk1ll recover list`",
                     plural(kept, "changed entry", "changed entries")
                 );
             }
-            let overwritten = recovered.iter().filter(|e| e.overwritten).count();
+            let overwritten = recovered.iter().filter(|e| e.recovered_state() == Some(State::Overwritten)).count();
             if overwritten > 0 {
                 println!(
                     "recovery: {} you overwrote kept; adopt or discard with `sk1ll recover`",
@@ -1408,13 +1410,14 @@ fn print_recovered(e: &ConflictView, paths: bool) {
     // Restore keeps the version a pull is Blocked on as a changed entry.
     // A pull, and `recover adopt` (only over a path with no Draft change),
     // keep each file they replace too: a committed version while unchanged.
-    let pull = e.harness == sk1ll_core::sync::displaced::PULL;
-    let what = match (e.changed, pull) {
-        _ if e.overwritten => "changed: your edit, kept when you overwrote it; adopt or discard it",
-        (true, true) => "changed: your version; `sk1ll recover adopt` it",
-        (true, false) => "changed: written to while or after it was set aside; adopt or discard it",
-        (false, true) => "unchanged: a committed version a pull or adopt replaced; safe to discard",
-        (false, false) => "unchanged: as it was when set aside",
+    // A daemon older than `source` names a pull's entries by the Harness `pull`.
+    let pull = e.source.map_or(e.harness == "pull", |source| source == Source::Pull);
+    let what = match (e.recovered_state(), pull) {
+        (Some(State::Overwritten), _) => "changed: your edit, kept when you overwrote it; adopt or discard it",
+        (Some(State::Changed), true) => "changed: your version; `sk1ll recover adopt` it",
+        (Some(State::Changed), false) => "changed: written to while or after it was set aside; adopt or discard it",
+        (_, true) => "unchanged: a committed version a pull or adopt replaced; safe to discard",
+        (_, false) => "unchanged: as it was when set aside",
     };
     println!("{:<28} {item:<24} {:<10} {age:<8} {what}", e.id.as_deref().unwrap_or_default(), e.harness);
     if paths {

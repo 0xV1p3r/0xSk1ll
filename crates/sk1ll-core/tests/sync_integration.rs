@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use sk1ll_core::failpoints::{self, Point};
 use sk1ll_core::hash::{HashCache, hash_dir};
+use sk1ll_core::recovery;
 use sk1ll_core::skill::ID_FILE;
 use sk1ll_core::sync::*;
 use sk1ll_core::{Assignment, Error, Harness, InstructionsFormat, ItemId, LinkMode, Repo};
@@ -164,7 +165,7 @@ fn a_copy_replaced_between_syncs_or_after_an_interrupted_removal_stays_unmanaged
             recover(None, &harnesses).unwrap();
             if interrupted {
                 assert!(read_index(dir) == empty_index());
-                assert_eq!(displaced::list().unwrap().len(), 1, "only the original was displaced");
+                assert_eq!(recovery::entries(repo.root()).unwrap().len(), 1, "only the original was displaced");
             }
             assignment.set_skill("h", &skill_id(&repo, "pdf"), true);
             for force in [false, true] {
@@ -173,7 +174,7 @@ fn a_copy_replaced_between_syncs_or_after_an_interrupted_removal_stays_unmanaged
                 assert_eq!(actions[0].kind, ActionKind::Conflict);
                 apply(&repo, &actions[0]).unwrap();
             }
-            displaced::prune_with(Duration::ZERO).unwrap();
+            recovery::prune(after_grace()).unwrap();
             assert_eq!(fs::read_to_string(dest.join("SKILL.md")).unwrap(), newcomer);
             assert!(!dest.join(PLACEMENT_MARKER).exists());
         }
@@ -382,7 +383,7 @@ fn skill_id_is_ignored_in_hashes_and_copies_but_visible_through_links() {
         assert!(matches!(repair.item, Item::Skill { metadata_only: true, .. }));
         apply(&repo, &repair).unwrap();
         assert!(plan_now().is_empty());
-        assert!(displaced::list().unwrap().iter().all(|entry| entry.dest != repair.dest));
+        assert!(recovery::entries(repo.root()).unwrap().iter().all(|entry| entry.dest != repair.dest));
     }
 }
 
@@ -559,7 +560,7 @@ fn an_emptied_block_file_goes_only_if_sync_created_it_and_nobody_touched_it() {
             _ => {}
         }
         toggle(false);
-        let entries = displaced::list().unwrap();
+        let entries = recovery::entries(repo.root()).unwrap();
         if case == "created" {
             assert!(!dest.exists());
             assert!(entries.len() == 1 && entries[0].dest == dest && !entries[0].changed, "{entries:?}");
@@ -640,7 +641,7 @@ fn a_created_block_file_swapped_during_its_removal_goes_back() {
     };
     assert!(with_hook(Point::BeforeSwap, swap, || apply(&repo, &actions[0])).is_err());
     assert!(dest.exists(), "put back");
-    assert!(displaced::list().unwrap().is_empty(), "{:?}", displaced::list().unwrap());
+    assert!(recovery::entries(repo.root()).unwrap().is_empty(), "{:?}", recovery::entries(repo.root()).unwrap());
 }
 
 #[test]
@@ -884,7 +885,7 @@ fn repo_link_with_parent_escape_is_unmanaged() {
 fn missing_ids_use_defaults_and_reconcile_without_replacing_bytes() {
     let tmp = Home::new();
     let _home = tmp.enter();
-    let recovery = displaced::root().unwrap();
+    let recovery = recovery::root().unwrap();
 
     let repo = Repo::init_committed(&tmp.path().join("repo")).unwrap();
     write(&repo.personal_dir().join("pdf/SKILL.md"), "PDFs.\n");
@@ -928,7 +929,7 @@ fn missing_ids_use_defaults_and_reconcile_without_replacing_bytes() {
         assert_eq!(fs::metadata(&action.dest).unwrap().modified().unwrap(), before);
     }
     assert!(plan_now().is_empty());
-    assert!(displaced::list().unwrap().iter().all(|e| !e.dest.starts_with(tmp.path())));
+    assert!(recovery::entries(repo.root()).unwrap().iter().all(|e| !e.dest.starts_with(tmp.path())));
 }
 
 #[test]

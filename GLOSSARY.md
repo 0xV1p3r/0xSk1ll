@@ -96,6 +96,10 @@ _Avoid_: Drift
 To copy content from a harness into the machine's draft: either a hand edit made to managed content in the harness, which goes into the item it was placed from (found by the Item ID the placement recorded, whatever the item is called now), or an unmanaged skill, which becomes a personal skill.
 _Avoid_: Import (reserved for external git sources), take in
 
+**Recovery**:
+Where sk1ll sets aside content it moves out of a harness or out of the way of a Pull, so nobody's edit is lost. Each entry comes from a Harness or from a Pull, and is unchanged, changed (it holds something only the user can decide on) or overwritten; a changed entry can be Adopted or discarded, the rest are pruned after a grace period.
+_Avoid_: Displaced, backup, trash
+
 **Daemon**:
 The background process on each machine that keeps its harnesses matching its draft and assignment, and talks to the server for it.
 _Avoid_: Agent (reserved for the AI tools that harnesses run)

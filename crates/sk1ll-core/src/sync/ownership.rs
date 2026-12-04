@@ -227,6 +227,13 @@ pub(super) fn index_path(dir: &Path) -> Result<PathBuf> {
     Ok(dir.join(INDEX_PATH))
 }
 
+/// Whether a change in progress in the index of `dir` owns the recovery
+/// entry `id` (its settling completes the entry); `true` if the index
+/// can't be read, so nothing is pruned on a guess.
+pub(crate) fn intent_holds_recovery(dir: &Path, id: &str) -> bool {
+    load_index(dir).map_or(true, |index| index.pending.values().any(|op| op.recovery() == Some(id)))
+}
+
 pub(super) fn load_index(dir: &Path) -> Result<Index> {
     let path = index_path(dir)?;
     let backup = index_backup(dir);
@@ -263,7 +270,7 @@ fn create_state_dir(dir: &Path) -> Result<()> {
     mkdir_private(&dir.join(INDEX_DIR))
 }
 
-pub(super) fn mkdir_private(path: &Path) -> Result<()> {
+pub(crate) fn mkdir_private(path: &Path) -> Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
@@ -310,7 +317,7 @@ fn archive_index(dir: &Path, rollback: &Path) -> Result<()> {
     config_file::sync_dir(rollback)
 }
 
-pub(super) fn prune_indexes(lock: &DirLock, grace: std::time::Duration) -> Result<()> {
+pub(super) fn prune_indexes(lock: &DirLock, now: std::time::SystemTime) -> Result<()> {
     let history = lock.dir.join(INDEX_DIR).join(HISTORY);
     match history.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
@@ -327,10 +334,10 @@ pub(super) fn prune_indexes(lock: &DirLock, grace: std::time::Duration) -> Resul
         let Ok(meta) = serde_json::from_str::<IndexBackup>(&text) else { continue };
         // Never recursive: a changed or extra entry keeps the archive.
         if meta.version == BACKUP_VERSION
-            && meta.displaced_at.elapsed().is_ok_and(|age| age >= grace)
+            && crate::recovery::past_grace(meta.displaced_at, now)
             && crate::hash::remove_payload(&archived.join("previous"), &meta.payload)?
         {
-            displaced::remove_if_there(&archived.join(BACKUP_META))?;
+            remove_if_there(&archived.join(BACKUP_META))?;
             match fs::remove_dir(&archived) {
                 Err(e) if e.kind() != std::io::ErrorKind::DirectoryNotEmpty => return Err(e).at(&archived),
                 _ => {}
@@ -408,7 +415,7 @@ fn write_index(dir: &Path, index: &Index, unchanged: impl FnOnce() -> Result<()>
                 config_file::sync_dir(&path)?;
                 config_file::sync_dir(&backup)?;
             } else {
-                displaced::remove_if_there(&rollback.join(BACKUP_META))?;
+                remove_if_there(&rollback.join(BACKUP_META))?;
                 config_file::sync_dir(&backup)?;
             }
         }
@@ -542,7 +549,7 @@ impl<'a> Ownership<'a> {
                 if let Some(intent) = self.intent.borrow().as_ref()
                     && let Some(id) = intent.recovery()
                 {
-                    displaced::settle(id, self.dest, intent.keeps_backup(owned.is_some(), self.dest))?;
+                    crate::recovery::settle(id, self.dest, intent.keeps_backup(owned.is_some(), self.dest))?;
                 }
                 self.record(owned)
             };

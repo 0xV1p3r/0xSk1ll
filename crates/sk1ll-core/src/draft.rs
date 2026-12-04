@@ -409,7 +409,7 @@ impl Repo {
 
     /// [`restore`](Self::restore), first moving what the working tree has
     /// for the items in `keep` into the recovery area, file by file, as
-    /// pull's recovery entries ([`crate::sync::displaced::Kind::Draft`]):
+    /// pull's recovery entries ([`crate::recovery::Kind::Draft`]):
     /// they stay until adopted (`sk1ll recover adopt`, which puts a file
     /// back as a Draft change over a path that has none) or discarded.
     /// That is how the version of an item a pull is Blocked on survives the
@@ -755,7 +755,7 @@ impl Repo {
         git_dir: &Path,
         record: &mut dyn FnMut(keep::Event) -> Result<()>,
     ) -> Result<Option<String>> {
-        use crate::sync::displaced::{Displacing, Kind, PULL};
+        use crate::recovery::{Aside, Kind, PULL, SetAside};
         let path = self.root().join(rel);
         let kept = |entry| keep::Kept { item: item.clone(), dest: path.clone(), entry };
         match fs::symlink_metadata(&path) {
@@ -766,13 +766,13 @@ impl Repo {
             }
             _ => return Ok(None),
         }
-        let mut held = Displacing::begin(Some(self), Kind::Draft, PULL, &path, None, None, git_dir)?;
+        let mut held = SetAside::begin(Aside::new(Kind::Draft, PULL, &path, git_dir).of_repo(self))?;
         let id = held.id().to_string();
         if let Err(e) = record(keep::Event::Kept(kept(Some(id.clone())))).and_then(|()| held.take(&path)) {
             held.abandon();
             return Err(e);
         }
-        held.finish(false)?;
+        held.finish()?;
         record(keep::Event::Moved(path))?;
         Ok(Some(id))
     }
@@ -909,7 +909,7 @@ impl Repo {
     /// next pull or [`finish_pull`](Self::finish_pull) finishes it first.
     /// `HEAD` stays on the branch throughout. A file written to while pull
     /// replaces it keeps that version in the recovery area (see
-    /// [`crate::sync::displaced`]); the pull still finishes, then returns
+    /// [`crate::recovery`]); the pull still finishes, then returns
     /// the [`Error::Displaced`] that says so.
     ///
     /// The baseline is [`REMOTE`]'s [`FLEET_BRANCH`], which must also be
@@ -1259,12 +1259,8 @@ pub(crate) fn pull_journal_exists(git_dir: &Path) -> Result<bool> {
     pull::journal_exists(git_dir)
 }
 
-/// Puts back a working-tree file pull displaced (see [`sync::displaced::adopt`](crate::sync::displaced::adopt)).
-pub(crate) fn adopt_displaced(
-    repo: &Repo,
-    entry: &crate::sync::displaced::Entry,
-    lock: &crate::EngineLock,
-) -> Result<()> {
+/// Puts back a working-tree file pull set aside (see [`crate::recovery::adopt`]).
+pub(crate) fn adopt_displaced(repo: &Repo, entry: &crate::recovery::Record, lock: &crate::EngineLock) -> Result<()> {
     lock.check_for(repo.root())?;
     pull::adopt(repo, entry)
 }

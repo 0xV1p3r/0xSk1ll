@@ -320,12 +320,12 @@ fn a_conflicting_unpushed_commit_turns_back_into_draft_and_comes_back_after_the_
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
 
     let kept = b.restore_keeping(&[item("skill:pdf")], &[item("skill:pdf")].into()).unwrap();
-    let entries: Vec<_> = kept.iter().map(|id| sk1ll_core::sync::displaced::get(id).unwrap()).collect();
+    let entries: Vec<_> = kept.iter().map(|id| sk1ll_core::recovery::entry(&f.b, id).unwrap()).collect();
     let skill = entries.iter().find(|e| e.dest.ends_with("personal/pdf/SKILL.md")).expect("SKILL.md is kept");
     assert_eq!(pull(&b).unwrap(), PullOutcome::Updated { from: base, to: remote });
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "a's edit\n");
     let _lock = sk1ll_core::EngineLock::acquire(b.root()).unwrap();
-    sk1ll_core::sync::displaced::adopt(&b, &skill.id, &_lock).unwrap();
+    sk1ll_core::recovery::adopt(&b, &skill.id, &_lock).unwrap();
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
     assert!(items_of(&b).contains(&item("skill:pdf")));
 }
@@ -381,7 +381,7 @@ fn assert_at_upstream(root: &Path) {
     assert_eq!(head_ref(root), "refs/heads/main");
     let anchor = Git::new(root).args(["rev-parse", "--verify", "--quiet", "refs/worktree/sk1ll-pull"]);
     assert!(!anchor.output().unwrap().status.success(), "the target's anchor is gone with the journal");
-    assert_eq!(sk1ll_core::sync::displaced::changed().unwrap(), []);
+    assert_eq!(changed(root), []);
 }
 
 /// Configures the filter driver `name` in `b`, whose smudge upper-cases
@@ -871,16 +871,15 @@ fn a_save_during_a_file_swap_is_kept_in_recovery() {
         match during_pull(&b, (Point::PullSwap, 0), save) {
             Err(Error::Displaced { kept, id, .. }) => {
                 assert_eq!(read(&kept), saved);
-                let entry = sk1ll_core::sync::displaced::get(&id).unwrap();
-                assert!(entry.changed && entry.kind == sk1ll_core::sync::displaced::Kind::Draft, "{entry:?}");
+                let entry = sk1ll_core::recovery::entry(&f.b, &id).unwrap();
+                assert!(entry.changed && entry.kind == sk1ll_core::recovery::Kind::Draft, "{entry:?}");
                 assert_eq!(entry.dest, f.b.canonicalize().unwrap().join("personal/pdf/SKILL.md"));
                 // The pull is done all the same.
                 assert_eq!(read(&path), upstream);
                 assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), remote);
                 assert_ne!(remote, old);
                 assert!(!pending(&b) && b.draft().unwrap().is_empty());
-                sk1ll_core::sync::displaced::adopt(&b, &id, &sk1ll_core::EngineLock::acquire(b.root()).unwrap())
-                    .unwrap();
+                sk1ll_core::recovery::adopt(&b, &id, &sk1ll_core::EngineLock::acquire(b.root()).unwrap()).unwrap();
                 assert_eq!(read(&path), saved);
                 assert_eq!(items(&b), [("skill:pdf".into(), Change::Modified)]);
                 b.restore(&[item("skill:pdf")]).unwrap();
@@ -888,10 +887,7 @@ fn a_save_during_a_file_swap_is_kept_in_recovery() {
             other => panic!("expected the save to be displaced, got {other:?}"),
         }
     }
-    assert!(
-        sk1ll_core::sync::displaced::changed().unwrap().is_empty(),
-        "adopted entries are gone; the content adopt replaced was the baseline's"
-    );
+    assert!(changed(&f.b).is_empty(), "adopted entries are gone; the content adopt replaced was the baseline's");
 }
 
 /// A draft change that appears, after the last checks, in a path pull
@@ -1246,7 +1242,7 @@ fn pull_keeps_the_working_tree_free_of_its_own_files() {
         .map(|e| e.file_name().to_string_lossy().into())
         .collect();
     assert!(names.iter().all(|n| !n.starts_with(".sk1ll")), "{names:?}");
-    let entries = sk1ll_core::sync::displaced::list().unwrap();
+    let entries = sk1ll_core::recovery::entries(&f.b).unwrap();
     assert!(
         !entries.is_empty() && entries.iter().all(|e| e.path.starts_with(f.b.join(".git").canonicalize().unwrap()))
     );
@@ -1254,10 +1250,10 @@ fn pull_keeps_the_working_tree_free_of_its_own_files() {
     // Each holds just the committed version: a routine copy, kept for the
     // grace period and then pruned like one.
     assert!(entries.iter().all(|e| !e.changed), "{entries:?}");
-    use sk1ll_core::sync::displaced;
-    assert!(displaced::prune().unwrap().is_empty());
-    assert_eq!(displaced::prune_with(std::time::Duration::ZERO).unwrap().len(), entries.len());
-    assert_eq!(displaced::list().unwrap(), []);
+    use sk1ll_core::recovery;
+    assert!(recovery::prune(std::time::SystemTime::now()).unwrap().is_empty());
+    assert_eq!(recovery::prune(after_grace()).unwrap().len(), entries.len());
+    assert_eq!(recovery::entries(&f.b).unwrap(), []);
 }
 
 /// What a clean pull replaced is kept as long as it may hold something Git
@@ -1266,7 +1262,7 @@ fn pull_keeps_the_working_tree_free_of_its_own_files() {
 #[cfg(unix)]
 #[test]
 fn pull_entries_keep_late_writes_and_local_metadata() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     use std::io::Write;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
@@ -1284,8 +1280,8 @@ fn pull_entries_keep_late_writes_and_local_metadata() {
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
     open.write_all(b"saved after the pull\n").unwrap();
     drop(open);
-    displaced::prune_with(std::time::Duration::ZERO).unwrap();
-    let kept = displaced::list().unwrap();
+    recovery::prune(after_grace()).unwrap();
+    let kept = recovery::entries(&f.b).unwrap();
     let at = |rel: &str| kept.iter().find(|e| e.dest == f.b.join(rel));
     let written = at(git_md).expect("the late write is kept");
     assert!(written.changed && read(&written.path).ends_with("saved after the pull\n"), "{written:?}");
@@ -1319,7 +1315,7 @@ fn pull_probes_exchange_before_starting() {
 #[cfg(unix)]
 #[test]
 fn pull_keeps_local_bytes_the_old_commit_cant_give_back() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
     let (clean, edited) = ("instructions/clean.md", "instructions/edited.md");
@@ -1342,8 +1338,8 @@ fn pull_keeps_local_bytes_the_old_commit_cant_give_back() {
     commit_all(&f.a, "new rules");
     a.push().unwrap();
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    displaced::prune_with(std::time::Duration::ZERO).unwrap();
-    let left = displaced::list().unwrap();
+    recovery::prune(after_grace()).unwrap();
+    let left = recovery::entries(&f.b).unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
     assert!(left[0].changed && left[0].dest == f.b.join(edited), "{left:?}");
     assert_eq!(read(&left[0].path), local);
@@ -1354,7 +1350,7 @@ fn pull_keeps_local_bytes_the_old_commit_cant_give_back() {
 #[cfg(unix)]
 #[test]
 fn pull_keeps_a_mode_git_cant_give_back() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
@@ -1365,8 +1361,8 @@ fn pull_keeps_a_mode_git_cant_give_back() {
     commit_all(&f.a, "remove the rule");
     a.push().unwrap();
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    displaced::prune_with(std::time::Duration::ZERO).unwrap();
-    let kept = displaced::list().unwrap();
+    recovery::prune(after_grace()).unwrap();
+    let kept = recovery::entries(&f.b).unwrap();
     let entry = kept.iter().find(|e| e.dest == f.b.join(rel)).expect("the private mode is kept");
     assert!(entry.changed, "{entry:?}");
     assert_eq!(fs::metadata(&entry.path).unwrap().permissions().mode() & 0o777, 0o600);
@@ -1377,7 +1373,7 @@ fn pull_keeps_a_mode_git_cant_give_back() {
 #[cfg(unix)]
 #[test]
 fn pull_keeps_a_mode_git_cant_give_back_on_a_symlink_placeholder() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     use std::os::unix::fs::PermissionsExt;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
@@ -1394,8 +1390,8 @@ fn pull_keeps_a_mode_git_cant_give_back_on_a_symlink_placeholder() {
     commit_all(&f.a, "remove the link");
     a.push().unwrap();
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    displaced::prune_with(std::time::Duration::ZERO).unwrap();
-    let kept = displaced::list().unwrap();
+    recovery::prune(after_grace()).unwrap();
+    let kept = recovery::entries(&f.b).unwrap();
     let entry = kept.iter().find(|e| e.dest == placeholder).expect("the private mode is kept");
     assert!(entry.changed, "{entry:?}");
 }
@@ -1405,7 +1401,7 @@ fn pull_keeps_a_mode_git_cant_give_back_on_a_symlink_placeholder() {
 #[cfg(unix)]
 #[test]
 fn pull_entries_get_their_grace_period_from_when_the_swap_completed() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     let f = Fleet::new();
     let a = f.a();
     write(&f.a.join("instructions/git.md"), "new rule\n");
@@ -1424,16 +1420,16 @@ fn pull_entries_get_their_grace_period_from_when_the_swap_completed() {
     }
     assert_eq!(aged, 1);
     assert!(matches!(finish(&f.b()).unwrap(), Some(PullOutcome::Updated { .. })));
-    assert!(displaced::prune().unwrap().is_empty());
-    let entries = displaced::list().unwrap();
+    assert!(recovery::prune(std::time::SystemTime::now()).unwrap().is_empty());
+    let entries = recovery::entries(&f.b).unwrap();
     assert!(entries.len() == 1 && !entries[0].changed, "{entries:?}");
-    assert_eq!(displaced::prune_with(std::time::Duration::ZERO).unwrap(), [entries[0].id.clone()]);
+    assert_eq!(recovery::prune(after_grace()).unwrap(), [entries[0].id.clone()]);
 }
 
 #[cfg(unix)]
 #[test]
 fn recovery_keeps_open_writers_through_prune_and_adoption() {
-    use sk1ll_core::sync::displaced::{self, Kind};
+    use sk1ll_core::recovery::{self, Kind};
     use std::io::Write;
 
     let f = Fleet::new();
@@ -1448,28 +1444,28 @@ fn recovery_keeps_open_writers_through_prune_and_adoption() {
     assert!(matches!(
         during_pull(&b, (Point::PullFile, 1), || {
             // The first file's entry waits for the pull, however old.
-            assert!(displaced::prune_with(std::time::Duration::ZERO).unwrap().is_empty());
+            assert!(recovery::prune(after_grace()).unwrap().is_empty());
             open.write_all(b"saved while pull was running\n").unwrap();
         })
         .unwrap(),
         PullOutcome::Updated { .. }
     ));
-    let entry = displaced::changed().unwrap().into_iter().find(|e| e.kind == Kind::Draft).unwrap();
+    let entry = changed(&f.b).into_iter().find(|e| e.kind == Kind::Draft).unwrap();
     assert_eq!(entry.dest, path);
     assert!(read(&entry.path).ends_with("saved while pull was running\n"));
     let wrong = sk1ll_core::EngineLock::acquire(&f.a).unwrap();
-    assert!(invalid(displaced::adopt(&b, &entry.id, &wrong)).contains("different repository"));
+    assert!(invalid(recovery::adopt(&b, &entry.id, &wrong)).contains("different repository"));
     let lock = sk1ll_core::EngineLock::acquire(&f.b).unwrap();
-    displaced::adopt(&b, &entry.id, &lock).unwrap();
+    recovery::adopt(&b, &entry.id, &lock).unwrap();
     open.write_all(b"saved after adoption\n").unwrap();
     assert!(read(&path).ends_with("saved after adoption\n"));
-    assert!(displaced::get(&entry.id).is_err());
+    assert!(recovery::entry(&f.b, &entry.id).is_err());
 }
 
 #[cfg(unix)]
 #[test]
 fn draft_adoption_refuses_an_ignored_destination_absent_from_head() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
@@ -1477,24 +1473,24 @@ fn draft_adoption_refuses_an_ignored_destination_absent_from_head() {
     commit_all(&f.a, "remove the rule");
     a.push().unwrap();
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    let entry = displaced::list().unwrap().into_iter().find(|e| e.dest == f.b.join(rel)).unwrap();
+    let entry = recovery::entries(&f.b).unwrap().into_iter().find(|e| e.dest == f.b.join(rel)).unwrap();
     write(&f.b.join(".git/info/exclude"), &format!("/{rel}\n"));
     write(&f.b.join(rel), "private replacement\n");
     assert!(b.draft().unwrap().is_empty());
     let lock = sk1ll_core::EngineLock::acquire(&f.b).unwrap();
     let before = snapshot(&f.b);
-    assert!(invalid(displaced::adopt(&b, &entry.id, &lock)).contains("local content"));
+    assert!(invalid(recovery::adopt(&b, &entry.id, &lock)).contains("local content"));
     assert_eq!(snapshot(&f.b), before);
     assert_eq!(read(&entry.path), "Use Conventional Commits.\n");
     fs::remove_file(f.b.join(rel)).unwrap();
-    displaced::adopt(&b, &entry.id, &lock).unwrap();
+    recovery::adopt(&b, &entry.id, &lock).unwrap();
     assert_eq!(read(&f.b.join(rel)), "Use Conventional Commits.\n");
 }
 
 #[cfg(unix)]
 #[test]
 fn a_directory_displaced_during_removal_is_reported_and_preserved() {
-    use sk1ll_core::sync::displaced;
+    use sk1ll_core::recovery;
     let f = Fleet::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
@@ -1511,10 +1507,10 @@ fn a_directory_displaced_during_removal_is_reported_and_preserved() {
     };
     assert_eq!(from, dest);
     assert_eq!(read(&kept.join("draft")), "important directory\n");
-    assert!(displaced::get(&id).unwrap().changed);
+    assert!(recovery::entry(&f.b, &id).unwrap().changed);
     // Even an old, malformed metadata file cannot make content prunable.
     write(&kept.with_file_name("entry.json"), "{");
-    assert!(!displaced::prune().unwrap().contains(&id));
+    assert!(!recovery::prune(std::time::SystemTime::now()).unwrap().contains(&id));
     assert_eq!(read(&kept.join("draft")), "important directory\n");
 }
 
@@ -1537,9 +1533,9 @@ fn resumed_pull_leaves_later_edits_to_published_paths_as_draft() {
         match operation {
             "add" => fs::remove_file(&dest).unwrap(),
             "remove" => {
-                use sk1ll_core::sync::displaced;
-                let entry = displaced::list().unwrap().into_iter().find(|e| e.dest == dest).unwrap();
-                assert!(invalid(displaced::discard(&entry.id)).contains("pull pending"));
+                use sk1ll_core::recovery;
+                let entry = recovery::entries(&f.b).unwrap().into_iter().find(|e| e.dest == dest).unwrap();
+                assert!(invalid(recovery::discard(&f.b(), &entry.id)).contains("pull pending"));
                 write(&dest, "recreated after publication\n");
             }
             _ => {
@@ -1608,7 +1604,7 @@ fn pull_recovers_byte_paths_and_full_length_leaf_names() {
     for path in names {
         assert_eq!(read(&f.b.join(path)), "new\n");
         let entry =
-            sk1ll_core::sync::displaced::list().unwrap().into_iter().find(|e| e.dest == f.b.join(path)).unwrap();
+            sk1ll_core::recovery::entries(&f.b).unwrap().into_iter().find(|e| e.dest == f.b.join(path)).unwrap();
         assert!(entry.id.len() < 255);
         assert_eq!(read(&entry.path), "old\n");
         assert!(serde_json::to_vec(&entry).is_ok());
@@ -1752,10 +1748,10 @@ fn restart_sweep(rebase: bool) {
             assert_eq!(pull(&copy.repo()).unwrap(), PullOutcome::UpToDate, "{case}");
             // However it stopped, what it replaced ends up routine copies,
             // which pruning takes once they are old enough.
-            use sk1ll_core::sync::displaced;
-            assert!(displaced::list().unwrap().iter().all(|e| !e.changed), "{case}");
-            displaced::prune_with(std::time::Duration::ZERO).unwrap();
-            assert_eq!(displaced::list().unwrap(), [], "{case}");
+            use sk1ll_core::recovery;
+            assert!(recovery::entries(&f.b).unwrap().iter().all(|e| !e.changed), "{case}");
+            recovery::prune(after_grace()).unwrap();
+            assert_eq!(recovery::entries(&f.b).unwrap(), [], "{case}");
         }
     }
 }

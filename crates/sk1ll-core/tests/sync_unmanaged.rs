@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, fs};
 
 use sk1ll_core::failpoints::{self, Point};
 use sk1ll_core::hash::hash_dir;
+use sk1ll_core::recovery;
 use sk1ll_core::sync::{unmanaged::*, *};
 use sk1ll_core::{Assignment, Harness, LinkMode, Repo};
 use sk1ll_testkit::{Home, SkillsRepo, write};
@@ -33,7 +34,7 @@ fn a_user_marker_is_refused_before_grouping_and_after_selection() {
     assert_eq!(fs::read_to_string(blocked.join(PLACEMENT_MARKER)).unwrap(), "User data.\n");
     assert_eq!(fs::read_to_string(clean.join(PLACEMENT_MARKER)).unwrap(), "Late user data.\n");
     assert!(!repo.personal_dir().join("pdf").exists());
-    assert!(displaced::list().unwrap().is_empty());
+    assert!(recovery::entries(repo.root()).unwrap().is_empty());
 }
 
 fn setup() -> (Home, Repo, BTreeMap<String, Harness>) {
@@ -116,20 +117,20 @@ fn adopts_only_chosen_variant_preserves_originals_in_recovery_and_respects_defau
     }
     assert_eq!(fs::read_to_string(tmp.path().join("c/pdf/SKILL.md")).unwrap(), "different");
     assert!(!tmp.path().join("d/pdf").exists());
-    let recovery = displaced::list().unwrap();
-    assert_eq!(recovery.len(), 2);
-    for entry in &recovery {
+    let recovered = recovery::entries(repo.root()).unwrap();
+    assert_eq!(recovered.len(), 2);
+    for entry in &recovered {
         assert_eq!(fs::read_to_string(entry.path.join("SKILL.md")).unwrap(), "same");
         // Only the original with a `.git` is the one full copy of what it holds.
         assert_eq!(entry.changed, entry.path.join(".git").exists(), "{entry:?}");
         // An original goes back into the skill it was adopted as.
-        assert!(displaced::adoptable(&repo, entry));
+        assert!(entry.adoptable());
         assert_eq!(entry.item_id.as_ref(), Some(&id));
-        assert_eq!(displaced::target(&repo, entry).unwrap().path, repo.personal_dir().join("pdf"));
+        assert_eq!(entry.target, Some(repo.personal_dir().join("pdf")));
     }
     write(&repo.personal_dir().join("pdf/SKILL.md"), "edited since");
     let lock = sk1ll_core::EngineLock::acquire(repo.root()).unwrap();
-    assert_eq!(displaced::adopt(&repo, &recovery[0].id, &lock).unwrap(), repo.personal_dir().join("pdf"));
+    assert_eq!(recovery::adopt(&repo, &recovered[0].id, &lock).unwrap(), repo.personal_dir().join("pdf"));
     drop(lock);
     assert_eq!(fs::read_to_string(repo.personal_dir().join("pdf/SKILL.md")).unwrap(), "same");
     assert_eq!(skill_id(&repo, "pdf"), id);
@@ -225,11 +226,11 @@ fn unmanaged_directory_links_are_hashed_by_content_and_adopted_without_touching_
     assert_copy_recorded(&dest);
     assert_eq!(hash_dir(&dest).unwrap(), adoption.hash);
     // The link's own entry holds no content to adopt; the copy's goes back into the skill.
-    let entries = displaced::list().unwrap();
+    let entries = recovery::entries(repo.root()).unwrap();
     assert_eq!(entries.len(), 2);
     let (links, copies): (Vec<_>, Vec<_>) = entries.iter().partition(|e| e.path.is_symlink());
-    assert!(links.iter().all(|e| !displaced::adoptable(&repo, e)));
-    assert!(copies.iter().all(|e| displaced::adoptable(&repo, e)));
+    assert!(links.iter().all(|e| !e.adoptable()));
+    assert!(copies.iter().all(|e| e.adoptable()));
     assert_eq!((links.len(), copies.len()), (1, 1));
 }
 
@@ -288,15 +289,16 @@ fn rollback_removes_only_the_uncommitted_copy_whose_source_still_matches() {
             assert_eq!(sk1ll_testkit::read(&copy.join(".git/HEAD")), "user metadata\n");
         }
         if edit == "unchanged" {
-            let backup = displaced::list().unwrap().remove(0);
-            assert!(displaced::prune_with(std::time::Duration::ZERO).unwrap().is_empty());
+            let backup = recovery::entries(repo.root()).unwrap().remove(0);
+            assert!(recovery::prune(after_grace()).unwrap().is_empty());
             assert_eq!(sk1ll_testkit::read(&backup.path.join("SKILL.md")), "Original.\n");
             // It goes back where it was while that is free; once a retried
             // Adopt is there, nothing says where it would go.
-            assert!(displaced::adoptable(&repo, &backup));
+            assert!(backup.adoptable());
             prepare(&repo, &harnesses, "a", "pdf").unwrap();
-            assert!(!displaced::adoptable(&repo, &backup));
-            assert!(displaced::target(&repo, &backup).is_err());
+            let backup = recovery::entry(repo.root(), &backup.id).unwrap();
+            assert!(!backup.adoptable());
+            assert_eq!(backup.target, None);
         }
         assert_eq!(
             sk1ll_testkit::read(&source),
@@ -355,11 +357,11 @@ fn an_adopted_original_with_extended_attributes_stays_changed() {
     }
     let adoption = prepare(&repo, &hs, "a", "pdf").unwrap();
     complete(&repo, &hs, &adoption).unwrap();
-    let entry = displaced::list().unwrap().remove(0);
-    assert!(entry.changed && displaced::adoptable(&repo, &entry), "{entry:?}");
+    let entry = recovery::entries(repo.root()).unwrap().remove(0);
+    assert!(entry.changed && entry.adoptable(), "{entry:?}");
     let lock = sk1ll_core::EngineLock::acquire(repo.root()).unwrap();
-    displaced::adopt(&repo, &entry.id, &lock).unwrap();
-    assert!(displaced::get(&entry.id).unwrap().changed);
+    recovery::adopt(&repo, &entry.id, &lock).unwrap();
+    assert!(recovery::entry(repo.root(), &entry.id).unwrap().changed);
     let mut value = [0; 5];
     assert_eq!(lgetxattr(entry.path.join("SKILL.md"), "user.note", &mut value).unwrap(), 5);
     assert_eq!(&value, b"local");

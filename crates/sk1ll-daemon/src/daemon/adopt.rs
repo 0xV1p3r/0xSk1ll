@@ -2,6 +2,7 @@ use super::*;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, Action, ActionKind};
 use sk1ll_core::{ItemRef, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentUpdate, AssignmentWrite};
@@ -16,9 +17,9 @@ impl Daemon {
         let result = if adopt {
             let root = self.repo_root();
             let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict(format!("{} is not locked", root.display())))?;
-            sync::displaced::adopt(&Repo::open_git_only(root)?, id, lock).map(Some)
+            recovery::adopt(&Repo::open_git_only(root)?, id, lock).map(Some)
         } else {
-            sync::displaced::discard_from(&Repo::open_git_only(self.repo_root())?, id).map(|()| None)
+            recovery::discard(&Repo::open_git_only(self.repo_root())?, id).map(|()| None)
         };
         self.reconcile(eng)?;
         self.event(Event::Status);

@@ -1,8 +1,9 @@
 mod sync_common;
 
-use std::{collections::BTreeMap, fs, time::Duration};
+use std::{collections::BTreeMap, fs};
 
 use sk1ll_core::failpoints::Point;
+use sk1ll_core::recovery;
 use sk1ll_core::skill::ID_FILE;
 use sk1ll_core::sync::*;
 use sk1ll_core::{Assignment, Error, Harness, InstructionsFormat, ItemId, LinkMode, instructions};
@@ -228,14 +229,14 @@ fn adopt_owns_only_what_it_copied_and_keeps_what_it_left_out() {
         with_hook(Point::CopyEntry, move |_| write(&at.join("late.md"), "Late.\n"), || adopt(&repo, &conflict));
     assert!(matches!(during, Err(Error::Changed(_))), "{during:?}");
     assert_eq!(fs::read_to_string(source.join("SKILL.md")).unwrap(), "PDFs.\n");
-    assert!(displaced::list().unwrap().is_empty());
+    assert!(recovery::entries(repo.root()).unwrap().is_empty());
     fs::remove_file(dest.join("late.md")).unwrap();
 
     adopt(&repo, &conflict).unwrap();
     assert_eq!(fs::read_to_string(source.join("SKILL.md")).unwrap(), "Edited in the harness.\n");
     assert!(!source.join(".git").exists());
     assert_eq!(fs::read_to_string(dest.join(".git/HEAD")).unwrap(), "harness git\n");
-    let repo_entry = displaced::list().unwrap().remove(0);
+    let repo_entry = recovery::entries(repo.root()).unwrap().remove(0);
     assert!(repo_entry.changed && repo_entry.harness == "repo", "{repo_entry:?}");
     assert_eq!(fs::read_to_string(repo_entry.path.join(".git/HEAD")).unwrap(), "repo git\n");
 
@@ -247,9 +248,9 @@ fn adopt_owns_only_what_it_copied_and_keeps_what_it_left_out() {
     assert_eq!(removal[0].kind, ActionKind::Remove);
     apply(&repo, &removal[0]).unwrap();
     assert!(fs::symlink_metadata(&dest).is_err());
-    let entry = displaced::list().unwrap().into_iter().find(|e| e.dest == dest).unwrap();
+    let entry = recovery::entries(repo.root()).unwrap().into_iter().find(|e| e.dest == dest).unwrap();
     assert!(entry.changed);
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+    assert!(recovery::prune(after_grace()).unwrap().is_empty());
     assert_eq!(fs::read_to_string(entry.path.join(".git/HEAD")).unwrap(), "harness git\n");
     assert_eq!(fs::read_to_string(repo_entry.path.join(".git/HEAD")).unwrap(), "repo git\n");
 }
@@ -290,18 +291,19 @@ fn adopt_keeps_a_replaced_draft_edit_and_lets_a_committed_version_go() {
         for conflict in &conflicts {
             adopt(&repo, conflict).unwrap();
         }
-        let replaced: Vec<_> = displaced::list().unwrap().into_iter().filter(|e| e.harness == "repo").collect();
+        let replaced: Vec<_> =
+            recovery::entries(repo.root()).unwrap().into_iter().filter(|e| e.harness == "repo").collect();
         assert_eq!(replaced.len(), 2, "{replaced:?}");
         for entry in &replaced {
             let changed = match draft {
                 "none" => false,
                 "edit" => true,
-                _ => entry.kind == displaced::Kind::Skill,
+                _ => entry.kind == recovery::Kind::Skill,
             };
             assert_eq!(entry.changed, changed, "{draft}: {entry:?}");
         }
-        displaced::prune_with(Duration::ZERO).unwrap();
-        let left = displaced::list().unwrap().into_iter().filter(|e| e.harness == "repo").count();
+        recovery::prune(after_grace()).unwrap();
+        let left = recovery::entries(repo.root()).unwrap().into_iter().filter(|e| e.harness == "repo").count();
         assert_eq!(left, replaced.iter().filter(|e| e.changed).count(), "{draft}");
     }
 }
@@ -344,9 +346,9 @@ fn adopt_compares_a_nested_skills_repo_with_its_own_committed_version() {
         }
         let conflict = plan_now().into_iter().find(|a| a.kind == ActionKind::Conflict).unwrap();
         adopt(&repo, &conflict).unwrap();
-        let replaced = displaced::list().unwrap().into_iter().find(|e| e.harness == "repo").unwrap();
+        let replaced = recovery::entries(repo.root()).unwrap().into_iter().find(|e| e.harness == "repo").unwrap();
         assert_eq!(replaced.changed, draft, "{replaced:?}");
-        displaced::prune_with(Duration::ZERO).unwrap();
-        assert_eq!(displaced::get(&replaced.id).is_ok(), draft);
+        recovery::prune(after_grace()).unwrap();
+        assert_eq!(recovery::entry(repo.root(), &replaced.id).is_ok(), draft);
     }
 }
