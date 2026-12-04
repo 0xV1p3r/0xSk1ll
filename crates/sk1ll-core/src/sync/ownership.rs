@@ -1,6 +1,8 @@
 //! Ownership, pending placements, and the lock shared by directory writers.
 use super::*;
 use crate::config_file;
+use skill::new_token;
+use swap::{holds, rule_identity};
 
 pub const INDEX_PATH: &str = ".sk1ll-state/index.json";
 pub(super) const INDEX_DIR: &str = ".sk1ll-state";
@@ -605,6 +607,7 @@ impl Scratch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::skill::placement_token;
     use serde_json::json;
 
     #[test]
