@@ -23,9 +23,9 @@ use tokio_tungstenite::tungstenite::{self, Message, client::IntoClientRequest};
 
 use crate::DaemonState;
 use crate::auth::redact;
-use crate::client::{Connection, Event, ServerVersion};
 use crate::daemon::{Daemon, Link, rename_write};
 use crate::error::{Error, Result};
+use crate::local_api::{Connection, Event, ServerVersion};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
@@ -425,7 +425,7 @@ pub(crate) async fn copy_own_assignment(
         return Err(Error::Unavailable("this machine was removed from the fleet; it can't reach the server".into()));
     }
     let state = d.ident.joined()?;
-    let path = format!("/machines/{}/assignment/copy-from", crate::client::encode(&state.machine_id));
+    let path = format!("/machines/{}/assignment/copy-from", crate::local_api::encode(&state.machine_id));
     let body = Bytes::from(serde_json::to_vec(copy).map_err(|e| Error::Internal(e.into()))?);
     let response = request(&d.http, state, Method::POST, &path, body).await?;
     let status = StatusCode::from_u16(response.status().as_u16()).map_err(|e| Error::Internal(e.into()))?;
@@ -444,7 +444,7 @@ pub(crate) async fn fetch_machine_assignment(
     state: &DaemonState,
     http: &reqwest::Client,
 ) -> Result<AssignmentSnapshot> {
-    let path = format!("/machines/{}/assignment", crate::client::encode(&state.machine_id));
+    let path = format!("/machines/{}/assignment", crate::local_api::encode(&state.machine_id));
     let response = request(http, state, Method::GET, &path, Bytes::new()).await?;
     response
         .error_for_status()

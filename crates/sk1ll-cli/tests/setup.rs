@@ -137,15 +137,23 @@ fn setup_offers_config_directories_from_the_environment() {
     let out = fixture.setup_env(&root.join("repo"), "1\nn\n\n\n", &env);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
-    let offered =
-        "Sync claude_2 (claude in ~/.claude_2, from CLAUDE_CONFIG_DIR: ~/.claude_2/skills, ~/.claude_2/rules)? [Y/n]";
-    assert!(stdout.contains(offered), "{stdout}");
+    // The `~` expanded, it stays absolute: another engine's home can't move it.
+    let r = root.display();
+    let offered = format!(
+        "Sync claude_2 (claude in {r}/.claude_2, from CLAUDE_CONFIG_DIR: {r}/.claude_2/skills, {r}/.claude_2/rules)? [Y/n]"
+    );
+    assert!(stdout.contains(&offered), "{stdout}");
     // `a` is taken, so it is offered under the preset's name.
-    assert!(stdout.contains("codex-2 (codex in ~/a, from CODEX_HOME): not offered: overlaps a\n"), "{stdout}");
-    let nested = "skills (copilot in ~/.claude_2/skills, from COPILOT_HOME): not offered: overlaps claude_2\n";
-    assert!(stdout.contains(nested), "{stdout}");
+    assert!(
+        stdout.contains(&format!("codex-2 (codex in {r}/a, from CODEX_HOME): not offered: overlaps a\n")),
+        "{stdout}"
+    );
+    let nested =
+        format!("skills (copilot in {r}/.claude_2/skills, from COPILOT_HOME): not offered: overlaps claude_2\n");
+    assert!(stdout.contains(&nested), "{stdout}");
     let config = std::fs::read_to_string(root.join("machine.toml")).unwrap();
-    assert!(config.contains("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{config}");
+    let added = format!("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"{r}/.claude_2\"\n");
+    assert!(config.contains(&added), "{config}");
     assert!(!config.contains("codex") && !config.contains("copilot"), "{config}");
     assert!(config.contains("[harnesses.a]\n") && config.contains("enabled = false\n"), "{config}");
 }
@@ -184,11 +192,39 @@ fn init_adopts_opt_in_presets_only_without_a_machine_toml() {
     let stderr = init("new/machine.toml", "repo2");
     let config = std::fs::read_to_string(root.join("new/machine.toml")).unwrap();
     assert!(config.contains("[harnesses.kiro]\nenabled = true\n"), "{config}");
-    assert!(config.contains("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{config}");
+    let r = root.display();
+    let added = format!("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"{r}/.claude_2\"\n");
+    assert!(config.contains(&added), "{config}");
     assert!(!config.contains("codex"), "{config}");
-    assert!(stderr.contains("added harness claude_2 (claude in ~/.claude_2, from CLAUDE_CONFIG_DIR)\n"), "{stderr}");
-    let skipped = "skills (codex in ~/.claude_2/skills, from CODEX_HOME): not added: overlaps claude_2\n";
-    assert!(stderr.contains(skipped), "{stderr}");
+    let added = format!("added harness claude_2 (claude in {r}/.claude_2, from CLAUDE_CONFIG_DIR)\n");
+    assert!(stderr.contains(&added), "{stderr}");
+    let skipped = format!("skills (codex in {r}/.claude_2/skills, from CODEX_HOME): not added: overlaps claude_2\n");
+    assert!(stderr.contains(&skipped), "{stderr}");
+}
+
+/// A kept config directory that overlaps a harness turned on in the same
+/// run is skipped by the engine, and setup says so, as it says why one was
+/// refused.
+#[test]
+fn setup_reports_a_kept_config_directory_it_skipped() {
+    let fixture = Setup::new();
+    let root = fixture.home.path();
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    let path = root.join("machine.toml");
+    let config = std::fs::read_to_string(&path).unwrap().replace("[harnesses.a]\n", "[harnesses.a]\nenabled = false\n");
+    std::fs::write(&path, config).unwrap();
+    // With `a` off, CODEX_HOME at `a` overlaps nothing and is offered; turning `a` on makes it overlap.
+    let env = [("CODEX_HOME", root.join("a"))];
+    let env: Vec<_> = env.iter().map(|(var, dir)| (*var, dir.as_path())).collect();
+    let out = fixture.setup_env(&root.join("repo"), "1\ny\n\n\n", &env);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
+    let r = root.display();
+    assert!(stdout.contains(&format!("Sync codex-2 (codex in {r}/a, from CODEX_HOME:")), "{stdout}");
+    let skipped = format!("  codex-2 (codex in {r}/a, from CODEX_HOME): not added: overlaps a\n");
+    assert!(stdout.contains(&skipped), "{stdout}");
+    let config = std::fs::read_to_string(&path).unwrap();
+    assert!(!config.contains("codex"), "{config}");
 }
 
 #[test]

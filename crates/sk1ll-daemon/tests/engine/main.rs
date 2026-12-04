@@ -7,6 +7,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use sk1ll_core::failpoints::{self, Guard};
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{ItemQuery, SetHarnessEnabled, SyncPreviewQuery};
 use sk1ll_daemon::{Config, local::Engine};
 use sk1ll_testkit::{Harness, InstructionsFormat, Machine, git, read, write};
 
@@ -52,9 +54,31 @@ fn placed(machine: &Machine, name: &str) -> PathBuf {
     machine.root().join("skills").join(name).join("SKILL.md")
 }
 
+/// The router serves every declared endpoint at its method and route: a
+/// forgotten registration answers the router's own 404 (no error body) or
+/// 405. Requests carry no body or query, so most handlers refuse them.
+#[test]
+fn the_router_serves_every_declared_endpoint() {
+    use sk1ll_daemon::local_api::{ErrorBody, endpoints};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        assert!(endpoints::ALL.len() > 70);
+        for route in endpoints::ALL {
+            let path: Vec<&str> =
+                route.route.split('/').map(|segment| if segment.starts_with('{') { "x" } else { segment }).collect();
+            let (status, body) = engine.client().probe(route.method.clone(), &path.join("/")).await.unwrap();
+            let served = status != 405 && (status != 404 || serde_json::from_slice::<ErrorBody>(&body).is_ok());
+            assert!(served, "{} {} {}: {status}", route.name, route.method, route.route);
+        }
+    });
+}
+
 #[test]
 fn inventory_reads_the_applied_baseline_and_leaves_the_index_alone() {
-    use sk1ll_daemon::client::ChangeKind;
+    use sk1ll_daemon::local_api::ChangeKind;
     use sk1ll_testkit::Skill;
 
     let (m, cfg) = fixture();
@@ -133,14 +157,14 @@ fn previews_leave_a_pending_rename_for_the_writer_even_through_a_second_config_l
         assert!(c.assignment("test").await.unwrap().assignment.harnesses.contains_key("agent"));
         let content = c.repo(false).await.unwrap();
         assert!(content.skills.iter().any(|s| s.name == "new" && s.id.is_none()));
-        let plan = c.preview_sync().await.unwrap();
+        let plan = c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap();
         assert!(!plan.actions.unwrap().iter().any(|a| a.name == "new"), "preview sees the renamed harness's toggles");
         c.draft().await.unwrap();
         c.harnesses().await.unwrap();
-        c.harness_settings().await.unwrap();
-        c.render_instructions("renamed").await.unwrap();
-        c.diff("skill:new").await.unwrap();
-        c.editable("new").await.unwrap();
+        c.call::<ep::HarnessSettings>((), &()).await.unwrap();
+        c.call::<ep::RenderInstructions>("renamed", &()).await.unwrap();
+        c.call::<ep::Diff>(&ItemQuery { item: "skill:new".into() }, &()).await.unwrap();
+        c.call::<ep::Editable>(&ItemQuery { item: "new".into() }, &()).await.unwrap();
         assert_eq!((read(&config), read(&cfg.assignment)), before);
         assert!(RenameIntent::exists(&cfg.state_dir, &b).unwrap());
         assert!(!id.exists());
@@ -182,7 +206,7 @@ fn reconcile_publishes_and_dismisses_the_note_from_an_interrupted_keep() {
             assert_eq!(report[0].item.to_string(), "skill:pdf");
             assert!(report[0].entry.is_none());
         }
-        assert_eq!(c.dismiss_keep_notes().await.unwrap(), 1);
+        assert_eq!(c.call::<ep::DismissKeepNotes>((), &()).await.unwrap(), 1);
         assert!(c.status().await.unwrap().keep_report.is_empty());
     });
 }
@@ -233,7 +257,7 @@ fn a_restart_clears_a_finished_pull_and_keeps_a_newer_baseline_pending() {
 
 #[test]
 fn an_on_demand_engine_reports_its_inventory_and_protects_server_only_assignment() {
-    use sk1ll_daemon::client::HarnessRenameRequest;
+    use sk1ll_daemon::local_api::HarnessRenameRequest;
     use sk1ll_daemon::{DaemonState, JoinOptions, join, state};
     use sk1ll_proto::{AssignmentSnapshot, AssignmentUpdate};
     use sk1ll_testkit::server::{ADMIN, Server};
@@ -271,7 +295,7 @@ fn an_on_demand_engine_reports_its_inventory_and_protects_server_only_assignment
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
         let before = read(&cfg.machine_config);
         let req = HarnessRenameRequest { from: "agent".into(), to: "occupied".into(), replace: false };
-        let error = c.rename_harness(&req).await.unwrap_err();
+        let error = c.call::<ep::RenameHarness>((), &req).await.unwrap_err();
         assert!(error.message.contains("still has an Assignment"), "{error}");
         assert_eq!(read(&cfg.machine_config), before);
         let remote: AssignmentSnapshot = server.get("/machines/test/assignment").await;
@@ -282,7 +306,7 @@ fn an_on_demand_engine_reports_its_inventory_and_protects_server_only_assignment
 #[test]
 fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
     use sk1ll_core::Assignment;
-    use sk1ll_daemon::client::{ConflictTarget, CreateItemRequest, DeleteItemRequest};
+    use sk1ll_daemon::local_api::{ConflictTarget, CreateItemRequest, DeleteItemRequest};
     use sk1ll_proto::{AssignmentChanges, ToggleChange, ToggleKind};
     use sk1ll_testkit::Skill;
 
@@ -297,7 +321,9 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
         let assignment = c.set_harness_assignment("agent", false).await.unwrap();
         assert!(assignment.errors.is_empty());
         assert!(!assignment.assignment.skill_enabled("agent", &"spaced".parse().unwrap()));
-        c.adopt_unmanaged(&ConflictTarget { harness: "agent".into(), name: "pdf".into() }).await.unwrap();
+        c.call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: "agent".into(), name: "pdf".into() })
+            .await
+            .unwrap();
         assert_eq!(m.repo.read("personal/pdf/SKILL.md"), "unmanaged");
         assert_eq!(read(&source), "unmanaged");
         let id = || m.repo.open().skills().unwrap().into_iter().find(|s| s.name == "pdf").unwrap().id.unwrap();
@@ -327,13 +353,11 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
         .await
         .unwrap();
         assert!(!source.exists());
-        c.delete_item(&DeleteItemRequest { kind: "skill".into(), name: "pdf".into() }).await.unwrap();
-        c.create_item(&CreateItemRequest {
-            kind: "skill".into(),
-            name: "pdf".into(),
-            description: None,
-            bundled: None,
-        })
+        c.call::<ep::DeleteItem>((), &DeleteItemRequest { kind: "skill".into(), name: "pdf".into() }).await.unwrap();
+        c.call::<ep::CreateItem>(
+            (),
+            &CreateItemRequest { kind: "skill".into(), name: "pdf".into(), description: None, bundled: None },
+        )
         .await
         .unwrap();
         assert_ne!(id(), old);
@@ -344,7 +368,7 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
 
 #[test]
 fn a_bundled_skill_is_created_as_a_personal_draft_skill() {
-    use sk1ll_daemon::client::CreateItemRequest;
+    use sk1ll_daemon::local_api::CreateItemRequest;
     let (m, cfg) = fixture();
     let _home = m.home.enter();
     runtime(m.home.dirs()).block_on(async {
@@ -361,10 +385,10 @@ fn a_bundled_skill_is_created_as_a_personal_draft_skill() {
         if skill.exists() {
             std::fs::remove_dir_all(skill).unwrap();
         }
-        c.create_item(&bundled("skill", "sk1ll", "sk1ll")).await.unwrap();
+        c.call::<ep::CreateItem>((), &bundled("skill", "sk1ll", "sk1ll")).await.unwrap();
         assert_eq!(Some(m.repo.read("personal/sk1ll/SKILL.md").as_str()), sk1ll_core::bundled::skill("sk1ll"));
         for (kind, name, from) in [("skill", "other", "pdf"), ("rule", "rule", "sk1ll"), ("skill", "sk1ll", "sk1ll")] {
-            let err = c.create_item(&bundled(kind, name, from)).await.unwrap_err();
+            let err = c.call::<ep::CreateItem>((), &bundled(kind, name, from)).await.unwrap_err();
             assert_eq!(err.status, Some(400), "{kind} {name} from {from}: {err:?}");
         }
     });
@@ -382,7 +406,7 @@ fn reviewed_sync_replans_after_recovering_an_interrupted_import() {
         assert_eq!(read(&placed(&m, "pdf")), "pdf");
         let imported = m.repo.root().join("imported");
         std::fs::rename(imported.join("pdf"), imported.join(".sk1ll-stage-old-pdf")).unwrap();
-        let preview = c.preview_sync().await.unwrap();
+        let preview = c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap();
         assert!(preview.actions.unwrap().iter().any(|action| action.kind == "remove" && action.name == "pdf"));
         let fresh = c.apply_sync_preview(preview.fingerprint.unwrap()).await.unwrap();
         assert!(fresh.fingerprint.is_some());
@@ -535,7 +559,7 @@ fn a_full_reconcile_rehashes_the_same_files_after_the_interval() {
 /// and in a repo whose git dir is elsewhere.
 #[test]
 fn a_commit_behind_a_git_pointer_is_noticed_without_a_change_to_the_tree() {
-    use sk1ll_daemon::client::DraftEntry;
+    use sk1ll_daemon::local_api::DraftEntry;
 
     for layout in ["linked worktree", "separate git dir"] {
         let (m, mut cfg) = fixture();
@@ -630,7 +654,7 @@ fn a_harness_edit_within_the_racy_window_is_reconciled_again() {
 #[test]
 fn first_run_setup_adopts_the_candidates_a_client_found() {
     use sk1ll_core::failpoints::Point;
-    use sk1ll_daemon::client::{
+    use sk1ll_daemon::local_api::{
         AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest, InstanceRequest,
         ReviewedCandidate,
     };
@@ -660,7 +684,8 @@ fn first_run_setup_adopts_the_candidates_a_client_found() {
         let engine = writer(&cfg);
         let c = engine.client();
         assert!(!c.status().await.unwrap().repo_ready);
-        let found = c.harness_candidates(&HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
+        let found =
+            c.call::<ep::HarnessCandidates>((), &HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
         let named: Vec<_> = found.iter().map(|f| (f.var.as_str(), f.warning.as_deref())).collect();
         assert_eq!(
             named,
@@ -669,24 +694,25 @@ fn first_run_setup_adopts_the_candidates_a_client_found() {
         assert_eq!((found[0].name.as_str(), found[2].name.as_str()), ("claude_work", "copilot-x"));
         // The name and settings a home chosen by hand gets.
         let chosen = InstanceRequest { preset: "claude".into(), home: format!("{work}/") };
-        let suggested = c.suggest_instance(&chosen).await.unwrap();
+        let suggested = c.call::<ep::SuggestInstance>((), &chosen).await.unwrap();
         assert_eq!((&suggested.name, &suggested.harness), (&found[0].name, &found[0].harness));
 
         // `~` is the client's home: it expands it; the engine resolves no `~` (nor a `..`) of its own.
         let client = |home: Option<&std::path::Path>, value: &str| {
             HarnessCandidatesRequest::from_vars([("CLAUDE_CONFIG_DIR", value.to_string())], home)
         };
-        let found = c.harness_candidates(&client(Some(&client_home), "~/.claude_c/")).await.unwrap();
+        let found = c.call::<ep::HarnessCandidates>((), &client(Some(&client_home), "~/.claude_c/")).await.unwrap();
         assert_eq!(found.iter().map(|f| f.harness.home.as_deref()).collect::<Vec<_>>(), [Some(at_client.as_str())]);
         for raw in [client(None, "~/.claude_c"), client(None, &format!("{root}/client/../.Copilot X"))] {
-            assert_eq!(c.harness_candidates(&raw).await.unwrap(), [], "{raw:?}");
+            assert_eq!(c.call::<ep::HarnessCandidates>((), &raw).await.unwrap(), [], "{raw:?}");
         }
         assert_eq!(read(&cfg.machine_config), before, "listing writes nothing");
 
         // The user keeps claude_work only, and turns `agent` off: CODEX_HOME is eligible now, but was never
         // offered, so it is left out with copilot-x, which the user didn't keep.
-        let reviewed = c.harness_candidates(&HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
-        c.set_setup_harness("agent", false).await.unwrap();
+        let reviewed =
+            c.call::<ep::HarnessCandidates>((), &HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
+        c.call::<ep::SetSetupHarness>("agent", &SetHarnessEnabled { enabled: false }).await.unwrap();
         let kept = CandidateSelection::Kept(vec![ReviewedCandidate::from(&reviewed[0])]);
         let adopted = c.adopt_candidates(&adopt(first.clone(), kept)).await.unwrap();
         let outcomes: Vec<_> = adopted.iter().map(|a| (a.candidate.var.as_str(), a.outcome.clone())).collect();
@@ -706,12 +732,12 @@ fn first_run_setup_adopts_the_candidates_a_client_found() {
         assert!(!config.contains("preset = \"codex\"") && !config.contains("preset = \"copilot\""), "{config}");
         // Added, it is a Harness, no longer a candidate.
         let req = HarnessCandidatesRequest { vars: vars(&[("CLAUDE_CONFIG_DIR", &work)]) };
-        assert!(c.harness_candidates(&req).await.unwrap().is_empty());
+        assert!(c.call::<ep::HarnessCandidates>((), &req).await.unwrap().is_empty());
 
         // Kept, but the engine derives it elsewhere, or no longer offers it: refused, nothing written.
         let stale = CandidateSelection::Kept(vec![
-            ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: late2.clone() },
-            ReviewedCandidate { var: "COPILOT_HOME".into(), home: other.clone() },
+            ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: late2.clone(), name: "late2".into() },
+            ReviewedCandidate { var: "COPILOT_HOME".into(), home: other.clone(), name: "copilot-x".into() },
         ]);
         let adopted = c.adopt_candidates(&adopt(vars(&[("CLAUDE_CONFIG_DIR", &late)]), stale)).await.unwrap();
         let reasons: Vec<_> = adopted
@@ -728,7 +754,11 @@ fn first_run_setup_adopts_the_candidates_a_client_found() {
         let error = c
             .adopt_candidates(&adopt(
                 first.clone(),
-                CandidateSelection::Kept(vec![ReviewedCandidate { var: "PATH".into(), home: other.clone() }]),
+                CandidateSelection::Kept(vec![ReviewedCandidate {
+                    var: "PATH".into(),
+                    home: other.clone(),
+                    name: "path".into(),
+                }]),
             ))
             .await
             .unwrap_err();
@@ -781,13 +811,91 @@ fn first_run_setup_adopts_the_candidates_a_client_found() {
     });
 }
 
+/// Only the candidates the user kept take part in what overlaps what: one
+/// they declined, eligible now that what it overlapped is off, never makes
+/// one they kept overlap it.
+#[test]
+fn a_declined_candidate_never_blocks_a_kept_one() {
+    use sk1ll_daemon::local_api::{
+        AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest, ReviewedCandidate,
+    };
+
+    let (m, mut cfg) = fixture();
+    let _home = m.home.enter();
+    cfg.repo = Some(m.root().join("new-repo"));
+    let dir = |rel: &str| {
+        let path = m.root().join(rel);
+        std::fs::create_dir_all(&path).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    // Claude's candidate overlaps `h` with its rules; Codex's is inside Claude's skills directory, clear of `h`.
+    let (claude, codex) = (dir("cl"), dir("cl/skills/cx"));
+    let mut config = read(&cfg.machine_config);
+    config.push_str(&format!("[harnesses.h]\nskills = \"{claude}/rules\"\n"));
+    std::fs::write(&cfg.machine_config, config).unwrap();
+    let vars: std::collections::BTreeMap<String, String> =
+        [("CLAUDE_CONFIG_DIR", &claude), ("CODEX_HOME", &codex)].map(|(k, v)| (k.to_string(), v.clone())).into();
+
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let found =
+            c.call::<ep::HarnessCandidates>((), &HarnessCandidatesRequest { vars: vars.clone() }).await.unwrap();
+        let named: Vec<_> = found.iter().map(|f| (f.var.as_str(), f.warning.as_deref())).collect();
+        assert_eq!(named, [("CLAUDE_CONFIG_DIR", Some("overlaps h")), ("CODEX_HOME", None)]);
+        // The user turns `h` off and keeps only Codex's: Claude's, eligible now, doesn't claim its skills directory.
+        c.call::<ep::SetSetupHarness>("h", &SetHarnessEnabled { enabled: false }).await.unwrap();
+        let kept = CandidateSelection::Kept(vec![ReviewedCandidate::from(&found[1])]);
+        let req = AdoptCandidatesRequest { vars: vars.clone(), adopt: kept };
+        let adopted = c.adopt_candidates(&req).await.unwrap();
+        let outcomes: Vec<_> = adopted.iter().map(|a| (a.candidate.var.as_str(), a.outcome.clone())).collect();
+        assert_eq!(
+            outcomes,
+            [("CLAUDE_CONFIG_DIR", CandidateOutcome::Declined), ("CODEX_HOME", CandidateOutcome::Added)]
+        );
+        let config = read(&cfg.machine_config);
+        assert!(config.contains(&format!("preset = \"codex\"\nhome = \"{codex}\"\n")), "{config}");
+        assert!(!config.contains("preset = \"claude\""), "{config}");
+    });
+}
+
+/// A pending Harness rename owns `machine.toml` until it finishes: adopting
+/// candidates under it is refused as a whole, and writes nothing.
+#[test]
+fn candidates_are_not_adopted_under_a_pending_rename() {
+    use sk1ll_core::Assignment;
+    use sk1ll_core::harness_rename::{RenameIntent, RenameRequest};
+    use sk1ll_daemon::local_api::{AdoptCandidatesRequest, CandidateSelection};
+
+    let (m, mut cfg) = fixture();
+    let _home = m.home.enter();
+    cfg.repo = Some(m.root().join("new-repo"));
+    let work = m.root().join(".claude_work");
+    std::fs::create_dir_all(&work).unwrap();
+    let vars = [("CLAUDE_CONFIG_DIR".to_string(), work.to_str().unwrap().to_string())].into();
+    let before = read(&cfg.machine_config);
+
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let request = RenameRequest { from: "agent".into(), to: "renamed".into(), replace: false };
+        let assignment = Assignment::default();
+        RenameIntent::prepare(&cfg.state_dir, &cfg.machine_config, m.repo.root(), request, &assignment, None).unwrap();
+        let req = AdoptCandidatesRequest { vars, adopt: CandidateSelection::AllEligible };
+        let error = c.adopt_candidates(&req).await.unwrap_err();
+        assert_eq!(error.status, Some(409), "{error}");
+        assert!(error.message.contains("pending Harness rename"), "{error}");
+        assert_eq!(read(&cfg.machine_config), before);
+    });
+}
+
 /// `sk1ll harnesses add --preset --home` and the GUI's instance dialog send
 /// an `add` change: the engine derives the instance from `machine.toml`
 /// (the same settings it suggests for that home), writes only `preset` and
 /// `home`, and refuses what it can't add with the reason.
 #[test]
 fn an_add_change_is_derived_and_checked_by_the_engine() {
-    use sk1ll_daemon::client::{HarnessChange, HarnessChangeRequest, InstanceRequest};
+    use sk1ll_daemon::local_api::{HarnessChange, HarnessChangeRequest, InstanceRequest};
 
     let (m, cfg) = fixture();
     let _home = m.home.enter();
@@ -811,8 +919,10 @@ fn an_add_change_is_derived_and_checked_by_the_engine() {
     runtime(m.home.dirs()).block_on(async {
         let engine = writer(&cfg);
         let c = engine.client();
-        let suggested =
-            c.suggest_instance(&InstanceRequest { preset: "codex".into(), home: home.clone() }).await.unwrap();
+        let suggested = c
+            .call::<ep::SuggestInstance>((), &InstanceRequest { preset: "codex".into(), home: home.clone() })
+            .await
+            .unwrap();
         assert_eq!(suggested.name, "codex_2");
         let mut req = add(&suggested.name, "codex", &home);
         let preview = c.preview_harness(&req).await.unwrap();
@@ -832,8 +942,10 @@ fn an_add_change_is_derived_and_checked_by_the_engine() {
             assert_eq!(error.status, Some(400), "{error}");
             assert!(error.message.contains(why), "{why}: {error}");
         }
-        let error =
-            c.suggest_instance(&InstanceRequest { preset: "codex".into(), home: "~".into() }).await.unwrap_err();
+        let error = c
+            .call::<ep::SuggestInstance>((), &InstanceRequest { preset: "codex".into(), home: "~".into() })
+            .await
+            .unwrap_err();
         assert_eq!(error.status, Some(400), "{error}");
         assert_eq!(read(&cfg.machine_config), config);
     });

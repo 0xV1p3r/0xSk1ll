@@ -1,18 +1,19 @@
 use super::*;
 
 use sk1ll_core::harness_change;
+use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_core::{HarnessChange, HarnessOrigin, MachineConfig, Repo};
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::sync::Arc;
 
-use crate::client::{
+use crate::error::{Error, Result};
+use crate::local_api::{
     AdoptCandidatesRequest, AdoptedCandidate, CandidateOutcome, CandidateSelection, Event, HarnessApplied,
     HarnessCandidate, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessTakenOut,
     HarnessView, InstanceRequest, InstanceSuggestion, PlacementView,
 };
-use crate::error::{Error, Result};
 
 impl Daemon {
     /// A reader: no engine mutex.
@@ -51,9 +52,12 @@ impl Daemon {
     /// checks it. Interactive setup selects what the user kept by variable
     /// and home: one the engine now derives in another home, or no longer
     /// offers, is refused, and any it didn't keep (or never saw) is left
-    /// out. Each is added under a name nothing has in the `machine.toml` it
-    /// writes over. One that is refused is reported, and the rest still
-    /// added.
+    /// out. Only the selected ones take part in what overlaps what, so one
+    /// the user declined never makes one they kept overlap it. Each is added
+    /// under a name nothing has in the `machine.toml` it writes over. One
+    /// that is refused is reported, and the rest still added. Refused as a
+    /// whole while a Harness rename is pending: `machine.toml` is the
+    /// rename's to finish first.
     pub(crate) fn adopt_candidates(
         &self,
         _eng: &mut Engine,
@@ -65,6 +69,13 @@ impl Daemon {
                  (Settings or `sk1ll harnesses enable`), or edit {}",
                 self.cfg.machine_config.display()
             )));
+        }
+        if RenameIntent::exists(&self.cfg.state_dir, &self.cfg.machine_config)? {
+            return Err(Error::Conflict(
+                "finish the pending Harness rename first: no config directory was added while it would change \
+                 machine.toml under it"
+                    .into(),
+            ));
         }
         let kept = match &req.adopt {
             CandidateSelection::AllEligible => None,
@@ -82,8 +93,16 @@ impl Daemon {
                 .push((k, HarnessCandidate { name: s.name, var: k.var.clone(), harness: s.harness, warning: None }));
         }
         let mut adopted = Vec::new();
-        for candidate in self.harness_candidates(&req.vars)? {
+        let selected =
+            |var: &str, home: &str| kept.is_none_or(|kept| kept.iter().any(|k| k.var == var && k.home == home));
+        for mut candidate in
+            sk1ll_core::machine::selected_candidates(&choices, self.repo_root(), env(&req.vars), selected)
+        {
             let review = reviewed.iter().position(|(k, _)| k.var == candidate.var).map(|i| reviewed.remove(i).0);
+            // Added under the name it was offered under: one the user didn't keep may name it differently now.
+            if let Some(k) = review.filter(|k| candidate.harness.home.as_deref() == Some(k.home.as_str())) {
+                candidate.name = k.name.clone();
+            }
             let outcome = match (kept, review) {
                 (Some(_), None) => CandidateOutcome::Declined,
                 (Some(_), Some(k)) if candidate.harness.home.as_deref() != Some(k.home.as_str()) => {
@@ -126,8 +145,7 @@ impl Daemon {
     /// skills repo. Writes nothing.
     pub(crate) fn harness_candidates(&self, vars: &BTreeMap<String, String>) -> Result<Vec<HarnessCandidate>> {
         let choices = self.setup_harnesses()?;
-        let var = |name: &str| vars.get(name).filter(|v| !v.is_empty()).map(OsString::from);
-        Ok(sk1ll_core::machine::candidates(&choices, self.repo_root(), var))
+        Ok(sk1ll_core::machine::candidates(&choices, self.repo_root(), env(vars)))
     }
 
     /// A reader: an instance of `req.preset` in `req.home`, named by the
@@ -445,6 +463,11 @@ impl Daemon {
             })
             .collect())
     }
+}
+
+/// The client's variables `vars` as the environment candidates are read from.
+fn env(vars: &BTreeMap<String, String>) -> impl Fn(&str) -> Option<OsString> + '_ {
+    |name| vars.get(name).filter(|v| !v.is_empty()).map(OsString::from)
 }
 
 /// The managed placements of a preview: what sync can take out (a copy

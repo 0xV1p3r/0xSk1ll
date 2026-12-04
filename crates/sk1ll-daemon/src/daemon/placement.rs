@@ -5,8 +5,8 @@ use std::path::Path;
 use sk1ll_core::sync::{self, Action, ActionKind, PlanOptions};
 use sk1ll_core::{MachineConfig, Repo};
 
-use crate::client::{Event, InstructionPreview, SyncResult};
 use crate::error::{Error, Result};
+use crate::local_api::{Event, InstructionPreview, SyncResult};
 use sk1ll_core::git::plumbing;
 
 impl Daemon {

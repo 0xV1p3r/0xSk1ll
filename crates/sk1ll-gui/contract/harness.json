@@ -11,6 +11,7 @@
         "kept": [
           {
             "home": "~/.claude_2",
+            "name": "claude_2",
             "var": "CLAUDE_CONFIG_DIR"
           }
         ]

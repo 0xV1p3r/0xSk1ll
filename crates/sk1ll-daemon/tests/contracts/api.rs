@@ -3,7 +3,7 @@
 
 use serde_json::json;
 use sk1ll_core::{HarnessChange, LinkMode};
-use sk1ll_daemon::client::{AddImportRequest, HarnessChangeRequest, ResolveImportRequest};
+use sk1ll_daemon::local_api::{AddImportRequest, HarnessChangeRequest, ResolveImportRequest};
 
 /// Absent and empty differ for `path`: absent is the link's own path, `""`
 /// the repo root; absent fields are left out when a client sends one.

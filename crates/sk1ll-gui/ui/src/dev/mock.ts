@@ -190,16 +190,27 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     copilot: ['skills', 'copilot-instructions.md'], cursor: ['skills', null], amp: ['skills', 'AGENTS.md'], kiro: ['skills', 'steering'],
     cline: ['skills', null], roo: ['skills', null],
   };
+  // The presets whose instructions are a rules directory; the others' are a block file.
+  const rulesPresets = ['claude', 'kiro'];
+  // Where a path leads, as sync expands it (the mock's home is /home/dev), lexically: `~/x` and `/home/dev/x` are one.
+  const expanded = (path: string) => (path.startsWith('~/') ? `/home/dev/${path.slice(2)}` : path).split('/')
+    .filter((part, i) => i === 0 || (part !== '' && part !== '.')).join('/');
   // As the Daemon derives a new instance: from the preset as this Machine has it (the mock's presets are its own
-  // Harnesses), a path inside the preset's home moved to `home`; one outside it, or none, the preset's own layout there.
+  // Harnesses), a path inside the preset's home moved to `home`; one outside it, or none, the preset's own layout
+  // there. The mode carries over, and the format of moved instructions; fallen-back ones take the preset's format.
   const instanceOf = (kind: string, home: string): T.HarnessView['harness'] | undefined => {
     const own = setupHarnesses.find(h => h.name === kind && h.preset)?.harness;
     const layout = presetLayout[kind];
     if (!own || !layout) return undefined;
-    const from = own.home ?? '';
-    const move = (path: string | null, declared: string | null) =>
-      path && from && (path === from || path.startsWith(`${from}/`)) ? home + path.slice(from.length) : declared && `${home}/${declared}`;
-    return { ...own, kind, home, skills: move(own.skills, layout[0]), instructions: move(own.instructions, layout[1]) };
+    const from = own.home ? expanded(own.home) : '';
+    const inside = (path: string | null) => {
+      const at = path && expanded(path);
+      return at && from && (at === from || at.startsWith(`${from}/`)) ? home.replace(/\/+$/, '') + at.slice(from.length) : null;
+    };
+    const skills = inside(own.skills);
+    const instructions = inside(own.instructions);
+    const instructions_format = instructions ? own.instructions_format : rulesPresets.includes(kind) ? 'rules' : 'block';
+    return { ...own, kind, home, skills: skills ?? (layout[0] && `${home}/${layout[0]}`), instructions: instructions ?? (layout[1] && `${home}/${layout[1]}`), instructions_format };
   };
   // What a change sets the Harness to, as the Daemon derives an `add` from the preset and the settings given.
   const changed = (change: T.HarnessChange): T.HarnessView['harness'] | undefined => {
@@ -577,8 +588,8 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           if (!reviewed) return { candidate, outcome: 'declined' };
           if (reviewed.home !== candidate.harness.home) return { candidate, outcome: 'refused', reason: `${candidate.var} now points at ${candidate.harness.home ?? ''}, not ${reviewed.home} as reviewed; review it again` };
           if (candidate.warning) return { candidate, outcome: 'skipped', warning: candidate.warning };
-          setupHarnesses.push({ name: candidate.name, installed: true, enabled: true, preset: false, configured: true, harness: candidate.harness });
-          return { candidate, outcome: 'added' };
+          setupHarnesses.push({ name: reviewed.name, installed: true, enabled: true, preset: false, configured: true, harness: candidate.harness });
+          return { candidate: { ...candidate, name: reviewed.name }, outcome: 'added' };
         });
         local.harnesses = setupHarnesses.filter(h => h.enabled).map(h => ({ name: h.name, kind: h.harness.kind }));
         return delay(adopted);

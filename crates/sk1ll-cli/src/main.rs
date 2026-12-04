@@ -14,10 +14,12 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use sk1ll_core::recovery::{Source, State};
 use sk1ll_core::{ImportState, MachineConfig, Origin, Repo};
-use sk1ll_daemon::client::{
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{
     AddImportRequest, ChangeKind, CommitRequest, ConflictTarget, ConflictView, ContentType, CreateItemRequest,
-    DaemonMode, DeleteItemRequest, PlacementView, PullKeepRequest, PullResult, RenameItemRequest, RepoContent,
-    ResolveImportRequest, RestoreRequest, SyncRequest, UpdateImportsRequest,
+    DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ItemQuery, PlacementView, PullKeepRequest,
+    PullResult, RenameItemRequest, RepoContent, ResolveImportRequest, RestoreRequest, SetHarnessAssignment,
+    SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
 };
 use sk1ll_proto::{AssignmentChanges, AssignmentWrite, ToggleChange, ToggleKind};
 
@@ -488,7 +490,7 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
         // The daemon's Init ends first-run setup; it can't see this shell's
         // environment, so the config directories it points at are added
         // first: on a Machine without the machine.toml it manages, as below.
-        let config = session.block(session.client.machine_config_path())?;
+        let config = session.block(session.client.call::<ep::MachineConfigPath>((), &()))?;
         if std::fs::symlink_metadata(&config).is_err() {
             harnesses::adopt_candidates(&session)?;
         }
@@ -537,7 +539,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
-            for e in s.block(c.conflicts_fresh())? {
+            for e in s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))? {
                 let kind = if e.adoptable { "item" } else { "instructions" };
                 let reason = conflict_reason(&e.harness, kind, &e.name, e.reason.as_deref());
                 println!("! {:<10} {} {}{reason}", e.harness, e.name, e.dest.display());
@@ -549,20 +551,22 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Recover { command: RecoverCmd::List { paths } } => {
-            for e in s.block(c.recovered_fresh())? {
+            for e in s.block(c.call::<ep::Recovered>(Fresh { fresh: true }, &()))? {
                 print_recovered(&e, paths);
             }
         }
         Cmd::Recover { command: RecoverCmd::Adopt { id } } => {
-            println!("adopted into {}", s.block(c.adopt_displaced(&id))?.display());
+            println!("adopted into {}", s.block(c.call::<ep::AdoptDisplaced>(&id, &()))?.display());
         }
-        Cmd::Recover { command: RecoverCmd::Discard { id } } => s.block(c.discard_displaced(&id))?,
-        Cmd::Recover { command: RecoverCmd::DismissNotes } => match s.block(c.dismiss_keep_notes())? {
+        Cmd::Recover { command: RecoverCmd::Discard { id } } => s.block(c.call::<ep::DiscardDisplaced>(&id, &()))?,
+        Cmd::Recover { command: RecoverCmd::DismissNotes } => match s.block(c.call::<ep::DismissKeepNotes>((), &()))? {
             0 => println!("no notes to dismiss"),
             n => println!("dismissed {}; `sk1ll status` shows what is left", plural(n, "note", "notes")),
         },
         Cmd::List { unmanaged: true, .. } => {
-            for skill in s.block(c.skills())?.into_iter().filter(|e| e.kind == ContentType::Unmanaged) {
+            for skill in
+                s.block(c.call::<ep::Skills>((), &()))?.into_iter().filter(|e| e.kind == ContentType::Unmanaged)
+            {
                 let harnesses: std::collections::BTreeSet<_> =
                     skill.variants.iter().flat_map(|v| v.locations.iter().map(|l| l.harness.as_str())).collect();
                 println!(
@@ -606,7 +610,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Edit { name } => {
-            let path = s.block(c.editable(&name))?;
+            let path = s.block(c.call::<ep::Editable>(&ItemQuery { item: name.to_string() }, &()))?;
             let editor = std::env::var("VISUAL")
                 .ok()
                 .filter(|e| !e.trim().is_empty())
@@ -626,7 +630,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 path: path.unwrap_or_default(),
                 git_ref: git_ref.unwrap_or_default(),
             };
-            let r = s.block(c.resolve_import(&request)).map_err(fetch_hint)?;
+            let r = s.block(c.call::<ep::ResolveImport>((), &request)).map_err(fetch_hint)?;
             println!("{} @ {} ({})", r.source, r.git_ref, short(&r.commit));
             if r.candidates.is_empty() {
                 println!("no SKILL.md found");
@@ -647,7 +651,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             // An empty name is the skill's default name, decided by the engine.
             let narrowed = path.is_some() || git_ref.is_some();
             let req = AddImportRequest { name: name.clone().unwrap_or_default(), source, path, git_ref, commit: None };
-            match s.block(c.add_import(&req)).map_err(fetch_hint) {
+            match s.block(c.call::<ep::AddImport>((), &req)).map_err(fetch_hint) {
                 Ok(r) => println!("added {} @ {}", r.name, short(&r.new_commit)),
                 Err(e) => {
                     let (bundled, e) = bundled_fallback(&req.source, narrowed, e)?;
@@ -658,13 +662,16 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                         description: None,
                         bundled: Some(bundled.into()),
                     };
-                    s.block(c.create_item(&create))?;
+                    s.block(c.call::<ep::CreateItem>((), &create))?;
                     print_bundled(&e, &name);
                 }
             }
         }
         Cmd::Update { name: Some(name), dry_run: true, .. } => {
-            print_import_changes(&name, s.block(c.import_changes(&name, None))?);
+            print_import_changes(
+                &name,
+                s.block(c.call::<ep::ImportChanges>((&name, &ImportChangesQuery { upstream: None }), &()))?,
+            );
         }
         Cmd::Update { name, force, .. } => {
             let updated = s.block(c.update_imports(&UpdateImportsRequest { name, force, expected: None }))?;
@@ -682,7 +689,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Remove { name } => {
-            if let Err(e) = s.block(c.remove_import(&name)) {
+            if let Err(e) = s.block(c.call::<ep::RemoveImport>((), &ImportName { name: name.to_string() })) {
                 // A personal item has a name too, but nothing upstream to remove it from: it is deleted.
                 let named = |kind: Kind| personal_item(s, &format!("{}:{name}", kind.label())).ok();
                 let found: Vec<_> = match personal_item(s, &name) {
@@ -707,9 +714,9 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::New { kind, name, description } => {
             let request =
                 CreateItemRequest { kind: kind.label().into(), name: name.clone(), description, bundled: None };
-            s.block(c.create_item(&request))?;
+            s.block(c.call::<ep::CreateItem>((), &request))?;
             let item = item_arg(kind, &name);
-            let path = s.block(c.editable(&item))?;
+            let path = s.block(c.call::<ep::Editable>(&ItemQuery { item: item.to_string() }, &()))?;
             println!("created the personal {} {name} at {}", kind.label(), path.display());
             // The bare name, unless a skill and a rule share it.
             let edit = if personal_item(s, &name).is_ok() { fleet::shell_arg(&name) } else { item };
@@ -726,19 +733,21 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                     bail!("aborted");
                 }
             }
-            s.block(c.delete_item(&DeleteItemRequest { kind: kind.label().into(), name: name.clone() }))?;
+            s.block(
+                c.call::<ep::DeleteItem>((), &DeleteItemRequest { kind: kind.label().into(), name: name.clone() }),
+            )?;
             println!("deleted {} {name} in the draft", kind.label());
             println!("commit the deletion with `sk1ll commit {item}`, or bring it back with `sk1ll restore {item}`");
         }
         Cmd::Rename { item, to } => {
             let (kind, name) = personal_item(s, &item)?;
             let request = RenameItemRequest { kind: kind.label().into(), name: name.clone(), to: to.clone() };
-            let renamed = s.block(c.rename_item(&request))?.item;
+            let renamed = s.block(c.call::<ep::RenameItem>((), &request))?.item;
             println!("renamed {} {name} to {to} in the draft; its Item ID and Assignment go with it", kind.label());
             println!("commit the rename with `sk1ll commit {} {}`", item_arg(kind, &name), renamed);
         }
         Cmd::Fork { name } => {
-            s.block(c.fork(&name))?;
+            s.block(c.call::<ep::Fork>((), &ImportName { name: name.to_string() }))?;
             println!("moved {name} to personal/");
         }
         Cmd::Status => {
@@ -761,7 +770,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
             // Changed entries are what the user still has to adopt or discard,
             // but for the edits they chose to overwrite, which only wait there.
-            let recovered = s.block(c.recovered_fresh())?;
+            let recovered = s.block(c.call::<ep::Recovered>(Fresh { fresh: true }, &()))?;
             let kept = recovered.iter().filter(|e| e.recovered_state().is_some_and(State::needs_user)).count();
             if kept > 0 {
                 println!(
@@ -778,7 +787,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
             // Blocked, Behind or a Conflict: placing nothing doesn't make the Machine in sync.
             let settled = kept == 0 && s.status.headline >= sk1ll_proto::MachineStatus::Drafting;
-            let actions = s.block(c.preview_sync())?.actions.unwrap_or_default();
+            let actions =
+                s.block(c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()))?.actions.unwrap_or_default();
             print_plan(&actions, if settled { "harnesses in sync" } else { "nothing to place in the harnesses" });
         }
         Cmd::Sync { dry_run: true, force } => {
@@ -830,7 +840,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
         }
         Cmd::Render { harness } => {
-            let files = s.block(c.render_instructions(&harness))?;
+            let files = s.block(c.call::<ep::RenderInstructions>(&harness, &()))?;
             if files.is_empty() {
                 eprintln!("no instructions selected for `{harness}`");
             }
@@ -847,7 +857,9 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 println!("{} {}", change_sym(d.change), d.item);
             }
         }
-        Cmd::Diff { item } => print!("{}", s.block(c.diff(&item))?.diff),
+        Cmd::Diff { item } => {
+            print!("{}", s.block(c.call::<ep::Diff>(&ItemQuery { item: item.to_string() }, &()))?.diff)
+        }
         Cmd::Commit { items, all, message, author, push } => {
             let items = match (items.is_empty(), all) {
                 (false, _) => items,
@@ -864,7 +876,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                      commit --all`"
                 ),
             };
-            let resp = s.block(c.commit(&CommitRequest { items, message, author }))?;
+            let resp = s.block(c.call::<ep::Commit>((), &CommitRequest { items, message, author }))?;
             println!("committed {} as {}", names(&resp.items), short(&resp.sha));
             if s.status.mode == DaemonMode::Standalone {
                 if push {
@@ -884,7 +896,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 (false, Some(_)) if resp.uncommitted => bail!(
                     "the server's baseline conflicts with this commit, so the pull before the push turned it back into \
                      Draft changes (nothing is lost): {}",
-                    sk1ll_daemon::client::blocked_hint(&resp.items)
+                    sk1ll_daemon::local_api::blocked_hint(&resp.items)
                 ),
                 (false, Some(e)) if resp.push_refused => bail!("not pushed: {e}"),
                 (false, Some(e)) if push => bail!("not pushed yet ({e}); {later}"),
@@ -892,7 +904,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 (false, None) => println!("not pushed yet; {later}"),
             }
         }
-        Cmd::RepairIds => match s.block(c.repair_ids())? {
+        Cmd::RepairIds => match s.block(c.call::<ep::RepairIds>((), &()))? {
             0 => println!("every item has an Item ID of its own; nothing to repair"),
             n => println!(
                 "gave {} a fresh Item ID of its own in the Draft; commit {}",
@@ -925,7 +937,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                     bail!("aborted");
                 }
             }
-            let resp = s.block(c.restore(&RestoreRequest { items, all }))?;
+            let resp = s.block(c.call::<ep::Restore>((), &RestoreRequest { items, all }))?;
             if all {
                 println!("draft restored to the baseline");
             } else if resp.discarded.is_empty() {
@@ -943,7 +955,9 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Pull { keep, keep_all } => {
             let pulled = match (keep_all, keep.is_empty()) {
                 (false, true) => s.block(c.pull()).map(|result| (result, Vec::new())),
-                _ => s.block(c.pull_keep(&PullKeepRequest { items: keep, all: keep_all })).map(|r| (r.pull, r.kept)),
+                _ => s
+                    .block(c.call::<ep::PullKeep>((), &PullKeepRequest { items: keep, all: keep_all }))
+                    .map(|r| (r.pull, r.kept)),
             };
             // What an interrupted keep left in recovery, whether the pull went
             // through or not; not being able to read it hides nothing else.
@@ -976,7 +990,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                             eprintln!("  {commit}");
                         }
                     }
-                    bail!("blocked: {}", sk1ll_daemon::client::blocked_hint(&items))
+                    bail!("blocked: {}", sk1ll_daemon::local_api::blocked_hint(&items))
                 }
             }
             if !kept.is_empty() {
@@ -990,7 +1004,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Adopt { harness, name } => {
             require_harness(s, &harness)?;
-            s.block(c.adopt(&ConflictTarget { harness: harness.clone(), name: name.clone() }))?;
+            s.block(c.call::<ep::Adopt>((), &ConflictTarget { harness: harness.clone(), name: name.clone() }))?;
             println!("adopted {name} from {harness} into the draft; review with `sk1ll diff {name}`");
         }
         Cmd::Assign { harness, copy_from: Some(from), machine, .. } => copy_assignment(s, machine, &from, &harness)?,
@@ -1113,9 +1127,9 @@ fn assign(
         AssignmentWrite::Harness { harness, enabled } if machine == own => {
             s.block(s.client.set_harness_assignment(&harness, enabled))
         }
-        AssignmentWrite::Harness { harness, enabled } => {
-            s.block(s.client.set_machine_harness_assignment(&machine, &harness, enabled))
-        }
+        AssignmentWrite::Harness { harness, enabled } => s.block(
+            s.client.call::<ep::SetMachineHarnessAssignment>((&machine, &harness), &SetHarnessAssignment { enabled }),
+        ),
         AssignmentWrite::Changes(changes) => s.block(s.client.set_assignment(&machine, &changes)),
         AssignmentWrite::RenameHarness(_) => unreachable!(),
     }
@@ -1174,20 +1188,22 @@ fn copy_assignment(s: &Session, machine: Option<String>, from: &str, to: &str) -
                 expected: None,
                 source_expected: None,
             };
-            let preview =
-                s.block(s.client.preview_assignment_copy(&machine, &copy)).map_err(|e| scope_hint(e, &machine))?;
+            let preview = s
+                .block(s.client.call::<ep::PreviewAssignmentCopy>(&machine, &copy))
+                .map_err(|e| scope_hint(e, &machine))?;
             if preview.target.registration.as_ref() != Some(&registration) {
                 bail!("{machine} joined the fleet again just now; run the command again");
             }
             copy.expected = Some(preview.target);
             copy.source_expected = Some(preview.source);
-            let update =
-                s.block(s.client.copy_machine_assignment(&machine, &copy)).map_err(|e| scope_hint(e, &machine))?;
+            let update = s
+                .block(s.client.call::<ep::CopyMachineAssignment>(&machine, &copy))
+                .map_err(|e| scope_hint(e, &machine))?;
             (machine, update)
         }
         _ => {
-            let copy = sk1ll_daemon::client::HarnessCopyRequest { from: from.into(), to: to.into() };
-            (own.clone(), s.block(s.client.copy_harness_assignment(&copy))?)
+            let copy = sk1ll_daemon::local_api::HarnessCopyRequest { from: from.into(), to: to.into() };
+            (own.clone(), s.block(s.client.call::<ep::CopyHarnessAssignment>((), &copy))?)
         }
     };
     let (machine, update) = update;
@@ -1239,7 +1255,7 @@ fn require_machine_harness(s: &Session, machine: &str, harness: &str) -> Result<
 /// Checks that `machine` reported each of `harnesses`, all in one report;
 /// returns the registration it belongs to.
 fn require_machine_harnesses(s: &Session, machine: &str, harnesses: &[&str]) -> Result<String> {
-    let fleet = s.block(s.client.fleet())?;
+    let fleet = s.block(s.client.call::<ep::Fleet>((), &()))?;
     let Some(row) = fleet.machines.iter().find(|m| m.id == machine) else {
         bail!("no machine `{machine}` in the fleet (see `sk1ll fleet`)");
     };
@@ -1322,7 +1338,7 @@ fn resolve_assignment_item(
 /// What stands between this Machine and the latest Baseline, as `status`
 /// says it before the sync plan: Blocked (and on what), a pull to run, a
 /// push the server refused.
-fn print_machine_state(status: &sk1ll_daemon::client::StatusView) {
+fn print_machine_state(status: &sk1ll_daemon::local_api::StatusView) {
     let report = &status.report;
     if report.blocked {
         let baseline = status.server_baseline.as_deref().map(short).unwrap_or("the new one");
@@ -1345,11 +1361,11 @@ fn print_machine_state(status: &sk1ll_daemon::client::StatusView) {
 
 /// The Server's release, once it named one, with a hint when it is older
 /// than this Machine's. A protocol mismatch is in `last_error` already.
-fn server_version_line(status: &sk1ll_daemon::client::StatusView) -> Option<String> {
+fn server_version_line(status: &sk1ll_daemon::local_api::StatusView) -> Option<String> {
     let server = status.server.as_ref()?.version.as_deref()?;
     let ours = env!("CARGO_PKG_VERSION");
     let older = matches!(release_order(server, ours), Some(std::cmp::Ordering::Less));
-    let compatible = status.connection != sk1ll_daemon::client::Connection::Incompatible;
+    let compatible = status.connection != sk1ll_daemon::local_api::Connection::Incompatible;
     Some(if older && compatible {
         format!("server: sk1ll {server}, older than this Machine's {ours}; upgrade the Server to get its fixes")
     } else {
@@ -1399,7 +1415,7 @@ fn print_keep_report(report: &[sk1ll_core::draft::Unkept]) {
 }
 
 fn report_hint(items: &[sk1ll_core::ItemRef]) -> String {
-    sk1ll_daemon::client::blocked_hint(items)
+    sk1ll_daemon::local_api::blocked_hint(items)
 }
 
 /// A recovery entry: its id, item, Harness (`pull` for the repo's own

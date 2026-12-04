@@ -8,7 +8,8 @@ use sk1ll_core::MachineConfig;
 use sk1ll_proto::{AssignmentSnapshot, ErrorBody, JoinCode, JoinRequest, JoinResponse, REPO_PATH};
 
 use crate::Config;
-use crate::client::{Client, JoinApiRequest};
+use crate::client::Client;
+use crate::local_api::JoinApiRequest;
 use crate::state::{self, DaemonState};
 use sk1ll_core::git::plumbing::{self, Setup};
 

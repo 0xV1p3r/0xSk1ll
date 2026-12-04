@@ -159,7 +159,8 @@ fn init_through_a_daemon_adds_a_config_directory_only_without_a_machine_toml() {
         match configured {
             true => assert_eq!(text, before),
             false => {
-                assert_eq!(text.as_deref(), Some("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"))
+                let added = format!("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"{}\"\n", dir.display());
+                assert_eq!(text, Some(added))
             }
         }
     }
@@ -180,10 +181,12 @@ fn join_adds_a_config_directory_from_the_environment() {
         let out = command(&machine, &join).env("CLAUDE_CONFIG_DIR", &dir).output().unwrap();
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         let stdout = outcome(out).unwrap();
-        assert!(stderr.contains("added harness claude_2 (claude in ~/.claude_2, from CLAUDE_CONFIG_DIR)"), "{stderr}");
+        let added = format!("added harness claude_2 (claude in {}, from CLAUDE_CONFIG_DIR)", dir.display());
+        assert!(stderr.contains(&added), "{stderr}");
         assert!(stdout.contains("harnesses: claude_2\n"), "{stdout}");
         let text = fs::read_to_string(machine.machine_toml()).unwrap();
-        assert!(text.ends_with("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{text}");
+        let entry = format!("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"{}\"\n", dir.display());
+        assert!(text.ends_with(&entry), "{text}");
     });
 }
 

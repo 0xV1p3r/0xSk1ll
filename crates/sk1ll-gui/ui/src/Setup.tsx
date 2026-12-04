@@ -121,21 +121,23 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
   // Until that list is back, Continue would add again what was just saved.
   const [stale, setStale] = useState(false);
   const onFound = useCallback((list: HarnessCandidate[]) => { setFound(list); setStale(false); }, []);
-  // The Daemon adds the kept ones in one step, and says why it refused any (one overlapping a folder added before it, say).
+  // The Daemon adds the kept ones in one step, and says why it didn't add any: refused (one overlapping a folder added
+  // before it, say), or skipped for what it overlaps now (a Harness turned on meanwhile).
   const continueToDetails = () => void harnessSave.run(async () => {
     const relist = () => { setStale(true); setHarnessRevision(n => n + 1); };
     let adopted: AdoptedCandidate[] = [];
     try {
       // Only what was shown and kept, as it was shown: the Daemon leaves out anything else it finds now.
-      if (kept.length) adopted = await api.adoptHarnessCandidates(kept.map(c => ({ var: c.var, home: c.harness.home ?? '' })));
+      if (kept.length) adopted = await api.adoptHarnessCandidates(kept.map(c => ({ var: c.var, home: c.harness.home ?? '', name: c.name })));
     } catch (error) {
       relist();
       throw error;
     }
-    const refused = adopted.flatMap(a => a.outcome === 'refused' ? [`${a.candidate.name}: not added: ${a.reason}`] : []);
-    if (refused.length) {
+    const notAdded = adopted.flatMap(a => a.outcome === 'refused' ? [`${a.candidate.name}: not added: ${a.reason}`]
+      : a.outcome === 'skipped' ? [`${a.candidate.name}: not added: ${a.warning}`] : []);
+    if (notAdded.length) {
       relist();
-      throw new Error(refused.join(' '));
+      throw new Error(notAdded.join(' '));
     }
   }, () => setStep('details'));
   const [path, setPath] = useState<SetupPath>('local');

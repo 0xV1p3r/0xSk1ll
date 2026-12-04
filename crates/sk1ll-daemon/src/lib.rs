@@ -23,6 +23,7 @@ mod error;
 pub mod join;
 mod lifecycle;
 pub mod local;
+pub mod local_api;
 mod machine_lock;
 mod notifications;
 mod remote;

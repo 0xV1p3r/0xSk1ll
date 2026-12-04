@@ -64,10 +64,10 @@ use sk1ll_core::{EngineLock, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentSnapshot, MachineReport};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
-use crate::client::{Connection, DaemonMode, Event, StatusView};
 use crate::error::{Error, Result};
 use crate::lifecycle::Lifecycle;
 pub(crate) use crate::lifecycle::Link;
+use crate::local_api::{Connection, DaemonMode, Event, StatusView};
 use crate::state::{self, DaemonState, PullRecord};
 use crate::watch::WatchRoot;
 use crate::{Config, MachineLock};

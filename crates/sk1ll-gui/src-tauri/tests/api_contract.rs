@@ -23,7 +23,7 @@ use sk1ll_core::recovery::{Source as RecoverySource, State as RecoveryState};
 use sk1ll_core::sync::unmanaged::{Location, Variant};
 use sk1ll_core::{Change, Harness, HarnessAssignment, InstructionsFormat, ItemId, LinkMode};
 use sk1ll_daemon::Joined;
-use sk1ll_daemon::client::*;
+use sk1ll_daemon::local_api::*;
 use sk1ll_daemon::service::{Manager, Started};
 use sk1ll_gui::commands::{CommandError, ReviewDraftEntry};
 use sk1ll_gui::editors::{EditorKind, EditorView, EditorsView};
@@ -541,7 +541,7 @@ fn harness_golden() -> Value {
         ] }),
         "harness_candidates_request": sample(HarnessCandidatesRequest { vars: vars.clone() }),
         "adopt_candidates_request": {
-            "kept": sample(AdoptCandidatesRequest { vars: vars.clone(), adopt: CandidateSelection::Kept(vec![ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: "~/.claude_2".into() }]) }),
+            "kept": sample(AdoptCandidatesRequest { vars: vars.clone(), adopt: CandidateSelection::Kept(vec![ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: "~/.claude_2".into(), name: "claude_2".into() }]) }),
             "all_eligible": sample(AdoptCandidatesRequest { vars, adopt: CandidateSelection::AllEligible }),
         },
         "adopted_candidate": by_tag("outcome", [

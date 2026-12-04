@@ -2,8 +2,9 @@
 //! Draft entries also include byte fingerprints for confirmation review.
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use sk1ll_daemon::Joined;
-use sk1ll_daemon::client::*;
+use sk1ll_daemon::client::{Client, ClientError};
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::*;
 use std::path::{Path, PathBuf};
 use tauri::State;
 
@@ -32,12 +33,23 @@ impl Bridge {
     }
 }
 
-// Tauri commands and the bridge use the same daemon response types.
+// Tauri commands and the bridge use the same daemon response types. A
+// pass-through, `name(args) => Endpoint(path, body)`, sends the endpoint and
+// answers its response; `name(args) -> Output, method(values)` calls a
+// client method that does more.
 macro_rules! command {
-    ($name:ident ($($arg:ident: $ty:ty),*) -> $out:ty, $client:ident ($($value:expr),*)) => {
+    ($name:ident ($($arg:ident: $ty:ty),*) => $endpoint:ident ($path:expr, $req:expr)) => {
+        command!(@bridge $name ($($arg: $ty),*) -> <ep::$endpoint as Endpoint>::Resp,
+            |client| client.call::<ep::$endpoint>($path, $req));
+    };
+    ($name:ident ($($arg:ident: $ty:ty),*) -> $out:ty, $method:ident ($($value:expr),*)) => {
+        command!(@bridge $name ($($arg: $ty),*) -> $out, |client| client.$method($($value),*));
+    };
+    (@bridge $name:ident ($($arg:ident: $ty:ty),*) -> $out:ty, |$client:ident| $call:expr) => {
         impl Bridge {
             pub async fn $name(&self, $($arg: $ty),*) -> Result<$out> {
-                let result = self.client.$client($($value),*).await.map_err(Into::into);
+                let $client = &self.client;
+                let result = $call.await.map_err(Into::into);
                 if std::env::var_os("SK1LL_GUI_TRACE").is_some() {
                     eprintln!("sk1ll-gui: command {} {}", stringify!($name), if result.is_ok() { "ok" } else { "failed" });
                 }
@@ -51,49 +63,49 @@ macro_rules! command {
     };
 }
 
-command!(init() -> (), init());
-command!(status() -> StatusView, status());
-command!(fleet() -> FleetView, fleet());
-command!(items() -> Vec<ItemView>, items());
-command!(skills() -> Vec<ContentEntry>, skills());
-command!(skill_tree(query: ContentQuery) -> Vec<FileEntry>, skill_tree(&query));
-command!(skill_file(query: FileQuery) -> FileContent, skill_file(&query));
-command!(write_skill_file(request: WriteFileRequest) -> (), write_skill_file(&request));
-command!(adopt_unmanaged(target: ConflictTarget) -> (), adopt_unmanaged(&target));
-command!(fork(name: String) -> (), fork(&name));
-command!(diff(item: String) -> DiffView, diff(&item));
-command!(commit_message(items: Vec<String>) -> CommitMessage, commit_message(&items));
-command!(commit(request: CommitRequest) -> CommitResponse, commit(&request));
-command!(restore(request: RestoreRequest) -> RestoreResponse, restore(&request));
-command!(pull() -> PullResult, pull());
-command!(pull_keep(request: PullKeepRequest) -> PullKeepResult, pull_keep(&request));
-command!(conflicts() -> Vec<ConflictView>, conflicts());
-command!(recovered() -> Vec<ConflictView>, recovered());
-command!(adopt(target: ConflictTarget) -> (), adopt(&target));
-command!(overwrite(target: ConflictTarget) -> (), overwrite(&target));
-command!(adopt_displaced(id: String) -> PathBuf, adopt_displaced(&id));
-command!(discard_displaced(id: String) -> (), discard_displaced(&id));
-command!(dismiss_keep_notes() -> usize, dismiss_keep_notes());
-command!(harnesses() -> Vec<HarnessView>, harnesses());
-command!(setup_harnesses() -> Vec<HarnessChoice>, setup_harnesses());
-command!(set_setup_harness(name: String, enabled: bool) -> Vec<HarnessChoice>, set_setup_harness(&name, enabled));
-command!(suggest_instance(request: InstanceRequest) -> InstanceSuggestion, suggest_instance(&request));
-command!(render_instructions(name: String) -> Vec<InstructionPreview>, render_instructions(&name));
-command!(preview_sync() -> SyncResult, preview_sync());
+command!(init() => Init((), &()));
+command!(status() => Status((), &()));
+command!(fleet() => Fleet((), &()));
+command!(items() => Items(Fresh::default(), &()));
+command!(skills() => Skills((), &()));
+command!(skill_tree(query: ContentQuery) => SkillTree(&query, &()));
+command!(skill_file(query: FileQuery) => SkillFile(&query, &()));
+command!(write_skill_file(request: WriteFileRequest) => WriteSkillFile((), &request));
+command!(adopt_unmanaged(target: ConflictTarget) => AdoptUnmanaged((), &target));
+command!(fork(name: String) => Fork((), &ImportName { name }));
+command!(diff(item: String) => Diff(&ItemQuery { item }, &()));
+command!(commit_message(items: Vec<String>) => CommitMessage(&ItemsQuery::new(&items), &()));
+command!(commit(request: CommitRequest) => Commit((), &request));
+command!(restore(request: RestoreRequest) => Restore((), &request));
+command!(pull() => Pull((), &()));
+command!(pull_keep(request: PullKeepRequest) => PullKeep((), &request));
+command!(conflicts() => Conflicts(Fresh::default(), &()));
+command!(recovered() => Recovered(Fresh::default(), &()));
+command!(adopt(target: ConflictTarget) => Adopt((), &target));
+command!(overwrite(target: ConflictTarget) => Overwrite((), &target));
+command!(adopt_displaced(id: String) => AdoptDisplaced(&id, &()));
+command!(discard_displaced(id: String) => DiscardDisplaced(&id, &()));
+command!(dismiss_keep_notes() => DismissKeepNotes((), &()));
+command!(harnesses() => Harnesses((), &()));
+command!(setup_harnesses() => SetupHarnesses((), &()));
+command!(set_setup_harness(name: String, enabled: bool) => SetSetupHarness(&name, &SetHarnessEnabled { enabled }));
+command!(suggest_instance(request: InstanceRequest) => SuggestInstance((), &request));
+command!(render_instructions(name: String) => RenderInstructions(&name, &()));
+command!(preview_sync() => PreviewSync(SyncPreviewQuery::default(), &()));
 command!(sync_now(fingerprint: String) -> SyncResult, apply_sync_preview(fingerprint));
-command!(notifications_enabled() -> bool, notifications_enabled());
-command!(set_notifications(enabled: bool) -> bool, set_notifications(enabled));
-command!(harness_settings() -> HarnessSettings, harness_settings());
-command!(preview_harness(request: HarnessChangeRequest) -> HarnessPreview, preview_harness(&request));
+command!(notifications_enabled() => NotificationsEnabled((), &()));
+command!(set_notifications(enabled: bool) => SetNotifications((), &enabled));
+command!(harness_settings() => HarnessSettings((), &()));
+command!(preview_harness(request: HarnessChangeRequest) => PreviewHarness((), &request));
 command!(
-    set_harness_assignment(harness: String, enabled: bool) -> AssignmentUpdate,
-    set_harness_assignment(&harness, enabled)
+    set_harness_assignment(harness: String, enabled: bool) =>
+    SetHarnessAssignment(&harness, &SetHarnessAssignment { enabled })
 );
 command!(apply_harness(request: HarnessChangeRequest) -> HarnessApplied, apply_harness(&request));
 command!(take_out_harness(request: HarnessChangeRequest) -> HarnessTakenOut, take_out_harness(&request));
-command!(resolve_import(request: ResolveImportRequest) -> ResolvedSource, resolve_import(&request));
-command!(add_import(request: AddImportRequest) -> ImportUpdated, add_import(&request));
-command!(imports() -> ImportsView, imports());
+command!(resolve_import(request: ResolveImportRequest) => ResolveImport((), &request));
+command!(add_import(request: AddImportRequest) => AddImport((), &request));
+command!(imports() => Imports((), &()));
 command!(
     update_import(name: String, expected: Option<String>) -> ImportUpdated,
     update_reviewed_import(&name, false, expected.as_deref())
@@ -102,28 +114,35 @@ command!(
     force_update_import(name: String, expected: Option<String>) -> ImportUpdated,
     update_reviewed_import(&name, true, expected.as_deref())
 );
-command!(import_changes(name: String, upstream: String) -> ImportChanges, import_changes(&name, Some(&upstream)));
 command!(
-    preview_assignment_copy(machine: String, copy: MachineAssignmentCopy) -> AssignmentCopyPreview,
-    preview_assignment_copy(&machine, &copy)
+    import_changes(name: String, upstream: String) =>
+    ImportChanges((&name, &ImportChangesQuery { upstream: Some(upstream) }), &())
 );
 command!(
-    copy_machine_assignment(machine: String, copy: MachineAssignmentCopy) -> AssignmentUpdate,
-    copy_machine_assignment(&machine, &copy)
+    preview_assignment_copy(machine: String, copy: MachineAssignmentCopy) =>
+    PreviewAssignmentCopy(&machine, &copy)
 );
-command!(assignment(machine: String) -> AssignmentSnapshot, assignment(&machine));
 command!(
-    set_assignment(machine: String, changes: AssignmentChanges) -> AssignmentUpdate,
-    set_assignment(&machine, &changes)
+    copy_machine_assignment(machine: String, copy: MachineAssignmentCopy) =>
+    CopyMachineAssignment(&machine, &copy)
 );
-command!(log(query: LogQuery) -> Vec<LogEntry>, log(&query));
-command!(orphans() -> OrphansView, orphans());
-command!(prune_orphans() -> OrphansPruned, prune_orphans(&PruneOrphans::default()));
-command!(log_facets() -> LogFacets, log_facets());
-command!(undo(entry: i64) -> AssignmentUpdate, undo(entry));
-command!(join(request: JoinApiRequest) -> Joined, join(&request));
-command!(join_code(scope: Scope) -> JoinCode, join_code(scope));
-command!(remove_machine(machine: String) -> (), remove_machine(&machine));
+command!(assignment(machine: String) => Assignment(&machine, &()));
+command!(set_assignment(machine: String, changes: AssignmentChanges) => SetAssignment(&machine, &changes));
+command!(log(query: LogQuery) => Log(&query, &()));
+command!(orphans() => Orphans((), &()));
+command!(prune_orphans() => PruneOrphans((), &PruneOrphans::default()));
+command!(log_facets() => LogFacets((), &()));
+command!(undo(entry: i64) => Undo(entry, &()));
+command!(join(request: JoinApiRequest) => Join((), &request));
+command!(join_code(scope: Scope) => JoinCode((), &JoinCodeRequest { scope }));
+command!(remove_machine(machine: String) => RemoveMachine(&machine, &()));
+command!(push() => Push((), &()));
+command!(create_item(request: CreateItemRequest) => CreateItem((), &request));
+command!(delete_item(request: DeleteItemRequest) => DeleteItem((), &request));
+command!(rename_item(request: RenameItemRequest) => RenameItem((), &request));
+command!(check_imports() => CheckImports((), &()));
+command!(remove_import(name: String) => RemoveImport((), &ImportName { name }));
+command!(conflict_diff(request: ConflictDiffRequest) => ConflictDiff((), &request));
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ReviewDraftEntry {
@@ -194,7 +213,7 @@ impl Bridge {
     /// usually runs without it, so this process sends the variables and the
     /// Daemon derives the candidates.
     pub async fn harness_candidates(&self) -> Result<Vec<HarnessCandidate>> {
-        Ok(self.client.harness_candidates(&HarnessCandidatesRequest::from_env()).await?)
+        Ok(self.client.call::<ep::HarnessCandidates>((), &HarnessCandidatesRequest::from_env()).await?)
     }
 
     /// First-run setup: the Daemon adds the candidates of this app's
@@ -353,7 +372,7 @@ impl Bridge {
         }
         let entry = self
             .client
-            .skills()
+            .call::<ep::Skills>((), &())
             .await?
             .into_iter()
             .find(|entry| entry.item.as_ref().is_some_and(|reference| reference.to_string() == item))
@@ -373,7 +392,7 @@ impl Bridge {
     /// The Daemon's own `machine.toml`, the only configuration file the app
     /// opens; created empty (with a pointer to the docs) if it doesn't exist.
     pub(crate) async fn machine_config_target(&self) -> Result<crate::editors::Target> {
-        let path = self.client.machine_config_path().await?;
+        let path = self.client.call::<ep::MachineConfigPath>((), &()).await?;
         tokio::task::spawn_blocking(move || crate::editors::config_target(&path))
             .await
             .map_err(|e| local_error(e.to_string()))?
@@ -452,14 +471,6 @@ pub async fn open_machine_config(
     let target = bridge.machine_config_target().await?;
     crate::editors::launch(&editor, &target).map_err(local_error)
 }
-
-command!(push() -> PushResult, push());
-command!(create_item(request: CreateItemRequest) -> (), create_item(&request));
-command!(delete_item(request: DeleteItemRequest) -> (), delete_item(&request));
-command!(rename_item(request: RenameItemRequest) -> RenameItemResponse, rename_item(&request));
-command!(check_imports() -> ImportsView, check_imports());
-command!(remove_import(name: String) -> (), remove_import(&name));
-command!(conflict_diff(request: ConflictDiffRequest) -> DiffView, conflict_diff(&request));
 
 #[tauri::command]
 pub fn set_preferred_editor<R: tauri::Runtime>(

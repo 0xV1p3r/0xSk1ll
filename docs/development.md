@@ -6,7 +6,7 @@
 |---|---|
 | `sk1ll-core` | All repo, import, draft and sync logic, and the one git layer (`git`, its `plumbing`). It prints nothing, and its public types are `Serialize`. |
 | `sk1ll-cli` | The `sk1ll` binary, a `clap` client of the local API: of the running daemon, else of an engine it starts in its own process ([ADR 0008](adr/0008-cli-is-a-client-of-the-engine.md)) |
-| `sk1ll-daemon` | The per-machine daemon: its engine (over an `AssignmentStore` and a `Remote`), local API, in-process engine (`local`) and the client the CLI and GUI use |
+| `sk1ll-daemon` | The per-machine daemon: its engine (over an `AssignmentStore` and a `Remote`), local API (`local_api`), in-process engine (`local`) and the client the CLI and GUI use (`client`) |
 | `sk1ll-server` | The fleet server: git remote, assignment, machine status |
 | `sk1ll-proto` | Wire types shared by the server, daemon, CLI and GUI, with no I/O |
 | `sk1ll-gui/src-tauri` | The desktop app, see [Desktop GUI](gui.md) |
@@ -19,6 +19,8 @@
 - In block-format instructions, sync owns its marked block.
 
 An existing skill symlink enters the index only when its canonical target is the repo skill currently assigned to that harness. Sync locks each managed directory while it recovers or writes placements. It records a pending placement or removal and the recovery entry before moving the incumbent. It validates the object that moved and publishes the replacement only at a vacant name. Recovery checks which object is at the destination and keeps the backup if a different object took its place. A read-only plan resolves pending ownership in memory. The index stores a full placement fingerprint, including directories and modes, separately from the source content hash. Recovery keeps a backup whose payload differs from that fingerprint or has no recorded placement.
+
+The local API is declared once, in `sk1ll_daemon::local_api`: its wire types, and in `local_api::endpoints` one zero-sized type per endpoint with its method, route, what its URL carries (path parameters or a query), and its request and response types. The daemon's router registers each handler against its declaration, `Client::call::<E>` sends any of them (`client` keeps named methods only for endpoints many callers use, or that do more on the client side), and the GUI's pass-through Tauri commands send them by name. A new endpoint is one line in `endpoints`, one `.at(…)` in the router, and a command if the GUI needs it.
 
 `recovery` owns the recovery area. Sync and pull set content aside through one guard, whose policy (a routine copy, sk1ll's own content, a pull's copy, unique content, an overwritten edit) is chosen when it begins. Everything else goes through `recovery`: `entries` lists each entry already classified (what set it aside, what it is to the user, where Adopt puts it), then `diff`, `adopt`, `discard` and `prune`. `prune` takes the time, so tests step past the grace period without waiting; whoever runs it carries on if it fails.
 
@@ -59,6 +61,8 @@ No test may write under the real home directory: tests get temporary directories
 
 A few tests need a case-insensitive filesystem and return early elsewhere, such as restoring both sides of a case-only rename; on a case-sensitive filesystem only the pieces they are built from run (the respelling move, the alias check).
 
+`the_router_serves_every_declared_endpoint` (`crates/sk1ll-daemon/tests/engine`) sends every declared endpoint to an in-process engine and fails when the router doesn't serve one.
+
 The UI's tests (`ui/src/flows`) render the whole app in jsdom against the dev mock Daemon (`ui/src/dev/mock.ts`, the same one `?mock=<scenario>` runs in a browser) and drive it by roles and labels, one user flow per test. The local API's JSON is pinned in `crates/sk1ll-gui/contract/*.json`: `cargo test -p sk1ll-gui --test api_contract` fails when the Rust types serialize differently (after an intended change, rerun it with `SK1LL_BLESS=1` and review the diff), and `pnpm tsc --noEmit` fails when `ui/src/types.ts` no longer fits those files (`ui/src/apiContract.ts`).
 
 The automated tests don't drive the desktop app. Test interactive GUI flows by hand against the dev fleet.
@@ -74,7 +78,7 @@ Workflows name actions by version tag, and `.github/workflows/actions.lock` pins
 ## Release
 
 1. Set the version in `Cargo.toml`, `crates/sk1ll-gui/src-tauri/tauri.conf.json`, `crates/sk1ll-gui/ui/package.json` and the `SK1LL_SERVER_VERSION` default in `deploy/docker-compose.server.yml` and `deploy/docker-compose.public.yml`. Then run `cargo build` so `Cargo.lock` follows.
-2. Date the version's section in `CHANGELOG.md`. Bump `PROTOCOL_VERSION` in `sk1ll-proto` or `API_VERSION` in `sk1ll-daemon`'s client if the server protocol or the local API changed incompatibly.
+2. Date the version's section in `CHANGELOG.md`. Bump `PROTOCOL_VERSION` in `sk1ll-proto` or `API_VERSION` in `sk1ll-daemon`'s `local_api` if the server protocol or the local API changed incompatibly.
 3. Run `scripts/check-version.sh vX.Y.Z` and the checks above, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. `.github/workflows/release.yml` builds the Linux x86_64 and aarch64 archives and the Linux `.deb`. The `sign` job waits for your approval of the `release` environment, then signs the `.deb` for the app's updater. The workflow opens a draft release with `SHA256SUMS`, the changelog section, the `.deb.sig` and `latest.json`. A tag that isn't `vX.Y.Z` opens a pre-release. Review it and publish it.
 5. Publishing it runs `.github/workflows/server-image.yml`, which pushes the server image for the tag, and `:latest` unless it's a pre-release. A published stable release is also what installed apps update to: they read `releases/latest/download/latest.json`, which skips drafts and pre-releases.

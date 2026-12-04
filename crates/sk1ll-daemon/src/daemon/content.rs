@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use sk1ll_core::{ItemRef, Repo};
 
-use crate::client::{RestoreRequest, RestoreResponse};
 use crate::error::{Error, Result};
+use crate::local_api::{RestoreRequest, RestoreResponse};
 
 impl Daemon {
     /// Gives each item whose Item ID is a duplicate a new one, then reconciles.
@@ -56,7 +56,7 @@ impl Daemon {
         Ok(RestoreResponse { discarded, kept })
     }
 
-    pub(crate) fn write_skill_file(&self, eng: &mut Engine, req: &crate::client::WriteFileRequest) -> Result<()> {
+    pub(crate) fn write_skill_file(&self, eng: &mut Engine, req: &crate::local_api::WriteFileRequest) -> Result<()> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;
         if !sk1ll_core::content::write_file(&Repo::open(self.repo_root())?, req)? {
@@ -65,7 +65,7 @@ impl Daemon {
         self.reconcile(eng).map(drop)
     }
 
-    pub(crate) fn create_item(&self, eng: &mut Engine, req: crate::client::CreateItemRequest) -> Result<()> {
+    pub(crate) fn create_item(&self, eng: &mut Engine, req: crate::local_api::CreateItemRequest) -> Result<()> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
@@ -78,7 +78,7 @@ impl Daemon {
         Ok(())
     }
     /// Restore brings the same Item ID and its toggles back.
-    pub(crate) fn delete_item(&self, eng: &mut Engine, req: crate::client::DeleteItemRequest) -> Result<()> {
+    pub(crate) fn delete_item(&self, eng: &mut Engine, req: crate::local_api::DeleteItemRequest) -> Result<()> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;
         let deleted = Repo::open(self.repo_root())?.delete_item(&req.kind, &req.name);
@@ -88,8 +88,8 @@ impl Daemon {
     pub(crate) fn rename_item(
         &self,
         eng: &mut Engine,
-        req: crate::client::RenameItemRequest,
-    ) -> Result<crate::client::RenameItemResponse> {
+        req: crate::local_api::RenameItemRequest,
+    ) -> Result<crate::local_api::RenameItemResponse> {
         use sk1ll_core::repo::RenameError;
         self.ensure_managed()?;
         self.lock_repo(eng)?;
@@ -103,7 +103,7 @@ impl Daemon {
                 if let Err(e) = self.reconcile(eng) {
                     self.set_error(format!("reconciling after renaming {} to {item}: {e}", req.name));
                 }
-                Ok(crate::client::RenameItemResponse { item })
+                Ok(crate::local_api::RenameItemResponse { item })
             }
             Err(RenameError::Moved(e)) => {
                 let _ = self.reconcile(eng);

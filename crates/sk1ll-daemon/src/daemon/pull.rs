@@ -4,8 +4,8 @@ use std::sync::Arc;
 use sk1ll_core::draft::Keep;
 use sk1ll_core::{ItemRef, PullOutcome, Repo, default_commit_message, machine_author};
 
-use crate::client::{CommitRequest, CommitResponse, Event, PullKeepRequest, PullKeepResult, PullResult, PushResult};
 use crate::error::{Error, Result};
+use crate::local_api::{CommitRequest, CommitResponse, Event, PullKeepRequest, PullKeepResult, PullResult, PushResult};
 use crate::state::{PullState, PushRefusal};
 use sk1ll_core::git::plumbing;
 
@@ -269,7 +269,7 @@ impl Daemon {
                     self.network(|d| d.fetch_baseline()).await?;
                     let pulled = self.pull_fetched().await?;
                     if let PullResult::Blocked { items, .. } = pulled {
-                        return Err(Error::Conflict(format!("can't push: {}", crate::client::blocked_hint(&items))));
+                        return Err(Error::Conflict(format!("can't push: {}", crate::local_api::blocked_hint(&items))));
                     }
                 }
                 Err(e) => return Err(e.into()),

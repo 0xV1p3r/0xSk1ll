@@ -6,10 +6,10 @@ use anyhow::Context;
 use sk1ll_core::Repo;
 use sk1ll_core::imports;
 
-use crate::client::{
+use crate::error::{Error, Result};
+use crate::local_api::{
     AddImportRequest, ImportUpdated, ResolveImportRequest, ResolvedSource, SkillCandidate, UpdateImportsRequest,
 };
-use crate::error::{Error, Result};
 
 impl Daemon {
     // Import operations fetch in two or three steps, so a slow or hanging
@@ -151,7 +151,7 @@ impl Daemon {
         Ok(forked?)
     }
 
-    pub(crate) async fn local_imports(self: &Arc<Self>, check: bool) -> Result<crate::client::ImportsView> {
+    pub(crate) async fn local_imports(self: &Arc<Self>, check: bool) -> Result<crate::local_api::ImportsView> {
         let (root, entries) = self
             .reading(|d| {
                 let repo = Repo::open(d.repo_root())?;
@@ -160,7 +160,7 @@ impl Daemon {
                     repo.manifest
                         .import
                         .iter()
-                        .map(|(name, i)| crate::client::ImportEntry {
+                        .map(|(name, i)| crate::local_api::ImportEntry {
                             name: name.clone(),
                             source: i.source.clone(),
                             git_ref: i.git_ref.clone(),
@@ -173,11 +173,11 @@ impl Daemon {
             .await?;
         tokio::task::spawn_blocking(move || {
             static CACHE: std::sync::OnceLock<
-                std::sync::Mutex<std::collections::BTreeMap<PathBuf, crate::client::ImportsView>>,
+                std::sync::Mutex<std::collections::BTreeMap<PathBuf, crate::local_api::ImportsView>>,
             > = std::sync::OnceLock::new();
             let cache = CACHE.get_or_init(Default::default);
             let previous = cache.lock().unwrap().get(&root).cloned().unwrap_or_default();
-            let mut view = crate::client::ImportsView { imports: entries, ..previous };
+            let mut view = crate::local_api::ImportsView { imports: entries, ..previous };
             if check {
                 view.updates.clear();
                 view.errors.clear();

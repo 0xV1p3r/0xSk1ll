@@ -5,7 +5,9 @@ use std::io::{IsTerminal, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
-use sk1ll_daemon::client::{Client, StatusView};
+use sk1ll_daemon::client::Client;
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{JoinCodeRequest, StatusView};
 use sk1ll_daemon::{Config, DaemonState};
 use sk1ll_proto::{LogQuery, Scope, ToggleKind};
 
@@ -138,7 +140,7 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
                 InviteScope::Fleet => Scope::Fleet,
                 InviteScope::SelfOnly => Scope::SelfOnly,
             };
-            let code = s.block(client.join_code(scope))?;
+            let code = s.block(client.call::<ep::JoinCode>((), &JoinCodeRequest { scope }))?;
             println!("{}", code.code);
             println!("sk1ll join {} {}", shell_arg(&url), shell_arg(&code.code));
             println!("expires {}", utc(code.expires_at));
@@ -148,7 +150,7 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
             }
         }
         Some(FleetCmd::Remove { machine, .. }) => {
-            s.block(client.remove_machine(machine))?;
+            s.block(client.call::<ep::RemoveMachine>(machine, &()))?;
             println!("removed {machine} from the fleet");
         }
         Some(FleetCmd::CopyAssignment { source, target, merge, maps, yes }) => {
@@ -170,7 +172,7 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
                 expected: None,
                 source_expected: None,
             };
-            let preview = s.block(client.preview_assignment_copy(target, &copy))?;
+            let preview = s.block(client.call::<ep::PreviewAssignmentCopy>(target, &copy))?;
             if preview.count == 0 {
                 println!("{target} already matches {source}'s Assignment; nothing to copy");
                 return Ok(());
@@ -204,11 +206,11 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
             }
             copy.expected = Some(preview.target);
             copy.source_expected = Some(preview.source);
-            let update = s.block(client.copy_machine_assignment(target, &copy))?;
+            let update = s.block(client.call::<ep::CopyMachineAssignment>(target, &copy))?;
             println!("copied Assignment to {target} at revision {}", update.revision);
         }
         Some(FleetCmd::Orphans) => {
-            let view = s.block(client.orphans())?;
+            let view = s.block(client.call::<ep::Orphans>((), &()))?;
             for orphan in &view.orphans {
                 let name = orphan.name.as_deref().unwrap_or("-");
                 println!("{} / {}  {:?} {} ({name})", orphan.machine, orphan.harness, orphan.kind, orphan.item_id);
@@ -216,7 +218,8 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
             println!("{}", plural(view.orphans.len(), "orphan toggle", "orphan toggles"));
         }
         Some(FleetCmd::PruneOrphans { machine }) => {
-            let result = s.block(client.prune_orphans(&sk1ll_proto::PruneOrphans { machine: machine.clone() }))?;
+            let result =
+                s.block(client.call::<ep::PruneOrphans>((), &sk1ll_proto::PruneOrphans { machine: machine.clone() }))?;
             println!("cleared {}", plural(result.entries.len(), "orphan toggle", "orphan toggles"));
         }
         Some(FleetCmd::Log { machine, harness, author, item, before, limit }) => {
@@ -228,7 +231,7 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
                 before: *before,
                 limit: *limit,
             };
-            let entries = s.block(client.log(&query))?;
+            let entries = s.block(client.call::<ep::Log>(&query, &()))?;
             for entry in entries {
                 let kind = match entry.kind {
                     ToggleKind::Skill => "skill",
@@ -257,14 +260,14 @@ fn fleet(cli: &Cli, command: Option<&FleetCmd>) -> Result<()> {
             }
         }
         Some(FleetCmd::Undo { entry_id }) => {
-            let update = s.block(client.undo(*entry_id))?;
+            let update = s.block(client.call::<ep::Undo>(*entry_id, &()))?;
             if update.entries.is_empty() {
                 println!("Assignment log entry {entry_id}'s previous value is already set; nothing changed");
             } else {
                 println!("undid Assignment log entry {entry_id} at revision {}", update.revision);
             }
         }
-        None => print_fleet(s.block(client.fleet())?),
+        None => print_fleet(s.block(client.call::<ep::Fleet>((), &()))?),
     }
     Ok(())
 }

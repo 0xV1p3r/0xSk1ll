@@ -117,8 +117,9 @@ export interface HarnessCandidate { name: string; var: string; harness: HarnessV
 // What first-run setup did with a candidate: added, declined (not kept), skipped for its warning, or refused by the Daemon
 // (it overlaps one added before it, its name was taken meanwhile, or it is no longer what was reviewed).
 export type AdoptedCandidate = { candidate: HarnessCandidate } & ({ outcome: 'added' | 'declined' } | { outcome: 'skipped'; warning: string } | { outcome: 'refused'; reason: string });
-// A found config folder the user kept in first-run setup: by the variable and the home it was shown with, not its name.
-export interface ReviewedCandidate { var: string; home: string }
+// A found config folder the user kept in first-run setup: found by the variable and the home it was shown with, not its
+// name, and added under the name it was shown with.
+export interface ReviewedCandidate { var: string; home: string; name: string }
 // Which found folders first-run setup adds: every eligible one (unattended), or only those kept, each as reviewed.
 export type CandidateSelection = 'all_eligible' | { kept: ReviewedCandidate[] };
 export interface InstanceRequest { preset: string; home: string }

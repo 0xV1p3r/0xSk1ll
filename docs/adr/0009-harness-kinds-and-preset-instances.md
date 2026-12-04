@@ -53,19 +53,26 @@ the preset it is or is an instance of, none for a custom one. A Rule's
   reads the variables and sends the pairs, with `~` expanded against its
   own home (the daemon's may differ), to the engine, which derives the
   candidates (`POST /harnesses/candidates`, core's `machine::candidates`)
-  and spells one in its own home `~/`, as sync expands it. Adding one is a harness change through the
+  and keeps each one's absolute path, also in its own home: a `~/` would
+  follow the home of whichever engine reads `machine.toml` later, while the
+  client meant a directory. A `~/` the user types (`add --home`, the GUI's
+  folder field) stays, meaning the engine's home. Adding one is a harness change through the
   engine, which stays the only writer of `machine.toml`
   ([ADR 0008](0008-cli-is-a-client-of-the-engine.md)), and `add --preset
   --home` is an `add` change the engine derives from `machine.toml`, as is
   the GUI's instance dialog, whose suggested name the engine gives too
   (`POST /harnesses/instance`). A new instance starts from its preset as
-  the Machine has it: a path inside the preset's home moves to the
-  instance's, one outside it is the preset's layout there. During first-run
+  the Machine has it: a path inside the preset's home (compared where both
+  lead, so `~/` and absolute spellings agree) moves to the instance's with
+  its format, one outside it is the preset's layout there with the preset's
+  format; the mode is inherited. During first-run
   setup the client sends the pairs to `POST /setup/candidates/adopt` before
   setup ends, with the candidates the user kept, by variable and the home
   shown (not by name, which a concurrent change can move to another
   directory); unattended setup (`sk1ll init`, `join`) asks for every
-  eligible one instead. The engine derives them again, adds only the
+  eligible one instead. The engine derives them again, resolving overlaps
+  among the selected ones only (a declined one claims nothing), refuses the
+  whole request while a Harness rename is pending, adds only the
   selected ones under a name still free in the `machine.toml` it writes,
   and reports each as added, declined (not kept), skipped for what it
   overlaps, or refused with the reason, such as no longer being derived as
