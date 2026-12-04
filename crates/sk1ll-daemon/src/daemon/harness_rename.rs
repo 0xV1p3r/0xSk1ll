@@ -6,8 +6,8 @@ use axum::http::StatusCode;
 use sk1ll_core::harness_rename::{RenameIntent, RenameRequest};
 use sk1ll_proto::{AssignmentSnapshot, AssignmentUpdate, AssignmentWrite};
 
-use crate::client::Event;
 use crate::error::{Error, Result};
+use crate::local_api::Event;
 
 impl Daemon {
     /// Renames a Harness with its Assignment, in two writes a durable
@@ -16,8 +16,8 @@ impl Daemon {
     /// without the mutex, or the machine-local file in the same step.
     pub(crate) async fn rename_harness(
         self: &Arc<Self>,
-        request: crate::client::HarnessRenameRequest,
-    ) -> Result<crate::client::HarnessRenameResult> {
+        request: crate::local_api::HarnessRenameRequest,
+    ) -> Result<crate::local_api::HarnessRenameResult> {
         let _harnesses = self.harness_changes.lock().await;
         let _writes = self.assignment_writes.lock().await;
         if self.store.local().is_some() {
@@ -67,7 +67,7 @@ impl Daemon {
         }
         let routed_rules = intent.routed_rules.clone();
         match self.blocking(move |d, eng| d.finish_harness_rename(eng, world, intent, result)).await {
-            Ok(update) => Ok(crate::client::HarnessRenameResult { update, routed_rules }),
+            Ok(update) => Ok(crate::local_api::HarnessRenameResult { update, routed_rules }),
             Err(error) => {
                 self.restart_assignment_session.notify_one();
                 Err(error)
@@ -82,8 +82,8 @@ impl Daemon {
     fn rename_harness_here(
         &self,
         eng: &mut Engine,
-        request: crate::client::HarnessRenameRequest,
-    ) -> Result<crate::client::HarnessRenameResult> {
+        request: crate::local_api::HarnessRenameRequest,
+    ) -> Result<crate::local_api::HarnessRenameResult> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;
         self.refresh_assignment()?;
@@ -104,7 +104,7 @@ impl Daemon {
         let (revision, assignment) = (snap.revision, snap.assignment.clone());
         let errors = self.install_assignment(eng, (revision > base.revision).then_some(snap));
         let update = AssignmentUpdate { revision, assignment, entries: Vec::new(), errors };
-        Ok(crate::client::HarnessRenameResult { update, routed_rules: intent.routed_rules })
+        Ok(crate::local_api::HarnessRenameResult { update, routed_rules: intent.routed_rules })
     }
 
     /// A rename the server session finds pending when it connects.

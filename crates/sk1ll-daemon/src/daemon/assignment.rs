@@ -4,8 +4,8 @@ use std::sync::Arc;
 use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_proto::{AssignmentSnapshot, AssignmentUpdate, AssignmentWrite};
 
-use crate::client::Event;
 use crate::error::{Error, Result};
+use crate::local_api::Event;
 
 impl Daemon {
     /// Under the engine mutex (and so the machine lock): finishes a

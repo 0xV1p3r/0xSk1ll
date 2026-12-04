@@ -708,13 +708,16 @@ fn instances_are_named_and_derived_by_one_rule() {
         let refused = sk1ll_core::machine::suggest_instance(&choices, kind, dir).unwrap_err().to_string();
         assert!(refused.contains(error), "{dir}: {refused}");
     }
-    // A variable pointing at the same directory offers it under the same name and settings.
+    // A variable pointing at the same directory offers it under the same name and settings, spelled as the
+    // variable is: absolute.
     let at = home.join(".claude_2").into_os_string();
     let found = sk1ll_core::machine::candidates(&choices, &home.join("repo"), |var| {
         (var == "CLAUDE_CONFIG_DIR").then(|| at.clone())
     });
+    let absolute = sk1ll_core::machine::suggest_instance(&choices, "claude", at.to_str().unwrap()).unwrap();
+    assert_eq!((&found[0].name, &found[0].harness), (&absolute.name, &absolute.harness));
     let suggested = sk1ll_core::machine::suggest_instance(&choices, "claude", "~/.claude_2").unwrap();
-    assert_eq!((&found[0].name, &found[0].harness), (&suggested.name, &suggested.harness));
+    assert_eq!(suggested.name, absolute.name);
     // Added as suggested, the change writes `preset` and `home`, and syncs where the suggestion said.
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(MACHINE_FILE);
@@ -746,9 +749,13 @@ fn instances_are_named_and_derived_by_one_rule() {
 
 /// A new instance starts from its preset as this machine has it, moved to
 /// its home: a path inside the preset's home moves with it, one outside it
-/// (or none) is the preset's own layout under the new home, and the format
-/// and mode are the preset's. The suggestion, a candidate in that home and
-/// the `add` change all derive it so.
+/// (or none) is the preset's own layout under the new home. Inside is
+/// decided where the paths lead, so `~/` and the absolute path of the same
+/// directory are one spelling. The mode is the preset's as this machine has
+/// it, and so is the instructions format of moved instructions; fallen-back
+/// instructions take the preset's own format. The suggestion, a candidate in
+/// that home (spelled absolute, as the variable was) and the `add` change
+/// all derive it so.
 #[test]
 fn a_new_instance_starts_from_the_preset_as_this_machine_has_it() {
     let Some(home) =
@@ -756,55 +763,106 @@ fn a_new_instance_starts_from_the_preset_as_this_machine_has_it() {
     else {
         return;
     };
+    let abs = home.to_str().unwrap();
     let block = (InstructionsFormat::Block, LinkMode::Copy);
     let preset = (InstructionsFormat::Rules, LinkMode::Symlink);
-    for (entry, skills, instructions, (format, mode)) in [
-        ("", Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
+    let copy = (InstructionsFormat::Rules, LinkMode::Copy);
+    // The preset's entry, then the instance's skills, instructions, format and mode.
+    type Row<'a> = (String, Option<&'a str>, Option<&'a str>, (InstructionsFormat, LinkMode));
+    let rows: Vec<Row> = vec![
+        (String::new(), Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
         // A subpath of its own moves with the home.
-        ("skills = '~/.claude/team-skills'", Some("~/.claude-work/team-skills"), Some("~/.claude-work/rules"), preset),
-        // Outside the preset's home, or none: the preset's layout.
         (
-            "instructions = '~/.config/claude/rules'",
+            "skills = '~/.claude/team-skills'".into(),
+            Some("~/.claude-work/team-skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+        // Spelled absolute while the home is `~/`, or the other way round: still inside.
+        (
+            format!("skills = '{abs}/.claude/team-skills'"),
+            Some("~/.claude-work/team-skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+        (
+            format!("home = '{abs}/.claude'\nskills = '~/.claude/team-skills'"),
+            Some("~/.claude-work/team-skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+        (
+            format!("home = '{abs}/.claude/'\ninstructions = '~/.claude/./CLAUDE.md'\ninstructions_format = 'block'"),
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/CLAUDE.md"),
+            (InstructionsFormat::Block, LinkMode::Symlink),
+        ),
+        // A sibling whose name starts like the home is outside it.
+        (
+            "skills = '~/.claude-team/skills'".into(),
             Some("~/.claude-work/skills"),
             Some("~/.claude-work/rules"),
             preset,
         ),
-        ("skills = ''", Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
+        // Outside the preset's home, or none: the preset's layout.
         (
-            "instructions = '~/.claude/CLAUDE.md'\ninstructions_format = 'block'\nmode = 'copy'",
+            "instructions = '~/.config/claude/rules'".into(),
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+        ("skills = ''".into(), Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
+        (
+            "instructions = '~/.claude/CLAUDE.md'\ninstructions_format = 'block'\nmode = 'copy'".into(),
             Some("~/.claude-work/skills"),
             Some("~/.claude-work/CLAUDE.md"),
             block,
         ),
+        // Instructions that fall back are the preset's rules directory, in its format; the mode still carries over.
+        (
+            "instructions = '/opt/shared/CLAUDE.md'\ninstructions_format = 'block'\nmode = 'copy'".into(),
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/rules"),
+            copy,
+        ),
+        (
+            "instructions = ''\ninstructions_format = 'block'".into(),
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
         // A re-rooted preset moves from where it is.
         (
-            "home = '~/.config/claude'\nskills = '~/.config/claude/s'",
+            "home = '~/.config/claude'\nskills = '~/.config/claude/s'".into(),
             Some("~/.claude-work/s"),
             Some("~/.claude-work/rules"),
             preset,
         ),
-    ] {
+    ];
+    for (entry, skills, instructions, (format, mode)) in rows {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join(MACHINE_FILE);
         fs::write(&path, format!("[harnesses.claude]\n{entry}\n")).unwrap();
         let choices = MachineConfig::load(&path).unwrap().choices();
-        let expected = Harness {
+        let expected = |spelled: &dyn Fn(&str) -> String| Harness {
             kind: Some("claude".into()),
-            home: Some("~/.claude-work".into()),
-            skills: skills.map(Into::into),
-            instructions: instructions.map(Into::into),
+            home: Some(spelled("~/.claude-work")),
+            skills: skills.map(spelled),
+            instructions: instructions.map(spelled),
             instructions_format: format,
             mode,
         };
+        let tilde = expected(&|p: &str| p.to_string());
         let suggested = sk1ll_core::machine::suggest_instance(&choices, "claude", "~/.claude-work").unwrap();
-        assert_eq!(suggested.harness, expected, "{entry}");
+        assert_eq!(suggested.harness, tilde, "{entry}");
+        // From the environment, the absolute path stays absolute.
         let at = home.join(".claude-work").into_os_string();
         let found = sk1ll_core::machine::candidates(&choices, &home.join("repo"), |var| {
             (var == "CLAUDE_CONFIG_DIR").then(|| at.clone())
         });
-        assert_eq!(found[0].harness, expected, "{entry}");
+        assert_eq!(found[0].harness, expected(&|p: &str| p.replacen('~', abs, 1)), "{entry}");
         let (_, cfg) = edit(&path, add("claude-work", Some("claude"), Some("~/.claude-work"))).unwrap();
-        assert_eq!(cfg.effective()["claude-work"].harness, expected, "{entry}");
+        assert_eq!(cfg.effective()["claude-work"].harness, tilde, "{entry}");
     }
 }
 
@@ -902,27 +960,27 @@ fn environment_config_directories_become_candidates() {
     let at = |rel: &str| home.join(rel).into_os_string().into_string().unwrap();
     let home_itself = at("");
     for (env, expected) in [
-        (vec![("CLAUDE_CONFIG_DIR", at(".claude_2"))], vec![("claude_2", "~/.claude_2", None)]),
-        (vec![("CLAUDE_CONFIG_DIR", format!("{}/", at(".claude_2")))], vec![("claude_2", "~/.claude_2", None)]),
+        (vec![("CLAUDE_CONFIG_DIR", at(".claude_2"))], vec![("claude_2", at(".claude_2"), None)]),
+        (vec![("CLAUDE_CONFIG_DIR", format!("{}/", at(".claude_2")))], vec![("claude_2", at(".claude_2"), None)]),
         // A `~` is the client's home, which it expands itself: one left in, or a `..`, is skipped unresolved.
         (vec![("CLAUDE_CONFIG_DIR", "~/.claude_2/".into())], vec![]),
         (vec![("CLAUDE_CONFIG_DIR", at("work/../.claude_2"))], vec![]),
-        (vec![("CODEX_HOME", at(".Codex Work"))], vec![("codex-work", "~/.Codex Work", None)]),
+        (vec![("CODEX_HOME", at(".Codex Work"))], vec![("codex-work", at(".Codex Work"), None)]),
         // A preset's name, or one taken, falls back to the preset's.
         (
             vec![("CLAUDE_CONFIG_DIR", at("work/claude")), ("COPILOT_HOME", at(".claude_2"))],
-            vec![("claude-2", "~/work/claude", None), ("claude_2", "~/.claude_2", None)],
+            vec![("claude-2", at("work/claude"), None), ("claude_2", at(".claude_2"), None)],
         ),
         (
             vec![("CLAUDE_CONFIG_DIR", at(".claude_2")), ("CODEX_HOME", at(".claude_2"))],
-            vec![("claude_2", "~/.claude_2", None)],
+            vec![("claude_2", at(".claude_2"), None)],
         ),
-        (vec![("CODEX_HOME", at(".claude/skills"))], vec![("skills", "~/.claude/skills", Some("overlaps claude"))]),
-        (vec![("CODEX_HOME", at("repo"))], vec![("repo", "~/repo", Some("overlaps the skills repo"))]),
+        (vec![("CODEX_HOME", at(".claude/skills"))], vec![("skills", at(".claude/skills"), Some("overlaps claude"))]),
+        (vec![("CODEX_HOME", at("repo"))], vec![("repo", at("repo"), Some("overlaps the skills repo"))]),
         // One inside another offered before it: only the first is offered.
         (
             vec![("CLAUDE_CONFIG_DIR", at(".claude_2")), ("CODEX_HOME", at(".claude_2/skills"))],
-            vec![("claude_2", "~/.claude_2", None), ("skills", "~/.claude_2/skills", Some("overlaps claude_2"))],
+            vec![("claude_2", at(".claude_2"), None), ("skills", at(".claude_2/skills"), Some("overlaps claude_2"))],
         ),
         // The preset's own home, a configured harness's, none, the home itself.
         (vec![("CLAUDE_CONFIG_DIR", at(".claude"))], vec![]),
@@ -936,7 +994,7 @@ fn environment_config_directories_become_candidates() {
             env.iter().find(|(name, _)| *name == var).map(|(_, value)| value.into())
         });
         let found: Vec<_> =
-            found.iter().map(|c| (c.name.as_str(), c.harness.home.as_deref().unwrap(), c.warning.as_deref())).collect();
+            found.iter().map(|c| (c.name.as_str(), c.harness.home.clone().unwrap(), c.warning.as_deref())).collect();
         assert_eq!(found, expected, "{env:?}");
     }
     // A preset that isn't installed yet comes on by itself once it is: the writer refuses to overlap it, so
@@ -965,14 +1023,47 @@ fn environment_config_directories_become_candidates() {
         let found: Vec<_> = found.iter().map(|c| (c.name.as_str(), c.warning.as_deref())).collect();
         assert_eq!(found, [("cw", Some("its skills directory and instructions overlap")), ("skills", None)]);
     }
-    // Added as it is offered: an instance of its preset in that home.
+    // As setup adopts them: one not selected is still listed, but claims nothing from the ones after it, so
+    // one selected inside it overlaps nothing.
+    let vars = |var: &str| match var {
+        "CLAUDE_CONFIG_DIR" => Some(at(".claude_2").into()),
+        "CODEX_HOME" => Some(at(".claude_2/skills").into()),
+        _ => None,
+    };
+    let found =
+        sk1ll_core::machine::selected_candidates(&choices, &home.join("repo"), vars, |var, _| var == "CODEX_HOME");
+    let found: Vec<_> = found.iter().map(|c| (c.name.as_str(), c.warning.as_deref())).collect();
+    assert_eq!(found, [("claude_2", None), ("skills", None)]);
+    let all = sk1ll_core::machine::selected_candidates(&choices, &home.join("repo"), vars, |_, _| true);
+    assert_eq!(all, sk1ll_core::machine::candidates(&choices, &home.join("repo"), vars));
+    assert_eq!(all[1].warning.as_deref(), Some("overlaps claude_2"));
+    // Nor a name: with CLAUDE_CONFIG_DIR and CODEX_HOME in one directory and COPILOT_HOME in one called
+    // `codex-2`, the Copilot candidate is `codex-2` whether or not the Claude one is kept, though without it
+    // the Codex one is offered too.
+    for dir in ["shared", "codex-2"] {
+        std::fs::create_dir_all(home.join(dir)).unwrap();
+    }
+    let vars = |var: &str| match var {
+        "CLAUDE_CONFIG_DIR" | "CODEX_HOME" => Some(at("shared").into()),
+        "COPILOT_HOME" => Some(at("codex-2").into()),
+        _ => None,
+    };
+    for keep_claude in [true, false] {
+        let found = sk1ll_core::machine::selected_candidates(&choices, &home.join("repo"), vars, |var, _| {
+            var == "COPILOT_HOME" || (keep_claude && var == "CLAUDE_CONFIG_DIR")
+        });
+        let names: Vec<_> = found.iter().map(|c| (c.var.as_str(), c.name.as_str())).collect();
+        assert!(names.contains(&("COPILOT_HOME", "codex-2")), "keep claude: {keep_claude}: {names:?}");
+    }
+    // Added as it is offered: an instance of its preset in that home, spelled as the variable was, also inside
+    // this home: `~/` would follow the home of whichever engine reads machine.toml later.
     let found = sk1ll_core::machine::candidates(&choices, &home.join("repo"), |var| {
         (var == "CLAUDE_CONFIG_DIR").then(|| at(".claude_2").into())
     });
     assert_eq!(found[0].var, "CLAUDE_CONFIG_DIR");
-    assert_eq!(found[0].harness.skills.as_deref(), Some("~/.claude_2/skills"));
+    assert_eq!(found[0].harness.skills, Some(at(".claude_2/skills")));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(MACHINE_FILE);
     let (text, _) = edit(&path, found[0].change()).unwrap();
-    assert_eq!(text, "[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n");
+    assert_eq!(text, format!("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"{}\"\n", at(".claude_2")));
 }

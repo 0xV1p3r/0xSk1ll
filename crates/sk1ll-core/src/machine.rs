@@ -196,9 +196,9 @@ pub struct InstanceSuggestion {
 ///
 /// A value is the client's: it expands `~` itself (the engine's home may
 /// not be the client's), so one that isn't an absolute path without `..` is
-/// skipped before anything on disk is looked at. A path in this process's
-/// home is spelled `~/` (what sync expands with the same home), any other
-/// stays absolute. A variable is also skipped when it doesn't name a
+/// skipped before anything on disk is looked at. It stays absolute, also in
+/// this process's home: a `~/` would follow the home of whichever engine
+/// reads `machine.toml` later, not the client's. A variable is also skipped when it doesn't name a
 /// directory, or names the preset's own home or the home of a harness that
 /// is on or in `machine.toml`. A candidate that overlaps a harness that is
 /// on, or the repo, carries a warning. Its name is the directory's, without
@@ -210,13 +210,29 @@ pub fn candidates(
     repo: &Path,
     var: impl Fn(&str) -> Option<OsString>,
 ) -> Vec<HarnessCandidate> {
-    home_or_none(|home| candidates_in(choices, repo, &var, home))
+    home_or_none(|home| candidates_in(choices, repo, &var, &|_, _| true, home))
+}
+
+/// [`candidates`] as first-run setup adopts them: only the ones `selected`
+/// keeps (by variable and home, as written) take part. Any other is still
+/// listed, but it claims no home, no path and no name from the ones after
+/// it: a candidate the user declined, or one whose variable now points
+/// elsewhere, never makes one they kept overlap it or be named differently
+/// from how it was offered.
+pub fn selected_candidates(
+    choices: &[HarnessChoice],
+    repo: &Path,
+    var: impl Fn(&str) -> Option<OsString>,
+    selected: impl Fn(&str, &str) -> bool,
+) -> Vec<HarnessCandidate> {
+    home_or_none(|home| candidates_in(choices, repo, &var, &selected, home))
 }
 
 fn candidates_in(
     choices: &[HarnessChoice],
     repo: &Path,
     var: &dyn Fn(&str) -> Option<OsString>,
+    selected: &dyn Fn(&str, &str) -> bool,
     home: &Path,
 ) -> Vec<HarnessCandidate> {
     let repo = real(&std::path::absolute(repo).unwrap_or_else(|_| repo.to_path_buf()));
@@ -235,11 +251,8 @@ fn candidates_in(
     let mut out = Vec::new();
     for (env, kind) in HOME_VARS {
         // Checked as written before any path is resolved: a bad value never makes this look on disk.
-        let Some(spelled) = var(env)
-            .as_deref()
-            .and_then(|v| v.to_str())
-            .and_then(|v| home_spelling(v, home))
-            .filter(|spelled| plain_home(spelled))
+        let Some(spelled) =
+            var(env).as_deref().and_then(|v| v.to_str()).and_then(absolute_home).filter(|spelled| plain_home(spelled))
         else {
             continue;
         };
@@ -248,7 +261,7 @@ fn candidates_in(
         if !dir.is_dir() || dir == resolve(p.home) || used.contains(&dir) {
             continue;
         }
-        let harness = instance_in(choices, p, &spelled);
+        let harness = instance_in(choices, p, &spelled, home);
         if check_harness(kind, &harness, home).is_err() {
             continue;
         }
@@ -269,10 +282,12 @@ fn candidates_in(
                 .or_else(|| mine.iter().any(|m| overlaps(m, &repo)).then(|| "overlaps the skills repo".to_string()))
         });
         let name = candidate_name(&spelled, kind, &taken);
-        taken.push(name.clone());
-        used.push(dir);
-        if warning.is_none() {
-            claimed.push((name.clone(), mine));
+        if selected(env, &spelled) {
+            taken.push(name.clone());
+            used.push(dir);
+            if warning.is_none() {
+                claimed.push((name.clone(), mine));
+            }
         }
         out.push(HarnessCandidate { name, var: env.to_string(), harness, warning });
     }
@@ -300,54 +315,70 @@ pub fn suggest_instance(choices: &[HarnessChoice], kind: &str, home: &str) -> Re
         )));
     }
     let taken: Vec<String> = presets().map(String::from).chain(choices.iter().map(|c| c.name.clone())).collect();
-    Ok(InstanceSuggestion { name: candidate_name(home, kind, &taken), harness: instance_in(choices, p, home) })
+    let harness = home_or_none(|user| instance_in(choices, p, home, user));
+    Ok(InstanceSuggestion { name: candidate_name(home, kind, &taken), harness })
 }
 
 /// An instance of `p` in `home`, rebased from the preset as `choices` has
-/// it on this machine (see [`rehomed`]).
-fn instance_in(choices: &[HarnessChoice], p: &Preset, home: &str) -> Harness {
+/// it on this machine (see [`rehomed`]), with `user` as `~`.
+fn instance_in(choices: &[HarnessChoice], p: &Preset, home: &str, user: &Path) -> Harness {
     let own = choices.iter().find(|c| c.preset && c.name == p.name).map(|c| c.harness.clone());
-    rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home)
+    rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home, user)
 }
 
 /// An instance of `p` in `home`, from `from`, the preset's settings as this
 /// machine has them: a path inside `from`'s home moves with it to `home`
 /// (`team-skills` stays `team-skills`); one outside it, or none, is `p`'s
 /// own layout under `home`, since keeping it would sync two harnesses into
-/// one place. The format and mode are `from`'s.
-fn rehomed(p: &Preset, from: &Harness, home: &str) -> Harness {
+/// one place. Inside is decided where the paths lead as sync expands them
+/// (`~` as `user`), lexically, so `~/.claude` and `/home/alice/.claude`
+/// spell one home; a moved path is spelled as `home` is. The mode is
+/// `from`'s, and so is the instructions format when the instructions path
+/// moved; instructions in `p`'s own layout take `p`'s format, which is
+/// what that layout is.
+fn rehomed(p: &Preset, from: &Harness, home: &str, user: &Path) -> Harness {
     let own = p.instance(Some(home));
-    let old = from.home.as_deref().unwrap_or(p.home).trim_end_matches('/');
-    let moved = |path: &Option<String>, declared: Option<String>| {
-        path.as_deref()
-            .and_then(|path| path.strip_prefix(old))
-            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
-            .map(|rest| format!("{}{rest}", home.trim_end_matches('/')))
-            .or(declared)
+    let old = lexical(&expand_in(from.home.as_deref().unwrap_or(p.home), user));
+    let moved = |path: &Option<String>| -> Option<String> {
+        let path = lexical(&expand_in(path.as_deref()?, user));
+        let rest = path.strip_prefix(&old).ok()?.to_str()?;
+        Some(if rest.is_empty() { home.trim_end_matches('/').to_string() } else { under(home, rest) })
     };
+    let skills = moved(&from.skills);
+    let instructions = moved(&from.instructions);
+    let instructions_format = if instructions.is_some() { from.instructions_format } else { own.instructions_format };
     Harness {
-        skills: moved(&from.skills, own.skills.clone()),
-        instructions: moved(&from.instructions, own.instructions.clone()),
-        instructions_format: from.instructions_format,
+        skills: skills.or(own.skills.clone()),
+        instructions: instructions.or(own.instructions.clone()),
+        instructions_format,
         mode: from.mode,
         ..own
     }
 }
 
-/// The absolute path `value` as a `home` is written: `~/` for a path in
-/// `home` (this process's, which sync expands `~` with), without a trailing
-/// `/`; `None` unless it is absolute. A `~` is the client's to expand.
-fn home_spelling(value: &str, home: &Path) -> Option<String> {
+/// `path` with `.` dropped and each `..` taking out the component before
+/// it, as written: no symlink is looked at.
+fn lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// The absolute path `value` as a `home` is written: without a trailing
+/// `/`, and absolute also in this process's home (see [`candidates`]);
+/// `None` unless it is absolute. A `~` is the client's to expand.
+fn absolute_home(value: &str) -> Option<String> {
     let value = value.trim();
     let value = if value.len() > 1 { value.trim_end_matches('/') } else { value };
-    let path = Path::new(value);
-    if !path.is_absolute() {
-        return None;
-    }
-    match path.strip_prefix(home) {
-        Ok(rest) if !rest.as_os_str().is_empty() => rest.to_str().map(|rest| format!("~/{rest}")),
-        _ => Some(value.to_string()),
-    }
+    Path::new(value).is_absolute().then(|| value.to_string())
 }
 
 /// The name a candidate in `home` is offered under: the directory's name
@@ -945,7 +976,7 @@ impl MachineConfig {
                     // A new instance starts from the preset as this machine has it, moved to its home.
                     Some(home) if !self.harnesses.contains_key(name) => {
                         let own = self.preset_named(kind).map(|p| preset_harness(p, self.harnesses.get(p.name)));
-                        rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home)
+                        home_or_none(|user| rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home, user))
                     }
                     _ => p.instance(home),
                 }

@@ -14,7 +14,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
 use sk1ll_core::{Harness, HarnessCandidate, HarnessChange, HarnessChoice, InstructionsFormat, LinkMode};
-use sk1ll_daemon::client::{
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{
     AdoptCandidatesRequest, AdoptedCandidate, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest,
     HarnessChangeRequest, HarnessView, PlacementView,
 };
@@ -149,7 +150,7 @@ impl HarnessCmd {
 /// The preset instances this process's environment points at, as the
 /// engine derives them.
 pub(crate) fn env_candidates(s: &Session) -> Result<Vec<HarnessCandidate>> {
-    s.block(s.client.harness_candidates(&HarnessCandidatesRequest::from_env()))
+    s.block(s.client.call::<ep::HarnessCandidates>((), &HarnessCandidatesRequest::from_env()))
 }
 
 /// What a candidate is, for a prompt or a message: `claude in ~/.claude_2,
@@ -189,7 +190,7 @@ pub(crate) fn adopted_line(a: &AdoptedCandidate) -> Option<String> {
 /// `sk1ll harnesses [--all] [<command>]`.
 pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result<()> {
     let Some(command) = command else {
-        let settings = s.block(s.client.harness_settings())?;
+        let settings = s.block(s.client.call::<ep::HarnessSettings>((), &()))?;
         let effective = s.block(s.client.harnesses())?;
         let candidates = env_candidates(s)?;
         let listing = Listing {
@@ -204,7 +205,7 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
     if let HarnessCmd::Rename { old, new, replace, .. } = command {
         let request = sk1ll_core::harness_rename::RenameRequest { from: old, to: new, replace };
         let (from, to) = (request.from.clone(), request.to.clone());
-        let renamed = s.block(s.client.rename_harness(&request))?;
+        let renamed = s.block(s.client.call::<ep::RenameHarness>((), &request))?;
         print_routed_rules(&renamed.routed_rules, &from);
         println!("renamed harness {from} to {to}");
         for error in &renamed.update.errors {
@@ -216,7 +217,7 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
         return Ok(());
     }
     let settings = match &command {
-        HarnessCmd::Enable { .. } => Some(s.block(s.client.harness_settings())?),
+        HarnessCmd::Enable { .. } => Some(s.block(s.client.call::<ep::HarnessSettings>((), &()))?),
         _ => None,
     };
     let copy_assignment_from = match &command {

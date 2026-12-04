@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use sk1ll_daemon::DaemonState;
-use sk1ll_daemon::client::{Client, Connection, StatusView};
+use sk1ll_daemon::client::Client;
+use sk1ll_daemon::local_api::{Connection, StatusView};
 
 use crate::server::Server;
 use crate::{Harness, Home, InstructionsFormat, MachineToml};

@@ -7,9 +7,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sk1ll_core::{HarnessChange, HarnessChoice, ItemRef, MachineConfig};
-use sk1ll_daemon::client::{
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{
     AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, Connection, DaemonMode, HarnessCandidatesRequest,
-    HarnessChangeRequest, ReviewedCandidate,
+    HarnessChangeRequest, ReviewedCandidate, SetHarnessEnabled,
 };
 use sk1ll_daemon::service::{self, Manager, Started};
 use sk1ll_daemon::{DaemonState, JoinOptions};
@@ -129,7 +130,7 @@ fn shell_quote(path: &Path) -> String {
 /// harnesses enable|disable` makes it, and syncs.
 fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session, existing: bool) -> Result<()> {
     // The opt-in presets found here read as on: setup enables them as it ends.
-    let choices: Vec<HarnessChoice> = session.block(session.client.setup_harnesses())?;
+    let choices: Vec<HarnessChoice> = session.block(session.client.call::<ep::SetupHarnesses>((), &()))?;
     // So do the config directories this environment points at, the first time.
     let candidates = crate::harnesses::env_candidates(session)?;
     let (shown, missing): (Vec<_>, Vec<_>) = choices.into_iter().partition(|c| c.installed || c.enabled);
@@ -152,7 +153,7 @@ fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session,
             continue;
         }
         if !existing {
-            session.block(session.client.set_setup_harness(&choice.name, enabled))?;
+            session.block(session.client.call::<ep::SetSetupHarness>(&choice.name, &SetHarnessEnabled { enabled }))?;
             continue;
         }
         let name = choice.name.clone();
@@ -185,14 +186,18 @@ fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session,
             println!("  {} ({what}): not added: {e:#}", c.name);
         }
     }
-    // The first time, the engine adds the kept ones in one step, and says why it refused any.
+    // The first time, the engine adds the kept ones in one step, and says why it didn't add any: refused, or
+    // skipped for what it overlaps now (a harness turned on above, say).
     if !existing && !kept.is_empty() {
         let req = AdoptCandidatesRequest {
             vars: HarnessCandidatesRequest::from_env().vars,
             adopt: CandidateSelection::Kept(kept),
         };
         let adopted = session.block(session.client.adopt_candidates(&req))?;
-        for a in adopted.iter().filter(|a| matches!(a.outcome, CandidateOutcome::Refused { .. })) {
+        let not_added = adopted
+            .iter()
+            .filter(|a| matches!(a.outcome, CandidateOutcome::Refused { .. } | CandidateOutcome::Skipped { .. }));
+        for a in not_added {
             if let Some(line) = crate::harnesses::adopted_line(a) {
                 println!("  {line}");
             }

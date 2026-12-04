@@ -210,9 +210,9 @@ it('adds another config folder of a preset as an instance with its Assignment, s
 
 it('starts another config folder from the preset as this Machine has it: its own subfolders move with the folder', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => {
-    // claude syncs Skills into a subfolder of its own, and Rules outside its folder.
+    // claude syncs Skills into a subfolder of its own (spelled absolute, its home `~/`), and Rules outside its folder.
     const claude = daemon.setupHarnesses.find(h => h.name === 'claude')!;
-    claude.harness = { ...claude.harness, skills: '~/.claude/team-skills', instructions: '~/.config/claude/CLAUDE.md', mode: 'copy' };
+    claude.harness = { ...claude.harness, skills: '/home/dev/.claude/team-skills', instructions: '~/.config/claude/CLAUDE.md', mode: 'copy' };
   } });
   await heading('Settings');
   await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
@@ -224,9 +224,10 @@ it('starts another config folder from the preset as this Machine has it: its own
   expect(await save.findByText('~/.claude-work/team-skills/code-review')).toBeTruthy();
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'add', name: 'claude-work', preset: 'claude', home: '~/.claude-work' }, copy_assignment_from: 'claude' } });
   await user.click(save.getByRole('button', { name: 'Apply' }));
-  // Rules outside claude's folder would be shared: the instance has the preset's own Rules folder instead.
+  // Rules outside claude's folder would be shared: the instance has the preset's own Rules folder instead, in the
+  // preset's own format, not the block format of claude's file; the mode carries over.
   await waitFor(() => expect(daemon.setupHarnesses.find(h => h.name === 'claude-work')?.harness).toEqual({ kind: 'claude', home: '~/.claude-work',
-    skills: '~/.claude-work/team-skills', instructions: '~/.claude-work/rules', instructions_format: 'block', mode: 'copy' }));
+    skills: '~/.claude-work/team-skills', instructions: '~/.claude-work/rules', instructions_format: 'rules', mode: 'copy' }));
 });
 
 it('waits for the name of the folder last chosen before it previews', async () => {

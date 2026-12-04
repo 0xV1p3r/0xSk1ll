@@ -1,7 +1,7 @@
 # Skills API
 
 These endpoints use the Daemon's local Unix socket. Shared Rust types are in
-`sk1ll_core::content` and re-exported by `sk1ll_daemon::client`.
+`sk1ll_core::content` and re-exported by `sk1ll_daemon::local_api`.
 
 ## Inventory
 

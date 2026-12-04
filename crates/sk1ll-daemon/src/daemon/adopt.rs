@@ -7,8 +7,8 @@ use sk1ll_core::sync::{self, Action, ActionKind};
 use sk1ll_core::{ItemRef, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentUpdate, AssignmentWrite};
 
-use crate::client::{ConflictTarget, Event};
 use crate::error::{Error, Result};
+use crate::local_api::{ConflictTarget, Event};
 
 impl Daemon {
     pub(crate) fn resolve_displaced(&self, eng: &mut Engine, id: &str, adopt: bool) -> Result<Option<PathBuf>> {

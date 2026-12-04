@@ -6,8 +6,8 @@ use sk1ll_core::sync::{self};
 use sk1ll_core::{ItemRef, MachineConfig, Repo, default_commit_message};
 use sk1ll_core::{imports, recovery};
 
-use crate::client::{ChangeKind, CommitMessage, DiffView, DraftEntry, ItemView};
 use crate::error::{Error, Result};
+use crate::local_api::{ChangeKind, CommitMessage, DiffView, DraftEntry, ItemView};
 use sk1ll_core::git::plumbing;
 
 impl Daemon {
@@ -237,11 +237,11 @@ impl Daemon {
     }
 
     /// A reader: no engine mutex.
-    pub(crate) fn repo_content(&self) -> Result<crate::client::RepoContent> {
+    pub(crate) fn repo_content(&self) -> Result<crate::local_api::RepoContent> {
         let repo = Repo::open(self.repo_root())?;
         let pull_pending = repo.pull_pending()?;
         let imports = if pull_pending { Vec::new() } else { repo.import_status()? };
-        Ok(crate::client::RepoContent { skills: repo.skills()?, rules: repo.rules()?, imports, pull_pending })
+        Ok(crate::local_api::RepoContent { skills: repo.skills()?, rules: repo.rules()?, imports, pull_pending })
     }
 
     /// A reader: the file an editor opens for a personal Skill or Rule.
@@ -291,7 +291,7 @@ impl Daemon {
     /// A reader: no engine mutex.
     pub(crate) fn conflict_diff(
         &self,
-        req: &crate::client::ConflictDiffRequest,
+        req: &crate::local_api::ConflictDiffRequest,
         snapshot: &Snapshot,
     ) -> Result<DiffView> {
         use sk1ll_core::Origin;

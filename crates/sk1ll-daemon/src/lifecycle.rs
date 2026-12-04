@@ -14,7 +14,7 @@
 
 use sk1ll_proto::{ItemRef, headline};
 
-use crate::client::{Connection, StatusView};
+use crate::local_api::{Connection, StatusView};
 use crate::state::{PullRecord, PullState};
 
 /// How a joined daemon's server connection stands.

@@ -4,7 +4,7 @@ use sk1ll_core::ItemRef;
 use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, Action, ActionKind, Item};
 
-use crate::client::{ConflictTarget, ConflictView, PlacementView};
+use crate::local_api::{ConflictTarget, ConflictView, PlacementView};
 
 /// The items a conflict action is about.
 pub(super) fn conflict_items(a: &Action) -> Vec<ItemRef> {

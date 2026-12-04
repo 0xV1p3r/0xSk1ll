@@ -3,7 +3,8 @@ use std::time::Duration;
 
 use sk1ll_core::failpoints::{self, Action, Point};
 use sk1ll_core::{Assignment, HarnessChange, MachineConfig};
-use sk1ll_daemon::client::{ConflictDiffRequest, HarnessChangeRequest, SyncRequest};
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{ConflictDiffRequest, HarnessChangeRequest, SyncPreviewQuery, SyncRequest};
 use sk1ll_daemon::{Config, state};
 use sk1ll_testkit::{Machine, MachineToml, Skill, child, read, write};
 
@@ -22,7 +23,7 @@ fn reviewed_sync_reports_partial_progress_and_stops_on_digest_mismatch() {
     runtime(m.home.dirs()).block_on(async {
         let engine = writer(&cfg);
         let c = engine.client();
-        let reviewed = c.preview_sync().await.unwrap().fingerprint.unwrap();
+        let reviewed = c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap().fingerprint.unwrap();
         let hook = failpoints::once_shared(Point::DaemonAfterSyncReview, &cfg.machine_config, move |_| {
             std::fs::remove_dir_all(missing).unwrap();
             write(&source, "changed after review");
@@ -43,7 +44,10 @@ fn reviewed_sync_reports_partial_progress_and_stops_on_digest_mismatch() {
         assert!(placed(&m, "a-success").exists());
         assert!(!placed(&m, "z-later").exists());
         assert!(!placed(&m, "pdf").exists());
-        assert_eq!(c.preview_sync().await.unwrap().fingerprint.as_deref(), Some(fresh.as_str()));
+        assert_eq!(
+            c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap().fingerprint.as_deref(),
+            Some(fresh.as_str())
+        );
         let error = c.sync(&SyncRequest { fingerprint: Some(reviewed), ..Default::default() }).await.unwrap_err();
         assert_eq!(error.status, Some(409));
         assert!(c.apply_sync_preview(fresh).await.unwrap().errors.is_empty());
@@ -75,7 +79,7 @@ fn readers_see_the_published_snapshot_while_fresh_reads_wait_for_reconcile() {
         });
         tokio::time::timeout(Duration::from_secs(5), busy).await.unwrap().unwrap();
         write(&placed(&m, "pdf"), "Harness edit");
-        let names = |draft: Vec<sk1ll_daemon::client::DraftEntry>| {
+        let names = |draft: Vec<sk1ll_daemon::local_api::DraftEntry>| {
             draft.into_iter().map(|entry| entry.item.to_string()).collect::<Vec<_>>()
         };
         tokio::time::timeout(Duration::from_secs(3), async {
@@ -89,7 +93,8 @@ fn readers_see_the_published_snapshot_while_fresh_reads_wait_for_reconcile() {
         .expect("a read waited for the engine");
 
         let diff = ConflictDiffRequest { harness: Some("agent".into()), name: Some("pdf".into()), id: None };
-        let mut waiting = std::pin::pin!(async { tokio::join!(c.draft_fresh(), c.conflict_diff(&diff)) });
+        let mut waiting =
+            std::pin::pin!(async { tokio::join!(c.draft_fresh(), c.call::<ep::ConflictDiff>((), &diff)) });
         tokio::select! {
             biased;
             _ = &mut waiting => panic!("fresh reads returned while reconcile held the engine"),
@@ -377,7 +382,7 @@ fn a_crash_before_the_assignment_swap_keeps_the_previous_revision() {
 #[test]
 fn interrupted_join_activation_keeps_credentials_and_toggles_from_the_same_registration() {
     use sk1ll_daemon::DaemonState;
-    use sk1ll_daemon::client::{DaemonMode, JoinApiRequest};
+    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
     use sk1ll_proto::AssignmentSnapshot;
     use sk1ll_testkit::server::Server;
 
@@ -466,7 +471,7 @@ fn interrupted_join_activation_keeps_credentials_and_toggles_from_the_same_regis
 
 #[test]
 fn a_rename_answer_held_past_a_rejoin_leaves_the_next_registration_intact() {
-    use sk1ll_daemon::client::{HarnessRenameRequest, JoinApiRequest};
+    use sk1ll_daemon::local_api::{HarnessRenameRequest, JoinApiRequest};
     use sk1ll_daemon::{DaemonState, JoinOptions, join};
     use sk1ll_testkit::server::{ADMIN, Server};
 
@@ -512,7 +517,7 @@ fn a_rename_answer_held_past_a_rejoin_leaves_the_next_registration_intact() {
         let renaming = tokio::spawn({
             let c = c.clone();
             let req = HarnessRenameRequest { from: "agent".into(), to: "renamed".into(), replace: false };
-            async move { c.rename_harness(&req).await }
+            async move { c.call::<ep::RenameHarness>((), &req).await }
         });
         tokio::time::timeout(Duration::from_secs(30), held).await.unwrap().unwrap();
         // With the answer held: removed from the Fleet, then joined again.
@@ -547,7 +552,7 @@ fn a_rename_answer_held_past_a_rejoin_leaves_the_next_registration_intact() {
 
 #[test]
 fn a_credentials_collision_restores_the_original_and_saves_edits_to_the_replacement() {
-    use sk1ll_daemon::client::{DaemonMode, JoinApiRequest};
+    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
     use sk1ll_testkit::server::Server;
 
     let (m, cfg) = fixture();

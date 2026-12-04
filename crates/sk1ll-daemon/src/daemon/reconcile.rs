@@ -31,8 +31,8 @@ use sk1ll_core::sync::{self, ActionKind, PlanOptions};
 use sk1ll_core::{ItemRef, MachineConfig, PullOutcome, Repo};
 use sk1ll_proto::{ConflictRef, MachineReport};
 
-use crate::client::{ConflictView, PlacementView};
 use crate::error::{Error, Result};
+use crate::local_api::{ConflictView, PlacementView};
 use crate::state::PullState;
 use crate::watch::WatchRoot;
 use sk1ll_core::git::plumbing;

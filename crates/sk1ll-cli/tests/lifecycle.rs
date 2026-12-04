@@ -281,10 +281,15 @@ fn harnesses_offer_a_config_directory_from_the_environment() {
         stderr.contains("found in the environment, off until enabled: claude-work (CLAUDE_CONFIG_DIR)"),
         "{stderr}"
     );
+    // Spelled as the variable is: absolute, also inside the home, so another engine's `~` can't move it.
+    let abs = dir.display();
     let all = outcome(with(&dir, &["harnesses", "--all"])).unwrap();
     let line = all.lines().find(|line| line.starts_with("claude-work ")).unwrap();
-    assert!(line.contains("found") && line.ends_with("[claude in ~/.claude-work]"), "{line}");
-    assert!(all.contains("note: claude-work is claude in ~/.claude-work, from CLAUDE_CONFIG_DIR, off until `sk1ll harnesses enable claude-work`"), "{all}");
+    assert!(line.contains("found") && line.ends_with(&format!("[claude in {abs}]")), "{line}");
+    let note = format!(
+        "note: claude-work is claude in {abs}, from CLAUDE_CONFIG_DIR, off until `sk1ll harnesses enable claude-work`"
+    );
+    assert!(all.contains(&note), "{all}");
     assert!(!dir.join("skills").exists(), "offered, not synced into");
     assert!(!run(&repo, &["harnesses", "--all"]).unwrap().contains("claude-work"), "only from the variable");
     // The preset's own home is the preset, not a candidate.
@@ -293,10 +298,10 @@ fn harnesses_offer_a_config_directory_from_the_environment() {
     assert!(!outcome(with(&own, &["harnesses", "--all"])).unwrap().contains("CLAUDE_CONFIG_DIR"));
 
     let enabled = outcome(with(&dir, &["harnesses", "enable", "claude-work", "--yes"])).unwrap();
-    assert!(enabled.contains("adds claude-work (claude in ~/.claude-work, from CLAUDE_CONFIG_DIR)"), "{enabled}");
+    assert!(enabled.contains(&format!("adds claude-work (claude in {abs}, from CLAUDE_CONFIG_DIR)")), "{enabled}");
     assert!(enabled.contains("then sync does:"), "{enabled}");
     let text = fs::read_to_string(repo.machine_toml()).unwrap();
-    assert!(text.ends_with("[harnesses.claude-work]\npreset = \"claude\"\nhome = \"~/.claude-work\"\n"), "{text}");
+    assert!(text.ends_with(&format!("[harnesses.claude-work]\npreset = \"claude\"\nhome = \"{abs}\"\n")), "{text}");
     assert!(dir.join("skills/pdf/SKILL.md").exists());
     // A harness of its own now, so no longer offered.
     let all = outcome(with(&dir, &["harnesses", "--all"])).unwrap();

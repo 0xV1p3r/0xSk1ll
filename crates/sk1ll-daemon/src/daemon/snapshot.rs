@@ -7,8 +7,8 @@
 
 use std::sync::Arc;
 
-use crate::client::{ConflictView, DraftEntry, ItemView};
 use crate::error::{Error, Result};
+use crate::local_api::{ConflictView, DraftEntry, ItemView};
 
 /// One part of a Snapshot, or why the reconcile could not read it.
 pub(crate) type Part<T> = std::result::Result<T, Error>;
@@ -59,7 +59,7 @@ impl Snapshot {
     }
 
     /// The conflict `req` names by harness and name, if this Snapshot has it.
-    pub(crate) fn conflict(&self, req: &crate::client::ConflictDiffRequest) -> Result<Option<ConflictView>> {
+    pub(crate) fn conflict(&self, req: &crate::local_api::ConflictDiffRequest) -> Result<Option<ConflictView>> {
         Ok(self
             .conflicts()?
             .into_iter()

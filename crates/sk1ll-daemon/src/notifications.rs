@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize};
 use sk1ll_core::machine::MachineConfig;
 use tokio::sync::watch;
 
-use crate::client::{Connection, StatusView};
 use crate::daemon::Daemon;
+use crate::local_api::{Connection, StatusView};
 use crate::state::write_private;
 
 type Items = BTreeSet<String>;

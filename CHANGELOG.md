@@ -21,10 +21,15 @@ break compatibility.
   preset instances `sk1ll harnesses add --preset --home` and the app add: the
   `sk1ll` command and the app send it the variables they see (with `~`
   expanded against their own home), and first-run setup adds the ones you
-  kept, as you saw them, in one request that reports each. A new instance
-  starts from its preset as the Machine has it, a subfolder of the preset's
-  home moved to its own. The local API's version is 3: restart a running
-  daemon after upgrading.
+  kept, as you saw them, in one request that reports each (one skipped for
+  what it overlaps too, as one refused); one you declined never blocks one you
+  kept, and nothing is added while a Harness rename is pending. A directory
+  found in the environment is written as its absolute path, so a daemon with
+  another home reads the same one. A new instance starts from its preset as
+  the Machine has it: a subfolder of the preset's home, however it is spelled
+  (`~/` or absolute), moved to its own, with its mode; a path that falls back
+  to the preset's layout takes the preset's format too. The local API's
+  version is 3: restart a running daemon after upgrading.
 
 ## [0.3.0] - 2026-11-27
 

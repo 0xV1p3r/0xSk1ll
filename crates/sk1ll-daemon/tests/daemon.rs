@@ -8,9 +8,12 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use sk1ll_daemon::DaemonState;
-use sk1ll_daemon::client::{
-    AddImportRequest, Client, CommitRequest, CommitResponse, Connection, Event, PullKeepRequest, PullResult,
-    ResolveImportRequest, RestoreRequest,
+use sk1ll_daemon::client::Client;
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{
+    AddImportRequest, CommitRequest, CommitResponse, Connection, Event, Fresh, ImportChangesQuery, ImportName,
+    ItemQuery, ItemsQuery, JoinCodeRequest, PullKeepRequest, PullResult, ResolveImportRequest, RestoreRequest,
+    SetHarnessAssignment, SetHarnessEnabled, SyncPreviewQuery, UpdateImportQuery,
 };
 use sk1ll_daemon::state::PullState;
 use sk1ll_proto::{
@@ -68,12 +71,12 @@ impl MachineExt for DaemonMachine {
     async fn commit_all(&self) -> CommitResponse {
         let draft = eventually(|| async { Some(self.client.draft().await.unwrap()).filter(|d| !d.is_empty()) }).await;
         let items = draft.into_iter().map(|d| d.item.to_string()).collect();
-        self.client.commit(&CommitRequest { items, ..Default::default() }).await.unwrap()
+        self.client.call::<ep::Commit>((), &CommitRequest { items, ..Default::default() }).await.unwrap()
     }
 
     async fn commit(&self, items: &[&str]) -> CommitResponse {
         let items = items.iter().map(|s| s.to_string()).collect();
-        self.client.commit(&CommitRequest { items, ..Default::default() }).await.unwrap()
+        self.client.call::<ep::Commit>((), &CommitRequest { items, ..Default::default() }).await.unwrap()
     }
 
     fn head(&self) -> String {
@@ -253,11 +256,19 @@ async fn fleet_of_two(server: &Server) -> (DaemonMachine, DaemonMachine, String)
 async fn machine_harness_assignment_writes_this_or_another_machine() {
     let server = Server::start().await;
     let (a, b, _) = fleet_of_two(&server).await;
-    let other = a.client.set_machine_harness_assignment("beta", HARNESS, true).await.unwrap();
+    let other = a
+        .client
+        .call::<ep::SetMachineHarnessAssignment>(("beta", HARNESS), &SetHarnessAssignment { enabled: true })
+        .await
+        .unwrap();
     assert!(other.assignment.skill_enabled(HARNESS, &skill_id("x")));
     assert!(other.entries.iter().all(|entry| entry.machine == "beta" && entry.author == "alpha"));
     eventually(|| async { b.harness_skill("x").is_some().then_some(()) }).await;
-    let own = b.client.set_machine_harness_assignment("beta", HARNESS, false).await.unwrap();
+    let own = b
+        .client
+        .call::<ep::SetMachineHarnessAssignment>(("beta", HARNESS), &SetHarnessAssignment { enabled: false })
+        .await
+        .unwrap();
     assert!(own.entries.iter().all(|entry| entry.machine == "beta" && entry.author == "beta"));
     eventually(|| async { b.harness_skill("x").is_none().then_some(()) }).await;
     let on = b.client.set_harness_assignment(HARNESS, true).await.unwrap();
@@ -272,10 +283,18 @@ async fn machine_harness_assignment_writes_this_or_another_machine() {
     own.start_connected().await;
     eventually(|| async { (server.row("gamma").await?.scope == sk1ll_proto::Scope::SelfOnly).then_some(()) }).await;
     let before = a.client.assignment("alpha").await.unwrap();
-    let refused = own.client.set_machine_harness_assignment("alpha", HARNESS, true).await.unwrap_err();
+    let refused = own
+        .client
+        .call::<ep::SetMachineHarnessAssignment>(("alpha", HARNESS), &SetHarnessAssignment { enabled: true })
+        .await
+        .unwrap_err();
     assert_eq!(refused.status, Some(403), "{refused:?}");
     assert_eq!(a.client.assignment("alpha").await.unwrap(), before, "unchanged");
-    let mine = own.client.set_machine_harness_assignment("gamma", HARNESS, true).await.unwrap();
+    let mine = own
+        .client
+        .call::<ep::SetMachineHarnessAssignment>(("gamma", HARNESS), &SetHarnessAssignment { enabled: true })
+        .await
+        .unwrap();
     assert!(!mine.entries.is_empty(), "{mine:?}");
     assert!(mine.entries.iter().all(|entry| entry.machine == "gamma" && entry.author == "gamma"), "{mine:?}");
     assert!(mine.assignment.skill_enabled(HARNESS, &skill_id("x")), "the change is there: {mine:?}");
@@ -323,7 +342,7 @@ async fn join_commit_push_and_nudge_another_machine() {
     assert_eq!(got, b.status().await.assignment_revision);
 
     eventually(|| async { (server.row("beta").await?.status == MachineStatus::InSync).then_some(()) }).await;
-    let fleet = a.client.fleet().await.unwrap();
+    let fleet = a.client.call::<ep::Fleet>((), &()).await.unwrap();
     assert_eq!(fleet.baseline.as_deref(), Some(p.sha.as_str()));
     assert_eq!(fleet.machines.len(), 2);
 }
@@ -334,10 +353,11 @@ async fn join_codes_pass_their_scope_and_expiry_through() {
     let mut a = machine("alpha");
     a.join(&server).await;
     a.start_connected().await;
-    let code = a.client.join_code(sk1ll_proto::Scope::SelfOnly).await.unwrap();
+    let code =
+        a.client.call::<ep::JoinCode>((), &JoinCodeRequest { scope: sk1ll_proto::Scope::SelfOnly }).await.unwrap();
     assert_eq!(code.scope, sk1ll_proto::Scope::SelfOnly);
     assert!(code.expires_at > 0);
-    let fleet = a.client.fleet().await.unwrap();
+    let fleet = a.client.call::<ep::Fleet>((), &()).await.unwrap();
     assert_eq!(fleet.machines[0].scope, sk1ll_proto::Scope::Fleet);
 }
 
@@ -371,7 +391,7 @@ async fn offline_commits_are_queued_and_pushed_on_reconnect() {
 
     server.stop();
     eventually(|| async { (b.status().await.connection == Connection::Offline).then_some(()) }).await;
-    let err = b.client.fleet().await.unwrap_err();
+    let err = b.client.call::<ep::Fleet>((), &()).await.unwrap_err();
     assert_eq!(err.status, Some(503), "{err}");
 
     b.write_repo("personal/z/SKILL.md", "z\n");
@@ -437,7 +457,8 @@ async fn blocked_pull_reports_clashes_and_keeps_files() {
     eventually(|| async { (b.status().await.connection == Connection::Connected).then_some(()) }).await;
 
     // Restoring the clashing item is a draft change: the pull is retried.
-    let kept = b.client.restore(&RestoreRequest { items: vec!["x".into()], all: false }).await.unwrap().kept;
+    let kept =
+        b.client.call::<ep::Restore>((), &RestoreRequest { items: vec!["x".into()], all: false }).await.unwrap().kept;
     eventually(|| async {
         let s = b.status().await;
         (!s.report.blocked && s.report.baseline.as_deref() == Some(p.sha.as_str())).then_some(())
@@ -449,12 +470,12 @@ async fn blocked_pull_reports_clashes_and_keeps_files() {
     std::fs::write(b.repo().join(".git/sk1ll-keep-report.json"), report.to_string()).unwrap();
     // A fresh read waits for, and runs, a reconcile, which reads the report.
     let listed = || async {
-        b.client.recovered_fresh().await.unwrap();
+        b.client.call::<ep::Recovered>(Fresh { fresh: true }, &()).await.unwrap();
         b.client.status().await.unwrap().keep_report.iter().any(|u| u.entry.as_ref() == Some(&id))
     };
     eventually(|| async { listed().await.then_some(()) }).await;
     assert!(listed().await, "still there after another reconcile");
-    b.client.discard_displaced(&id).await.unwrap();
+    b.client.call::<ep::DiscardDisplaced>(&id, &()).await.unwrap();
     eventually(|| async { (!listed().await).then_some(()) }).await;
     assert!(!b.repo().join(".git/sk1ll-keep-report.json").exists());
 }
@@ -478,9 +499,9 @@ async fn keep_mine_clears_blocked_with_the_draft_on_top() {
     eventually(|| async { b.status().await.report.blocked.then_some(()) }).await;
 
     let request = |items: &[&str], all| PullKeepRequest { items: items.iter().map(|i| i.to_string()).collect(), all };
-    let refused = b.client.pull_keep(&request(&["rule:none"], false)).await.unwrap_err();
+    let refused = b.client.call::<ep::PullKeep>((), &request(&["rule:none"], false)).await.unwrap_err();
     assert!(refused.to_string().contains("is neither in the draft nor in an unpushed commit"), "{refused}");
-    let kept = b.client.pull_keep(&request(&["x"], false)).await.unwrap();
+    let kept = b.client.call::<ep::PullKeep>((), &request(&["x"], false)).await.unwrap();
     assert!(matches!(kept.pull, PullResult::Updated { .. }), "{kept:?}");
     assert_eq!(kept.kept, [ItemRef::Skill("x".into())]);
     assert_eq!(std::fs::read_to_string(b.repo().join("personal/x/SKILL.md")).unwrap(), "x by beta\n");
@@ -497,7 +518,7 @@ async fn revoked_machine_stops_managing_and_keeps_files() {
     assign(&a, "beta", vec![toggle("x", true)]).await;
     eventually(|| async { b.harness_skill("x").map(drop) }).await;
 
-    a.client.remove_machine("beta").await.unwrap();
+    a.client.call::<ep::RemoveMachine>("beta", &()).await.unwrap();
     let s = eventually(|| async {
         let s = b.status().await;
         s.revoked.then_some(s)
@@ -511,9 +532,13 @@ async fn revoked_machine_stops_managing_and_keeps_files() {
     std::fs::remove_dir_all(b.repo().join("personal/x")).unwrap();
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(b.harness_skill("x").as_deref(), Some("x v1\n"));
-    let err = b.client.commit(&CommitRequest { items: vec!["x".into()], ..Default::default() }).await.unwrap_err();
+    let err = b
+        .client
+        .call::<ep::Commit>((), &CommitRequest { items: vec!["x".into()], ..Default::default() })
+        .await
+        .unwrap_err();
     assert_eq!(err.status, Some(409), "{err}");
-    assert_eq!(b.client.fleet().await.unwrap_err().status, Some(503));
+    assert_eq!(b.client.call::<ep::Fleet>((), &()).await.unwrap_err().status, Some(503));
     assert!(server.row("beta").await.is_none());
 }
 
@@ -691,7 +716,7 @@ async fn a_server_of_another_protocol_is_incompatible_and_named() {
         (s.connection == Connection::Incompatible).then_some(s)
     })
     .await;
-    let named = sk1ll_daemon::client::ServerVersion { version: Some("9.9.9".into()), protocol: Some(newer) };
+    let named = sk1ll_daemon::local_api::ServerVersion { version: Some("9.9.9".into()), protocol: Some(newer) };
     assert_eq!(s.server.as_ref(), Some(&named), "{s:?}");
     assert_eq!(s.protocol, sk1ll_proto::PROTOCOL_VERSION);
     assert_eq!(s.headline, sk1ll_proto::MachineStatus::Offline);
@@ -902,7 +927,7 @@ async fn joining_again_while_the_daemon_runs_resumes_management() {
     let server = Server::start().await;
     let (a, b, _) = fleet_of_two(&server).await;
     let old_token = b.state().token;
-    a.client.remove_machine("beta").await.unwrap();
+    a.client.call::<ep::RemoveMachine>("beta", &()).await.unwrap();
     eventually(|| async { b.status().await.revoked.then_some(()) }).await;
 
     let out = b.join(&server).await;
@@ -950,7 +975,7 @@ async fn replacing_a_watched_skills_directory_rearms_the_watch() {
     let mut before = wakes();
     loop {
         tokio::time::sleep(Duration::from_millis(600)).await;
-        m.client.recovered_fresh().await.unwrap();
+        m.client.call::<ep::Recovered>(Fresh { fresh: true }, &()).await.unwrap();
         match wakes() {
             now if now == before => break,
             now => before = now,
@@ -1101,7 +1126,7 @@ async fn displaced_conflicts_report_to_server_and_resolve() {
             .then_some(())
     })
     .await;
-    let target = m.client.adopt_displaced(&id).await.unwrap();
+    let target = m.client.call::<ep::AdoptDisplaced>(&id, &()).await.unwrap();
     assert_eq!(target, m.repo().join("personal/x"));
     assert_eq!(std::fs::read_to_string(target.join("SKILL.md")).unwrap(), "x\nlate harness edit\n");
     assert!(m.client.conflicts().await.unwrap().is_empty());
@@ -1110,7 +1135,7 @@ async fn displaced_conflicts_report_to_server_and_resolve() {
     assert!(draft.changed, "{draft:?}");
     assert_eq!(std::fs::read_to_string(draft.path.unwrap().join("SKILL.md")).unwrap(), "draft v2\n");
     assert_eq!(m.status().await.report.conflicts.len(), 1);
-    m.client.discard_displaced(draft.id.as_deref().unwrap()).await.unwrap();
+    m.client.call::<ep::DiscardDisplaced>(draft.id.as_deref().unwrap(), &()).await.unwrap();
     assert!(m.status().await.report.conflicts.is_empty());
 }
 
@@ -1130,7 +1155,7 @@ async fn imports_resolve_links_and_add_one_skill() {
     m.start().await;
 
     let req = ResolveImportRequest { link: link.clone(), path: String::new(), git_ref: String::new() };
-    let r = m.client.resolve_import(&req).await.unwrap();
+    let r = m.client.call::<ep::ResolveImport>((), &req).await.unwrap();
     assert_eq!((r.source.as_str(), r.git_ref.as_str()), (link.as_str(), "HEAD"));
     let found: Vec<_> = r.candidates.iter().map(|c| (c.path.as_str(), c.default_name.as_str(), c.taken)).collect();
     assert_eq!(found, [("skills/pdf", "pdf", false), ("skills/x", "x", true)]);
@@ -1144,7 +1169,7 @@ async fn imports_resolve_links_and_add_one_skill() {
         git_ref: None,
         commit: None,
     };
-    let err = m.client.add_import(&add(None)).await.unwrap_err();
+    let err = m.client.call::<ep::AddImport>((), &add(None)).await.unwrap_err();
     assert_eq!(err.status, Some(400));
     assert!(err.message.contains("skills/pdf, skills/x"), "{}", err.message);
     // Upstream moves on after the preview; the previewed commit is what's added.
@@ -1152,7 +1177,7 @@ async fn imports_resolve_links_and_add_one_skill() {
     git(&source, &["commit", "--quiet", "-am", "v2"]);
     let added = m
         .client
-        .add_import(&AddImportRequest { commit: Some(r.commit.clone()), ..add(Some("skills/pdf")) })
+        .call::<ep::AddImport>((), &AddImportRequest { commit: Some(r.commit.clone()), ..add(Some("skills/pdf")) })
         .await
         .unwrap();
     assert_eq!((added.name.as_str(), added.new_commit.as_str()), ("pdf", r.commit.as_str()));
@@ -1165,15 +1190,20 @@ async fn imports_resolve_links_and_add_one_skill() {
     .await;
     assert!(draft.iter().any(|d| d.item == ItemRef::Skill("pdf".into())), "{draft:?}");
 
-    let selected_ref = m.client.resolve_import(&ResolveImportRequest { git_ref: "main".into(), ..req }).await.unwrap();
+    let selected_ref =
+        m.client.call::<ep::ResolveImport>((), &ResolveImportRequest { git_ref: "main".into(), ..req }).await.unwrap();
     assert_eq!(selected_ref.git_ref, "main");
     let local = m.repo().join("imported/pdf/SKILL.md");
     std::fs::write(&local, "my edits").unwrap();
-    let preview = m.client.import_changes("pdf", Some(&selected_ref.commit)).await.unwrap();
+    let preview = m
+        .client
+        .call::<ep::ImportChanges>(("pdf", &ImportChangesQuery { upstream: Some(selected_ref.commit.clone()) }), &())
+        .await
+        .unwrap();
     assert_eq!(preview.locked, r.commit);
     assert_eq!(preview.commits[0].subject, "v2");
     assert_eq!(preview.files, ["skills/pdf/SKILL.md"]);
-    let error = m.client.update_import("pdf").await.unwrap_err();
+    let error = m.client.call::<ep::UpdateImport>(("pdf", UpdateImportQuery::default()), &()).await.unwrap_err();
     assert_eq!(error.status, Some(400));
     assert!(error.message.contains("locally modified imports: pdf"), "{}", error.message);
     assert!(error.message.contains("fork") && error.message.contains("overwrite"), "{}", error.message);
@@ -1183,7 +1213,7 @@ async fn imports_resolve_links_and_add_one_skill() {
     let rejected = m.client.update_reviewed_import("pdf", true, Some(&preview.upstream)).await.unwrap_err();
     assert_eq!(rejected.status, Some(409));
     assert_eq!(std::fs::read_to_string(&local).unwrap(), "my edits");
-    let fresh = m.client.import_changes("pdf", None).await.unwrap();
+    let fresh = m.client.call::<ep::ImportChanges>(("pdf", &ImportChangesQuery { upstream: None }), &()).await.unwrap();
     let updated = m.client.update_reviewed_import("pdf", true, Some(&fresh.upstream)).await.unwrap();
     assert_eq!(updated.new_commit, fresh.upstream);
     assert!(std::fs::read_to_string(&local).unwrap().contains("v3"));
@@ -1212,7 +1242,10 @@ async fn an_explicit_root_path_overrides_a_folder_link() {
     let link = "https://github.com/o/r/tree/main/sub/pdf";
     let r = m
         .client
-        .resolve_import(&ResolveImportRequest { link: link.into(), path: String::new(), git_ref: String::new() })
+        .call::<ep::ResolveImport>(
+            (),
+            &ResolveImportRequest { link: link.into(), path: String::new(), git_ref: String::new() },
+        )
         .await
         .unwrap();
     assert_eq!((r.source.as_str(), r.git_ref.as_str()), ("github:o/r", "main"));
@@ -1222,7 +1255,7 @@ async fn an_explicit_root_path_overrides_a_folder_link() {
         "name": "", "source": link, "path": "", "ref": "HEAD",
     }))
     .unwrap();
-    let added = m.client.add_import(&req).await.unwrap();
+    let added = m.client.call::<ep::AddImport>((), &req).await.unwrap();
     assert_eq!((added.name.as_str(), added.new_commit.as_str()), ("r", r.commit.as_str()));
     let vendored = std::fs::read_to_string(m.repo().join("imported/r/SKILL.md")).unwrap();
     assert!(vendored.contains("The root skill"), "{vendored}");
@@ -1251,7 +1284,7 @@ async fn a_hanging_fetch_blocks_no_other_call() {
         path: String::new(),
         git_ref: String::new(),
     };
-    let stuck = tokio::spawn(async move { client.resolve_import(&req).await });
+    let stuck = tokio::spawn(async move { client.call::<ep::ResolveImport>((), &req).await });
     eventually(|| async { pidfile.exists().then_some(()) }).await;
 
     let started = std::time::Instant::now();
@@ -1272,7 +1305,7 @@ async fn a_hanging_fetch_blocks_no_other_call() {
 /// answering.
 #[tokio::test]
 async fn reads_and_syncs_answer_while_a_pull_fetches() {
-    use sk1ll_daemon::client::{ConflictDiffRequest, ContentQuery, FileQuery};
+    use sk1ll_daemon::local_api::{ConflictDiffRequest, ContentQuery, FileQuery};
     // Never accepted: the daemon stays offline and pulls only when asked.
     let server = FakeServer::new().await;
     let probe = tempfile::tempdir().unwrap();
@@ -1305,17 +1338,26 @@ async fn reads_and_syncs_answer_while_a_pull_fetches() {
     let started = std::time::Instant::now();
     let draft = m.client.draft().await.unwrap();
     assert_eq!(draft.iter().map(|d| d.item.to_string()).collect::<Vec<_>>(), ["skill:x"]);
-    assert!(m.client.diff("skill:x").await.unwrap().diff.contains("+x edited"));
-    assert!(m.client.commit_message(&["skill:x".into()]).await.unwrap().message.contains('x'));
-    assert!(m.client.skills().await.unwrap().iter().any(|e| e.name == "x"));
-    assert!(m.client.skill_tree(&query).await.unwrap().iter().any(|f| f.path == "SKILL.md"));
+    assert!(
+        m.client.call::<ep::Diff>(&ItemQuery { item: "skill:x".into() }, &()).await.unwrap().diff.contains("+x edited")
+    );
+    assert!(
+        m.client
+            .call::<ep::CommitMessage>(&ItemsQuery::new(&["skill:x".into()]), &())
+            .await
+            .unwrap()
+            .message
+            .contains('x')
+    );
+    assert!(m.client.call::<ep::Skills>((), &()).await.unwrap().iter().any(|e| e.name == "x"));
+    assert!(m.client.call::<ep::SkillTree>(&query, &()).await.unwrap().iter().any(|f| f.path == "SKILL.md"));
     let query = FileQuery { content: query, path: "SKILL.md".into() };
     assert_eq!(m.client.skill_file(&query).await.unwrap().text.as_deref(), Some("x edited\n"));
     let conflicts = m.client.conflicts().await.unwrap();
     assert_eq!(conflicts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["x"]);
     m.client.recovered().await.unwrap();
     let request = ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("x".into()), id: None };
-    assert!(m.client.conflict_diff(&request).await.unwrap().diff.contains("edited in the harness"));
+    assert!(m.client.call::<ep::ConflictDiff>((), &request).await.unwrap().diff.contains("edited in the harness"));
     assert_eq!(m.client.harnesses().await.unwrap().len(), 1);
     assert!(!m.client.items().await.unwrap().is_empty());
     m.client.status().await.unwrap();
@@ -1333,7 +1375,7 @@ async fn reads_and_syncs_answer_while_a_pull_fetches() {
 
 #[tokio::test]
 async fn skills_api_browses_content_and_adopts_only_while_connected() {
-    use sk1ll_daemon::client::{ConflictTarget, ContentQuery, ContentType, FileQuery};
+    use sk1ll_daemon::local_api::{ConflictTarget, ContentQuery, ContentType, FileQuery};
     let mut server = Server::start().await;
     let mut m = machine("skills");
     // Identical copies in two Harnesses, a differing third, and an empty
@@ -1354,7 +1396,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     assert!(m.commit_all().await.pushed);
     m.write_repo("personal/baseline/SKILL.md", "---\ndescription: draft\n---\nnew");
     std::fs::remove_file(m.repo().join("instructions/git.md")).unwrap();
-    let items = m.client.skills().await.unwrap();
+    let items = m.client.call::<ep::Skills>((), &()).await.unwrap();
     let baseline = items.iter().find(|s| s.name == "baseline").unwrap();
     assert!(baseline.in_baseline);
     assert_eq!(baseline.description.as_deref(), Some("draft"));
@@ -1366,7 +1408,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     let file = |item: &str, path: &str| FileQuery { content: q(item), path: path.into() };
     assert!(m.client.skill_file(&file("skill:baseline", "SKILL.md")).await.unwrap().text.unwrap().ends_with("new"));
     assert!(m.client.skill_file(&file("rule:git", "git.md")).await.unwrap().text.unwrap().ends_with("rule baseline"));
-    assert_eq!(m.client.skill_tree(&q("rule:git")).await.unwrap()[0].path, "git.md");
+    assert_eq!(m.client.call::<ep::SkillTree>(&q("rule:git"), &()).await.unwrap()[0].path, "git.md");
     assert!(m.client.skill_file(&file("skill:baseline", "../sk1ll.toml")).await.is_err());
     std::fs::write(m.repo().join("personal/baseline/binary"), b"\x00\xff").unwrap();
     assert!(m.client.skill_file(&file("skill:baseline", "binary")).await.unwrap().binary);
@@ -1374,13 +1416,13 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
         write(&path.join("pdf"), "SKILL.md", "---\ndescription: PDFs\n---\nsame");
     }
     write(&m.home.path().join("different/pdf"), "SKILL.md", "different");
-    let skills = m.client.skills().await.unwrap();
+    let skills = m.client.call::<ep::Skills>((), &()).await.unwrap();
     let unmanaged = skills.iter().find(|s| s.kind == ContentType::Unmanaged && s.name == "pdf").unwrap();
     assert_eq!(unmanaged.variants.len(), 2);
     assert!(!unmanaged.clashes_with_repo);
     let variant = unmanaged.variants.iter().find(|v| v.locations.len() == 2).unwrap();
     let selected = ContentQuery { hash: Some(variant.hash.clone()), ..q("unmanaged:pdf") };
-    assert_eq!(m.client.skill_tree(&selected).await.unwrap()[0].path, "SKILL.md");
+    assert_eq!(m.client.call::<ep::SkillTree>(&selected, &()).await.unwrap()[0].path, "SKILL.md");
     assert!(
         m.client
             .skill_file(&FileQuery { content: selected, path: "SKILL.md".into() })
@@ -1390,11 +1432,13 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
             .unwrap()
             .ends_with("same")
     );
-    assert!(m.client.skill_tree(&q("unmanaged:pdf")).await.is_err());
+    assert!(m.client.call::<ep::SkillTree>(&q("unmanaged:pdf"), &()).await.is_err());
     server.stop();
     eventually(|| async { (m.status().await.connection == Connection::Offline).then_some(()) }).await;
     let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into() };
-    for result in [m.client.adopt_unmanaged(&target).await, m.client.adopt(&target).await] {
+    for result in
+        [m.client.call::<ep::AdoptUnmanaged>((), &target).await, m.client.call::<ep::Adopt>((), &target).await]
+    {
         assert!(result.unwrap_err().message.contains("Adopt needs a connection to the Server"));
     }
     assert!(!m.repo().join("personal/pdf").exists());
@@ -1402,13 +1446,13 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     assert!(m.harness_skill("pdf").unwrap().ends_with("same"));
     server.restart().await;
     eventually(|| async { (m.status().await.connection == Connection::Connected).then_some(()) }).await;
-    m.client.adopt_unmanaged(&target).await.unwrap();
+    m.client.call::<ep::AdoptUnmanaged>((), &target).await.unwrap();
     assert!(m.repo().join("personal/pdf/SKILL.md").is_file());
     assert_indexed_copy(&m.skills(), "pdf");
     assert_indexed_copy(&m.home.path().join("second"), "pdf");
     // The entire operation may have completed before the local response was
     // lost. Repeating it must still succeed and keep its explicit Assignment.
-    m.client.adopt_unmanaged(&target).await.unwrap();
+    m.client.call::<ep::AdoptUnmanaged>((), &target).await.unwrap();
 
     let snap = m.snapshot().unwrap();
     let pdf = sk1ll_core::Repo::open(m.repo()).unwrap().skills().unwrap().into_iter().find(|s| s.name == "pdf");
@@ -1434,16 +1478,16 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     let personal = m.repo().canonicalize().unwrap().join("personal/pdf");
     for entry in &originals {
         assert!(entry.adoptable && !entry.changed, "{entry:?}");
-        let request = sk1ll_daemon::client::ConflictDiffRequest { id: entry.id.clone(), harness: None, name: None };
-        let diff = m.client.conflict_diff(&request).await.unwrap();
+        let request = sk1ll_daemon::local_api::ConflictDiffRequest { id: entry.id.clone(), harness: None, name: None };
+        let diff = m.client.call::<ep::ConflictDiff>((), &request).await.unwrap();
         assert_eq!(diff.target.as_ref().and_then(|t| t.canonicalize().ok()), Some(personal.clone()));
     }
     // Routine copies need no one: the report (Fleet's count) has no conflict.
     assert!(m.status().await.report.conflicts.is_empty());
-    let adopted_to = m.client.adopt_displaced(originals[0].id.as_deref().unwrap()).await.unwrap();
+    let adopted_to = m.client.call::<ep::AdoptDisplaced>(originals[0].id.as_deref().unwrap(), &()).await.unwrap();
     assert_eq!(adopted_to.canonicalize().unwrap(), personal);
 
-    let skills = m.client.skills().await.unwrap();
+    let skills = m.client.call::<ep::Skills>((), &()).await.unwrap();
     let adopted = skills.iter().find(|s| s.name == "pdf" && s.kind == ContentType::Personal).unwrap();
     assert_eq!(adopted.enabled_harnesses, [HARNESS, "second"]);
     assert_eq!(adopted.draft, Some(sk1ll_core::Change::Added));
@@ -1451,7 +1495,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     assert!(unmanaged.clashes_with_repo);
     assert!(
         m.client
-            .adopt_unmanaged(&ConflictTarget { harness: "different".into(), name: "pdf".into() })
+            .call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: "different".into(), name: "pdf".into() })
             .await
             .unwrap_err()
             .message
@@ -1465,7 +1509,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
 
 #[tokio::test]
 async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignment() {
-    use sk1ll_daemon::client::ConflictTarget;
+    use sk1ll_daemon::local_api::ConflictTarget;
     let server = Server::start().await;
     let mut m = machine("adopt-retry");
     m.join(&server).await;
@@ -1480,7 +1524,7 @@ async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignme
     m.start_connected().await;
     assert!(!m.skills().join(sk1ll_core::sync::INDEX_PATH).exists());
     let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into() };
-    m.client.adopt(&target).await.unwrap();
+    m.client.call::<ep::Adopt>((), &target).await.unwrap();
     let snap: AssignmentSnapshot = server.get(&format!("/machines/{}/assignment", m.id)).await;
     let pdf = sk1ll_core::Repo::open(m.repo()).unwrap().skills().unwrap().into_iter().find(|s| s.name == "pdf");
     let pdf = pdf.unwrap().id.unwrap();
@@ -1491,7 +1535,7 @@ async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignme
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gui_creation_import_inventory_check_and_conflict_diff() {
-    use sk1ll_daemon::client::{ConflictDiffRequest, CreateItemRequest};
+    use sk1ll_daemon::local_api::{ConflictDiffRequest, CreateItemRequest};
     let mut snap = snapshot(1, &["x"]);
     snap.assignment.set_rule(HARNESS, &"diff-rule-id".parse().unwrap(), true);
     // The Import added below gets its Item ID then: the default enables it.
@@ -1503,23 +1547,24 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     );
     m.start().await;
     m.client
-        .create_item(&CreateItemRequest {
-            kind: "rule".into(),
-            name: "style".into(),
-            description: Some("House style".into()),
-            bundled: None,
-        })
+        .call::<ep::CreateItem>(
+            (),
+            &CreateItemRequest {
+                kind: "rule".into(),
+                name: "style".into(),
+                description: Some("House style".into()),
+                bundled: None,
+            },
+        )
         .await
         .unwrap();
     assert!(m.repo().join("instructions/style.md").exists());
     assert!(
         m.client
-            .create_item(&CreateItemRequest {
-                kind: "rule".into(),
-                name: "style".into(),
-                description: None,
-                bundled: None
-            })
+            .call::<ep::CreateItem>(
+                (),
+                &CreateItemRequest { kind: "rule".into(), name: "style".into(), description: None, bundled: None }
+            )
             .await
             .is_err()
     );
@@ -1531,25 +1576,28 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     git(upstream.path(), &["add", "."]);
     git(upstream.path(), &["commit", "-qm", "first"]);
     m.client
-        .add_import(&AddImportRequest {
-            name: "external".into(),
-            source: upstream.path().display().to_string(),
-            path: Some("".into()),
-            git_ref: Some("main".into()),
-            commit: None,
-        })
+        .call::<ep::AddImport>(
+            (),
+            &AddImportRequest {
+                name: "external".into(),
+                source: upstream.path().display().to_string(),
+                path: Some("".into()),
+                git_ref: Some("main".into()),
+                commit: None,
+            },
+        )
         .await
         .unwrap();
-    let inventory = m.client.imports().await.unwrap();
+    let inventory = m.client.call::<ep::Imports>((), &()).await.unwrap();
     assert_eq!(inventory.imports.len(), 1);
     assert_eq!(inventory.imports[0].name, "external");
     assert!(inventory.imports[0].locked.is_some());
     write(upstream.path(), "SKILL.md", "upstream v2\n");
     git(upstream.path(), &["commit", "-qam", "second"]);
-    let checked = m.client.check_imports().await.unwrap();
+    let checked = m.client.call::<ep::CheckImports>((), &()).await.unwrap();
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
     assert_eq!(checked.updates.len(), 1);
-    assert_eq!(m.client.imports().await.unwrap().updates, checked.updates);
+    assert_eq!(m.client.call::<ep::Imports>((), &()).await.unwrap().updates, checked.updates);
     eventually(|| async { m.harness_skill("x").filter(|s| s == "x\n") }).await;
     write(&m.skills().join("x"), "SKILL.md", "Harness edit\n");
     eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "x")) }).await;
@@ -1564,7 +1612,10 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     assert!(conflict.detected_at.is_some_and(|at| at >= edited), "{conflict:?}");
     let diff = m
         .client
-        .conflict_diff(&ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("x".into()), id: None })
+        .call::<ep::ConflictDiff>(
+            (),
+            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("x".into()), id: None },
+        )
         .await
         .unwrap();
     assert!(diff.diff.contains("-Harness edit"), "{}", diff.diff);
@@ -1579,7 +1630,10 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "diff-rule")) }).await;
     let rule_diff = m
         .client
-        .conflict_diff(&ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("diff-rule".into()), id: None })
+        .call::<ep::ConflictDiff>(
+            (),
+            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("diff-rule".into()), id: None },
+        )
         .await
         .unwrap()
         .diff;
@@ -1592,14 +1646,17 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     std::os::unix::fs::symlink(".sk1ll-id", external.join("alias")).unwrap();
     let diff = m
         .client
-        .conflict_diff(&ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("external".into()), id: None })
+        .call::<ep::ConflictDiff>(
+            (),
+            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("external".into()), id: None },
+        )
         .await
         .unwrap();
     assert!(diff.diff.contains("-changed sidecar") && diff.diff.contains("+vendored content"), "{}", diff.diff);
     assert!(diff.diff.contains("120000") && diff.diff.contains("alias"), "{}", diff.diff);
     assert_eq!(diff.target, Some(m.repo().join("imported/external")));
-    m.client.remove_import("external").await.unwrap();
-    assert!(m.client.imports().await.unwrap().imports.is_empty());
+    m.client.call::<ep::RemoveImport>((), &ImportName { name: "external".into() }).await.unwrap();
+    assert!(m.client.call::<ep::Imports>((), &()).await.unwrap().imports.is_empty());
     assert!(!m.repo().join("imported/external").exists());
 }
 
@@ -1617,19 +1674,19 @@ async fn daemon_repairs_duplicate_ids_and_persists_handmade_ids_in_the_draft() {
     let error = m.client.items().await.unwrap_err();
     assert!(error.message.contains("personal/copy/.sk1ll-id") && error.message.contains("personal/x/.sk1ll-id"));
     // The copy, and the hand-made rule without one.
-    assert_eq!(m.client.repair_ids().await.unwrap(), 2);
+    assert_eq!(m.client.call::<ep::RepairIds>((), &()).await.unwrap(), 2);
     let items = m.client.items().await.unwrap();
     let get = |item| items.iter().find(|entry| entry.item == item).unwrap();
     let copy = get(ItemRef::Skill("copy".into()));
     let source = get(ItemRef::Skill("x".into()));
     assert!(copy.id.is_some() && source.id.is_some() && copy.id != source.id);
     assert!(get(ItemRef::Rule("handmade".into())).id.is_some());
-    assert_eq!(m.client.repair_ids().await.unwrap(), 0);
+    assert_eq!(m.client.call::<ep::RepairIds>((), &()).await.unwrap(), 0);
 }
 
 #[tokio::test]
 async fn block_conflict_diff_preserves_surrounding_notes() {
-    use sk1ll_daemon::client::ConflictDiffRequest;
+    use sk1ll_daemon::local_api::ConflictDiffRequest;
     let mut snap = snapshot(1, &[]);
     snap.assignment.harnesses.get_mut(HARNESS).unwrap().new_rules_default = true;
     let mut m = solo("block-diff", "http://127.0.0.1:1", Some(snap));
@@ -1654,11 +1711,10 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
         .await;
     let diff = m
         .client
-        .conflict_diff(&ConflictDiffRequest {
-            harness: Some(HARNESS.into()),
-            name: Some("instructions".into()),
-            id: None,
-        })
+        .call::<ep::ConflictDiff>(
+            (),
+            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("instructions".into()), id: None },
+        )
         .await
         .unwrap();
     assert!(diff.diff.contains("-Edited rule"), "{}", diff.diff);
@@ -1669,9 +1725,9 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
     // Overwrite resolves the conflict, Conflict status included: the edit
     // stays as recovered content, changed and adoptable, but the user chose
     // to overwrite it, so it needs no one.
-    let target = sk1ll_daemon::client::ConflictTarget { harness: HARNESS.into(), name: "instructions".into() };
-    m.client.overwrite(&target).await.unwrap();
-    assert_eq!(m.client.conflicts_fresh().await.unwrap(), []);
+    let target = sk1ll_daemon::local_api::ConflictTarget { harness: HARNESS.into(), name: "instructions".into() };
+    m.client.call::<ep::Overwrite>((), &target).await.unwrap();
+    assert_eq!(m.client.call::<ep::Conflicts>(Fresh { fresh: true }, &()).await.unwrap(), []);
     let kept: Vec<_> = m.client.recovered().await.unwrap().into_iter().filter(|e| e.changed).collect();
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert!(kept[0].overwritten && kept[0].adoptable, "{kept:?}");
@@ -1679,13 +1735,13 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
     let status = m.status().await;
     assert!(status.report.conflicts.is_empty(), "{:?}", status.report.conflicts);
     assert_ne!(status.headline, MachineStatus::Conflict);
-    assert!(m.client.overwrite(&target).await.unwrap_err().message.contains("no conflict"));
+    assert!(m.client.call::<ep::Overwrite>((), &target).await.unwrap_err().message.contains("no conflict"));
 }
 
 // Standalone tests use the local API and git only; no fleet server is needed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_starts_without_a_repo_and_init_creates_it() {
-    use sk1ll_daemon::client::DaemonMode;
+    use sk1ll_daemon::local_api::DaemonMode;
     let mut m = machine("solo");
     m.start().await;
     let status = m.status().await;
@@ -1699,7 +1755,7 @@ async fn standalone_starts_without_a_repo_and_init_creates_it() {
     assert_eq!(status.headline, MachineStatus::InSync);
     assert_eq!(status.machine_id, "solo");
     assert_eq!(status.repo, m.repo());
-    let error = m.client.skills().await.unwrap_err();
+    let error = m.client.call::<ep::Skills>((), &()).await.unwrap_err();
     assert_eq!(error.status, Some(409));
     assert!(error.message.contains("no skills repo"));
     let copy = sk1ll_proto::MachineAssignmentCopy {
@@ -1710,14 +1766,14 @@ async fn standalone_starts_without_a_repo_and_init_creates_it() {
         source_expected: None,
     };
     for error in [
-        m.client.copy_machine_assignment("solo", &copy).await.unwrap_err(),
-        m.client.preview_assignment_copy("solo", &copy).await.unwrap_err(),
-        m.client.fleet().await.unwrap_err(),
-        m.client.log(&Default::default()).await.unwrap_err(),
-        m.client.log_facets().await.unwrap_err(),
-        m.client.undo(1).await.unwrap_err(),
-        m.client.join_code(Default::default()).await.unwrap_err(),
-        m.client.remove_machine("solo").await.unwrap_err(),
+        m.client.call::<ep::CopyMachineAssignment>("solo", &copy).await.unwrap_err(),
+        m.client.call::<ep::PreviewAssignmentCopy>("solo", &copy).await.unwrap_err(),
+        m.client.call::<ep::Fleet>((), &()).await.unwrap_err(),
+        m.client.call::<ep::Log>(&Default::default(), &()).await.unwrap_err(),
+        m.client.call::<ep::LogFacets>((), &()).await.unwrap_err(),
+        m.client.call::<ep::Undo>(1, &()).await.unwrap_err(),
+        m.client.call::<ep::JoinCode>((), &JoinCodeRequest { scope: Default::default() }).await.unwrap_err(),
+        m.client.call::<ep::RemoveMachine>("solo", &()).await.unwrap_err(),
         m.client.assignment("other").await.unwrap_err(),
     ] {
         assert_eq!(error.status, Some(409));
@@ -1826,7 +1882,7 @@ async fn standalone_commits_locally_and_pushes_and_pulls_its_own_origin() {
     git(&peer, &["add", "-A"]);
     git(&peer, &["commit", "--quiet", "-m", "remote edit"]);
     git(&peer, &["push", "--quiet", "origin", "main"]);
-    assert!(matches!(m.client.pull().await.unwrap(), sk1ll_daemon::client::PullResult::Updated { .. }));
+    assert!(matches!(m.client.pull().await.unwrap(), sk1ll_daemon::local_api::PullResult::Updated { .. }));
     assert_eq!(m.harness_skill("pdf").as_deref(), Some("remote edit"));
     m.write_repo("personal/queued/SKILL.md", "local commit");
     let local = m.commit(&["queued"]).await;
@@ -1846,7 +1902,7 @@ async fn standalone_commits_locally_and_pushes_and_pulls_its_own_origin() {
     git(&peer, &["add", "-A"]);
     git(&peer, &["commit", "--quiet", "-m", "another remote edit"]);
     git(&peer, &["push", "--quiet", "origin", "main"]);
-    assert!(matches!(m.client.pull().await.unwrap(), sk1ll_daemon::client::PullResult::Blocked { .. }));
+    assert!(matches!(m.client.pull().await.unwrap(), sk1ll_daemon::local_api::PullResult::Blocked { .. }));
     assert_eq!(m.status().await.headline, MachineStatus::Blocked);
     assert_eq!(std::fs::read_to_string(m.repo().join("personal/pdf/SKILL.md")).unwrap(), "local draft");
 }
@@ -1901,7 +1957,7 @@ async fn a_push_the_server_refuses_for_good_is_reported_until_fixed() {
     a.write_repo(".gitattributes", "*.bin filter=lfs\n");
     a.write_repo("personal/x/data.bin", "data\n");
     let request = CommitRequest { items: vec!["x".into(), "other:.gitattributes".into()], ..Default::default() };
-    let error = a.client.commit(&request).await.unwrap_err().to_string();
+    let error = a.client.call::<ep::Commit>((), &request).await.unwrap_err().to_string();
     assert!(error.contains("filter driver") && error.contains("personal/x/data.bin"), "{error}");
     let before = server.head();
 
@@ -1931,7 +1987,7 @@ async fn a_push_the_server_refuses_for_good_is_reported_until_fixed() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refresh_finishes_a_pull_that_stopped_half_way() {
-    use sk1ll_daemon::client::{PullResult, RenameItemRequest, SyncRequest};
+    use sk1ll_daemon::local_api::{PullResult, RenameItemRequest, SyncRequest};
     use std::os::unix::fs::PermissionsExt;
     let mut m = machine("solo");
     sk1ll_core::Repo::init(&m.repo()).unwrap();
@@ -1969,10 +2025,10 @@ async fn a_refresh_finishes_a_pull_that_stopped_half_way() {
     let error = m.client.sync(&SyncRequest { force: true, ..Default::default() }).await.unwrap_err();
     assert!(error.to_string().contains("pull pending"), "{error}");
     // Nor does anything write Item IDs into the partial tree meanwhile.
-    let error = m.client.repair_ids().await.unwrap_err();
+    let error = m.client.call::<ep::RepairIds>((), &()).await.unwrap_err();
     assert!(error.to_string().contains("pull stopped half-way"), "{error}");
     let rename = RenameItemRequest { kind: "skill".into(), name: "pdf".into(), to: "new-pdf".into() };
-    let error = m.client.rename_item(&rename).await.unwrap_err();
+    let error = m.client.call::<ep::RenameItem>((), &rename).await.unwrap_err();
     assert!(error.to_string().contains("pull stopped half-way"), "{error}");
     assert!(pdf.join("SKILL.md").is_file() && !m.repo().join("personal/new-pdf").exists());
 
@@ -2023,35 +2079,38 @@ async fn setup_chooses_harnesses_only_before_the_repo_exists() {
     );
     sk1ll_testkit::write(&m.machine_toml(), &config);
     m.start().await;
-    let enabled = |choices: &[sk1ll_daemon::client::HarnessChoice], name: &str| {
+    let enabled = |choices: &[sk1ll_daemon::local_api::HarnessChoice], name: &str| {
         choices.iter().find(|c| c.name == name).map(|c| (c.installed, c.enabled))
     };
     let path = m.machine_toml();
     let before = std::fs::read_to_string(&path).unwrap();
-    let choices = m.client.setup_harnesses().await.unwrap();
+    let choices = m.client.call::<ep::SetupHarnesses>((), &()).await.unwrap();
     assert_eq!(enabled(&choices, "claude"), Some((true, true)));
     // Opt-in presets found here are offered on; listing them writes nothing.
     assert_eq!(enabled(&choices, "kiro"), Some((true, true)));
     assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
-    m.client.set_setup_harness("cursor", false).await.unwrap();
+    m.client.call::<ep::SetSetupHarness>("cursor", &SetHarnessEnabled { enabled: false }).await.unwrap();
     assert_eq!(enabled(&choices, HARNESS), Some((true, true)));
     assert_eq!(enabled(&choices, "codex"), Some((false, false)));
-    let choices = m.client.set_setup_harness("claude", false).await.unwrap();
+    let choices = m.client.call::<ep::SetSetupHarness>("claude", &SetHarnessEnabled { enabled: false }).await.unwrap();
     assert_eq!(enabled(&choices, "claude"), Some((true, false)));
     assert!(m.client.harnesses().await.unwrap().iter().all(|h| h.name != "claude"));
     let config = std::fs::read_to_string(&path).unwrap();
     assert!(config.contains("instructions_format = \"rules\""), "{config}");
-    assert_eq!(m.client.set_setup_harness("nope", false).await.unwrap_err().status, Some(404));
+    assert_eq!(
+        m.client.call::<ep::SetSetupHarness>("nope", &SetHarnessEnabled { enabled: false }).await.unwrap_err().status,
+        Some(404)
+    );
 
     m.client.init().await.unwrap();
     // Setup ended: the opt-in presets it kept on are enabled in machine.toml.
     let config = std::fs::read_to_string(&path).unwrap();
     assert!(config.contains("[harnesses.kiro]\nenabled = true\n"), "{config}");
     assert!(config.contains("[harnesses.cursor]\nenabled = false\n"), "{config}");
-    let error = m.client.set_setup_harness("claude", true).await.unwrap_err();
+    let error = m.client.call::<ep::SetSetupHarness>("claude", &SetHarnessEnabled { enabled: true }).await.unwrap_err();
     assert_eq!(error.status, Some(409));
     assert!(error.message.contains("first-run setup"), "{}", error.message);
-    assert_eq!(enabled(&m.client.setup_harnesses().await.unwrap(), "claude"), Some((true, false)));
+    assert_eq!(enabled(&m.client.call::<ep::SetupHarnesses>((), &()).await.unwrap(), "claude"), Some((true, false)));
 }
 
 /// A harness enabled on a joined Machine starts as the Server will assign
@@ -2059,7 +2118,7 @@ async fn setup_chooses_harnesses_only_before_the_repo_exists() {
 /// column arrives places anything that column would take out again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_harness_enabled_in_a_fleet_starts_all_off() {
-    use sk1ll_daemon::client::{HarnessChange, HarnessChangeRequest};
+    use sk1ll_daemon::local_api::{HarnessChange, HarnessChangeRequest};
     let server = Server::start().await;
     let (a, _b, _) = fleet_of_two(&server).await;
     let extra = a.home.path().join("extra/skills");
@@ -2090,21 +2149,21 @@ async fn a_harness_enabled_in_a_fleet_starts_all_off() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn harnesses_change_after_setup_with_a_preview_of_what_stays() {
-    use sk1ll_daemon::client::{HarnessChange, HarnessChangeRequest};
+    use sk1ll_daemon::local_api::{HarnessChange, HarnessChangeRequest};
     let mut m = machine("solo");
     sk1ll_core::Repo::init(&m.repo()).unwrap();
     m.write_repo("personal/pdf/SKILL.md", "original");
     write(&m.skills().join("mine"), "SKILL.md", "unmanaged");
     m.start().await;
     eventually(|| async { (m.harness_skill("pdf").as_deref() == Some("original")).then_some(()) }).await;
-    let settings = m.client.harness_settings().await.unwrap();
+    let settings = m.client.call::<ep::HarnessSettings>((), &()).await.unwrap();
     assert_eq!(settings.path, m.machine_toml());
     assert!(settings.harnesses.iter().any(|c| c.name == HARNESS && c.configured && !c.preset));
 
     let config_text = std::fs::read_to_string(&settings.path).unwrap();
     std::fs::write(&settings.path, "broken = [").unwrap();
-    assert!(m.client.harness_settings().await.is_err());
-    assert_eq!(m.client.machine_config_path().await.unwrap(), settings.path);
+    assert!(m.client.call::<ep::HarnessSettings>((), &()).await.is_err());
+    assert_eq!(m.client.call::<ep::MachineConfigPath>((), &()).await.unwrap(), settings.path);
     std::fs::write(&settings.path, config_text).unwrap();
 
     // Adding a custom harness previews what it receives, then syncs it.
@@ -2124,8 +2183,8 @@ async fn harnesses_change_after_setup_with_a_preview_of_what_stays() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let request = format!(
             "POST /harnesses/apply HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n{}: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
-            sk1ll_daemon::client::API_HEADER,
-            sk1ll_daemon::client::API_VERSION,
+            sk1ll_daemon::local_api::API_HEADER,
+            sk1ll_daemon::local_api::API_VERSION,
             body.len()
         );
         stream.write_all(request.as_bytes()).await.unwrap();
@@ -2262,7 +2321,7 @@ async fn standalone_join_refuses_a_draft_before_spending_the_code() {
     m.start().await;
     let error = m
         .client
-        .join(&sk1ll_daemon::client::JoinApiRequest {
+        .join(&sk1ll_daemon::local_api::JoinApiRequest {
             server_url: "http://127.0.0.1:1".into(),
             code: "unused".into(),
             admin_token: None,
@@ -2280,7 +2339,7 @@ async fn standalone_join_refuses_a_draft_before_spending_the_code() {
     assert!(m.client.draft().await.unwrap().is_empty());
     let error = m
         .client
-        .join(&sk1ll_daemon::client::JoinApiRequest {
+        .join(&sk1ll_daemon::local_api::JoinApiRequest {
             server_url: "http://127.0.0.1:1".into(),
             code: "unused".into(),
             admin_token: None,
@@ -2297,7 +2356,7 @@ async fn standalone_join_refuses_a_draft_before_spending_the_code() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_joins_a_new_fleet_with_the_admin_token() {
-    use sk1ll_daemon::client::{DaemonMode, JoinApiRequest};
+    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
     let server = Server::start().await;
     let mut m = machine("first");
     m.start().await;
@@ -2330,7 +2389,7 @@ async fn standalone_joins_a_new_fleet_with_the_admin_token() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_joins_and_restarts_from_an_untouched_init() {
-    use sk1ll_daemon::client::DaemonMode;
+    use sk1ll_daemon::local_api::DaemonMode;
     let server = Server::start().await;
     let mut m = machine("solo");
     m.start().await;
@@ -2358,7 +2417,7 @@ async fn standalone_joins_and_restarts_from_an_untouched_init() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_first_pull_blocks_ignored_ancestor_without_changing_head_or_index() {
-    use sk1ll_daemon::client::PullResult;
+    use sk1ll_daemon::local_api::PullResult;
     let mut m = machine("solo");
     m.start().await;
     m.client.init().await.unwrap();
@@ -2386,7 +2445,7 @@ async fn standalone_first_pull_blocks_ignored_ancestor_without_changing_head_or_
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_join_revalidates_after_registration_and_keeps_local_authority() {
     use axum::{Json, Router, routing::post};
-    use sk1ll_daemon::client::{DaemonMode, JoinApiRequest};
+    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
     let mut m = machine("solo");
     m.start().await;
     m.client.init().await.unwrap();
@@ -2504,7 +2563,7 @@ async fn standalone_join_revalidates_after_registration_and_keeps_local_authorit
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn standalone_join_snapshot_failure_rolls_back_and_retries_pending_registration() {
-    use sk1ll_daemon::client::{DaemonMode, JoinApiRequest};
+    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
     let server = Server::start().await;
     let mut m = machine("solo");
     m.start().await;
@@ -2554,7 +2613,7 @@ async fn standalone_join_snapshot_failure_rolls_back_and_retries_pending_registr
 
 #[tokio::test]
 async fn the_local_api_routes_requests_and_rejects_incompatible_clients() {
-    use sk1ll_daemon::client::API_VERSION;
+    use sk1ll_daemon::local_api::API_VERSION;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut m = machine("api");
@@ -2587,7 +2646,10 @@ async fn the_local_api_routes_requests_and_rejects_incompatible_clients() {
         }
     }
     m.client.init().await.unwrap();
-    assert_eq!(m.client.editable("missing skill").await.unwrap_err().status, Some(400));
+    assert_eq!(
+        m.client.call::<ep::Editable>(&ItemQuery { item: "missing skill".into() }, &()).await.unwrap_err().status,
+        Some(400)
+    );
 }
 
 #[tokio::test]
@@ -2626,7 +2688,7 @@ async fn the_socket_requires_a_private_directory_and_refuses_overlong_paths() {
 
 #[tokio::test]
 async fn skill_file_writes_require_current_personal_or_rule_text() {
-    use sk1ll_daemon::client::{ContentQuery, FileQuery, WriteFileRequest};
+    use sk1ll_daemon::local_api::{ContentQuery, FileQuery, WriteFileRequest};
     use std::os::unix::fs::{PermissionsExt, symlink};
 
     let server = Server::start().await;
@@ -2646,18 +2708,18 @@ async fn skill_file_writes_require_current_personal_or_rule_text() {
     let edit = file("skill:writing", "SKILL.md");
     let expected = m.client.skill_file(&edit).await.unwrap().fingerprint.unwrap();
     let mut request = WriteFileRequest { file: edit, content: "# Saved".into(), expected };
-    m.client.write_skill_file(&request).await.unwrap();
+    m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap();
     assert_eq!(std::fs::read_to_string(m.repo().join(skill)).unwrap(), "# Saved");
     assert_eq!(std::fs::metadata(m.repo().join(skill)).unwrap().permissions().mode() & 0o777, 0o640);
     assert!(m.client.draft().await.unwrap().iter().any(|item| item.item.to_string() == "skill:writing"));
 
     request.expected = m.client.skill_file(&request.file).await.unwrap().fingerprint.unwrap();
     m.write_repo(skill, "# External edit");
-    assert_eq!(m.client.write_skill_file(&request).await.unwrap_err().status, Some(409));
+    assert_eq!(m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap_err().status, Some(409));
     assert_eq!(std::fs::read_to_string(m.repo().join(skill)).unwrap(), "# External edit");
 
     request.content = "x".repeat(1024 * 1024 + 1);
-    let error = m.client.write_skill_file(&request).await.unwrap_err();
+    let error = m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap_err();
     assert_eq!(error.status, Some(400));
     assert!(error.message.contains("1 MiB"));
     request.content = "# Saved".into();
@@ -2669,22 +2731,22 @@ async fn skill_file_writes_require_current_personal_or_rule_text() {
         ("rule:style", "other.md", "escapes the Rule"),
     ] {
         request.file = file(item, path);
-        let error = m.client.write_skill_file(&request).await.unwrap_err();
+        let error = m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap_err();
         assert_eq!(error.status, Some(400), "{error}");
         assert!(error.message.contains(message), "{error}");
     }
     symlink(m.repo().join("instructions"), m.repo().join("personal/writing/link")).unwrap();
     request.file = file("skill:writing", "link/style.md");
-    assert!(m.client.write_skill_file(&request).await.is_err());
+    assert!(m.client.call::<ep::WriteSkillFile>((), &request).await.is_err());
 
     request.file = file("rule:style", "style.md");
     request.expected = m.client.skill_file(&request.file).await.unwrap().fingerprint.unwrap();
     request.content = "---\nharnesses: [false]\n---\n# Invalid".into();
-    let error = m.client.write_skill_file(&request).await.unwrap_err();
+    let error = m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap_err();
     assert_eq!(error.status, Some(400));
     assert!(error.message.contains("Invalid Rule frontmatter"));
     request.content = "---\nharnesses: [claude]\n---\n# Valid".into();
-    m.client.write_skill_file(&request).await.unwrap();
+    m.client.call::<ep::WriteSkillFile>((), &request).await.unwrap();
     let saved = m.client.skill_file(&request.file).await.unwrap().text.unwrap();
     assert!(saved.contains("id:") && saved.contains("harnesses: [claude]") && saved.ends_with("# Valid"), "{saved}");
 }
@@ -2716,20 +2778,20 @@ async fn joined_daemon_proxies_machine_assignment_copy() {
         expected: None,
         source_expected: None,
     };
-    let preview = target.client.preview_assignment_copy("target", &copy).await.unwrap();
+    let preview = target.client.call::<ep::PreviewAssignmentCopy>("target", &copy).await.unwrap();
     assert_eq!(preview.count, 1);
     copy.expected = Some(preview.target);
     copy.source_expected = Some(preview.source);
-    let update = target.client.copy_machine_assignment("target", &copy).await.unwrap();
+    let update = target.client.call::<ep::CopyMachineAssignment>("target", &copy).await.unwrap();
     assert_eq!(update.entries.len(), 1);
     assert!(update.assignment.harness(HARNESS).new_rules_default);
-    assert_eq!(target.client.copy_machine_assignment("target", &copy).await.unwrap_err().status, Some(409));
+    assert_eq!(target.client.call::<ep::CopyMachineAssignment>("target", &copy).await.unwrap_err().status, Some(409));
     eventually(|| async { (target.status().await.assignment_revision == update.revision).then_some(()) }).await;
 }
 
 #[tokio::test]
 async fn render_and_dry_run_use_the_current_draft_without_writing() {
-    use sk1ll_daemon::client::{API_VERSION, SyncResult};
+    use sk1ll_daemon::local_api::{API_VERSION, SyncResult};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let mut m = machine("preview").with_env("SK1LL_DEBOUNCE", "60s");
@@ -2743,7 +2805,7 @@ async fn render_and_dry_run_use_the_current_draft_without_writing() {
     let assignment = Assignment::load(&m.cache_path()).unwrap();
     let cli_files = sk1ll_core::sync::render_instructions(&repo, &config.harnesses(), &assignment, HARNESS).unwrap();
 
-    let files = m.client.render_instructions(HARNESS).await.unwrap();
+    let files = m.client.call::<ep::RenderInstructions>(HARNESS, &()).await.unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].path, path);
     assert_eq!(files[0].path, cli_files[0].path);
@@ -2762,7 +2824,7 @@ async fn render_and_dry_run_use_the_current_draft_without_writing() {
     stream.read_to_string(&mut response).await.unwrap();
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let plan: SyncResult = serde_json::from_str(response.split_once("\r\n\r\n").unwrap().1).unwrap();
-    assert_eq!(plan, m.client.preview_sync().await.unwrap());
+    assert_eq!(plan, m.client.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap());
     let actions = plan.actions.unwrap();
     assert_eq!(actions.len(), 1);
     assert_eq!(actions[0].kind, "create");
@@ -2774,7 +2836,7 @@ async fn render_and_dry_run_use_the_current_draft_without_writing() {
     let reviewed = plan.fingerprint.unwrap();
     let refused = m
         .client
-        .sync(&sk1ll_daemon::client::SyncRequest { fingerprint: Some(reviewed.clone()), ..Default::default() })
+        .sync(&sk1ll_daemon::local_api::SyncRequest { fingerprint: Some(reviewed.clone()), ..Default::default() })
         .await
         .unwrap_err();
     assert_eq!(refused.status, Some(409));
@@ -2785,13 +2847,13 @@ async fn render_and_dry_run_use_the_current_draft_without_writing() {
     assert!(applied.errors.is_empty());
     assert!(applied.fingerprint.is_none());
     assert!(std::fs::read_to_string(&path).unwrap().contains("readable"));
-    let files = m.client.render_instructions(HARNESS).await.unwrap();
+    let files = m.client.call::<ep::RenderInstructions>(HARNESS, &()).await.unwrap();
     assert!(!files[0].differs && files[0].diff.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn offline_item_rename_keeps_both_machines_assignments() {
-    use sk1ll_daemon::client::RenameItemRequest;
+    use sk1ll_daemon::local_api::RenameItemRequest;
 
     let mut server = Server::start().await;
     let (a, b, _) = fleet_of_two(&server).await;
@@ -2803,7 +2865,7 @@ async fn offline_item_rename_keeps_both_machines_assignments() {
     eventually(|| async { (a.status().await.connection == Connection::Offline).then_some(()) }).await;
     let renamed = a
         .client
-        .rename_item(&RenameItemRequest { kind: "skill".into(), name: "x".into(), to: "new-x".into() })
+        .call::<ep::RenameItem>((), &RenameItemRequest { kind: "skill".into(), name: "x".into(), to: "new-x".into() })
         .await
         .unwrap();
     assert_eq!(renamed.item, ItemRef::Skill("new-x".into()));
@@ -2836,11 +2898,14 @@ async fn unknown_id_is_inert_and_harness_rename_moves_explicit_toggles() {
 
     let update = a
         .client
-        .rename_harness(&sk1ll_daemon::client::HarnessRenameRequest {
-            from: HARNESS.into(),
-            to: "new-agent".into(),
-            replace: false,
-        })
+        .call::<ep::RenameHarness>(
+            (),
+            &sk1ll_daemon::local_api::HarnessRenameRequest {
+                from: HARNESS.into(),
+                to: "new-agent".into(),
+                replace: false,
+            },
+        )
         .await
         .unwrap();
     let update = update.update;
@@ -3033,7 +3098,7 @@ async fn a_slow_assignment_reply_leaves_the_engine_free_and_cannot_replace_a_new
 
 #[tokio::test]
 async fn adoption_preserves_every_copy_it_no_longer_owns_when_confirmation_arrives() {
-    use sk1ll_daemon::client::ConflictTarget;
+    use sk1ll_daemon::local_api::ConflictTarget;
     use sk1ll_proto::{AssignmentOutcome, AssignmentUpdate, AssignmentWrite};
     let server = FakeServer::new().await;
     let mut m = solo("solo", &server.url(), Some(snapshot(1, &[])))
@@ -3050,7 +3115,9 @@ async fn adoption_preserves_every_copy_it_no_longer_owns_when_confirmation_arriv
         let start_adopt = || {
             let client = m.client.clone();
             tokio::spawn(async move {
-                client.adopt_unmanaged(&ConflictTarget { harness: HARNESS.into(), name: name.into() }).await
+                client
+                    .call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: HARNESS.into(), name: name.into() })
+                    .await
             })
         };
         let adopting = start_adopt();
@@ -3174,7 +3241,7 @@ async fn a_disappearing_repo_clears_the_daemons_published_inventory() {
 #[tokio::test]
 async fn recovering_a_connection_during_registration_keeps_the_old_registration_active() {
     use axum::{Json, Router, routing::post};
-    use sk1ll_daemon::client::JoinApiRequest;
+    use sk1ll_daemon::local_api::JoinApiRequest;
     use std::sync::Arc;
     use tokio::sync::Notify;
 
