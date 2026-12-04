@@ -3332,3 +3332,30 @@ async fn desktop_notifications_deliver_conflicts_and_remember_retries_across_res
     assert_eq!(output.matches("New harness Conflicts").count(), 3, "{output}");
     assert!(output.contains("skill:pdf in agent, skill:second in agent"));
 }
+
+/// A standalone change that sets what is already there is a no-op, as at the
+/// Server: no new revision, `assignment.json` untouched, and no item gets an
+/// explicit toggle, so a later default flip still reaches the items that
+/// inherited.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn standalone_change_to_what_is_there_writes_nothing() {
+    let mut m = machine("solo");
+    m.start().await;
+    m.client.init().await.unwrap();
+    let change = |kind, item_id, enabled| AssignmentChanges {
+        changes: vec![ToggleChange { harness: HARNESS.into(), kind, item_id, name: None, enabled }],
+        ..Default::default()
+    };
+    let first =
+        m.client.set_assignment("solo", &change(ToggleKind::NewSkillsDefault, None, Some(false))).await.unwrap();
+    let file = std::fs::read(m.cache_path()).unwrap();
+    for (kind, item_id, enabled) in
+        [(ToggleKind::NewSkillsDefault, None, Some(false)), (ToggleKind::Skill, Some(skill_id("pdf")), None)]
+    {
+        let again = m.client.set_assignment("solo", &change(kind, item_id, enabled)).await.unwrap();
+        assert_eq!(again.revision, first.revision, "{kind:?}");
+        assert_eq!(again.assignment, first.assignment, "{kind:?}");
+        assert!(again.assignment.harness(HARNESS).skills.is_empty(), "{kind:?}");
+        assert_eq!(std::fs::read(m.cache_path()).unwrap(), file, "{kind:?}");
+    }
+}

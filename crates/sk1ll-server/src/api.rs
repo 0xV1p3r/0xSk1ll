@@ -354,7 +354,7 @@ fn plan_copy(
                 kind: c.kind,
                 item_id: c.item_id.clone(),
                 name: c.item_id.as_ref().map(name).transpose()?.flatten(),
-                before: assign::get(&destination, &c.harness, c.kind, c.item_id.as_ref()),
+                before: destination.value(&c.harness, c.kind, c.item_id.as_ref()),
                 after: c.after,
             })
         })

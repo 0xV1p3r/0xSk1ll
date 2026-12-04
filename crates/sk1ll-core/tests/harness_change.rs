@@ -4,6 +4,7 @@
 mod common;
 
 use common::Scratch;
+use sk1ll_core::assignment::{ExistingItems, Toggle, ToggleKind};
 use sk1ll_core::harness_change::*;
 use sk1ll_core::{ActionKind, Assignment, Harness, HarnessChange, LinkMode, MachineConfig, PlanOptions, Repo, sync};
 use sk1ll_testkit::{SkillsRepo, write};
@@ -117,8 +118,7 @@ fn turning_the_items_off_first_lets_sync_take_them_out() {
             _ => off.set_rule("h", &id, false),
         }
     }
-    off.set_new_skills_default("h", false);
-    off.set_new_rules_default("h", false);
+    off.set_harness("h", false);
     sync_all(&repo, &config, &off);
     let change = HarnessChange::Disable { name: "h".into() };
     let preview = plan(&repo, &config, &change, Some(&off)).unwrap();
@@ -167,10 +167,10 @@ fn sync_keeps_explicit_toggles_when_defaults_flip_and_applies_a_whole_harness_to
     let assignment_path = tmp.join("assignment.json");
     let mut assignment = Assignment::default();
     assignment.set_rule("h", &rule, false);
-    assignment.materialize_skills("h", std::slice::from_ref(&skill));
-    assignment.materialize_rules("h", std::slice::from_ref(&rule));
-    assignment.set_new_skills_default("h", false);
-    assignment.set_new_rules_default("h", true);
+    let existing = ExistingItems::new([skill.clone()], [rule.clone()]);
+    for (kind, value) in [(ToggleKind::NewSkillsDefault, false), (ToggleKind::NewRulesDefault, true)] {
+        assignment.apply(Toggle { harness: "h", kind, item_id: None, value: Some(value) }, &existing).unwrap();
+    }
     let pdf = tmp.join("h/skills/pdf/SKILL.md");
     let agents = tmp.join("h/AGENTS.md");
     for (toggle, skill_exists, rule_exists) in

@@ -84,7 +84,7 @@ macro_rules! failpoint_error {
 /// This build's version and commit, e.g. `0.1.0 (1a2b3c4d5e)`.
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("SK1LL_COMMIT"), ")");
 
-pub use assignment::{Assignment, HarnessAssignment};
+pub use assignment::{Assignment, HarnessAssignment, ToggleKind};
 pub use draft::{Change, DraftItem, FLEET_BRANCH, ItemRef, PullOutcome, default_commit_message, machine_author};
 pub use engine::EngineLock;
 pub use imports::{

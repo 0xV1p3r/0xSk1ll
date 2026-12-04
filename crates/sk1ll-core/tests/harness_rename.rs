@@ -14,7 +14,7 @@ fn a_pending_rename_carries_assignment_toggles_and_reports_rules_still_routed_to
     let id: ItemId = "pdf-id".parse().unwrap();
     let mut assignment = Assignment::default();
     assignment.set_skill("old", &id, false);
-    assignment.set_new_rules_default("old", false);
+    assignment.harnesses.get_mut("old").unwrap().new_rules_default = false;
     assignment.set_skill("new", &id, true);
     assignment.save(&file).unwrap();
     let state = home.state_dir();

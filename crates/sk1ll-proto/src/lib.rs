@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 pub use sk1ll_core::ItemId;
-pub use sk1ll_core::assignment::{Assignment, HarnessAssignment};
+pub use sk1ll_core::assignment::{Assignment, HarnessAssignment, ToggleKind};
 
 /// Path of the fleet repo under the server's base URL.
 pub const REPO_PATH: &str = "/git/repo.git";
@@ -306,23 +306,6 @@ impl std::str::FromStr for Scope {
 
 // ---------------------------------------------------------------------------
 // Assignment changes and log
-
-/// What a toggle change addresses within one harness.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ToggleKind {
-    Skill,
-    Rule,
-    NewSkillsDefault,
-    NewRulesDefault,
-}
-
-impl ToggleKind {
-    /// Whether `item_id` is required (item toggles) or must be absent (defaults).
-    pub fn has_item(self) -> bool {
-        matches!(self, Self::Skill | Self::Rule)
-    }
-}
 
 /// One change in `PUT /api/machines/{id}/assignment`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

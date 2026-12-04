@@ -24,9 +24,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use futures_util::future::BoxFuture;
+use sk1ll_core::assignment::{ExistingItems, Toggle};
 use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_core::{Assignment, MachineConfig, Repo};
-use sk1ll_proto::{AssignmentChanges, AssignmentSnapshot, AssignmentUpdate, AssignmentWrite, ToggleKind};
+use sk1ll_proto::{AssignmentChanges, AssignmentSnapshot, AssignmentUpdate, AssignmentWrite};
 
 use crate::daemon::{Daemon, Engine};
 use crate::error::{Error, Result};
@@ -446,8 +447,9 @@ fn check_expected(changes: &AssignmentChanges, applied: &AssignmentSnapshot, mac
     Ok(())
 }
 
-/// Applies `changes` as the server does: changing a default first records
-/// every item's current value by Item ID, so each item needs one.
+/// Applies `changes` as the server does ([`Assignment::apply`]): changing a
+/// default first records every item's current value by Item ID, so each
+/// item needs one.
 fn apply_changes(assignment: &mut Assignment, changes: &AssignmentChanges, d: &Daemon) -> Result<()> {
     let root = d.ident.repo();
     let mut repo = Repo::open(root)?;
@@ -460,39 +462,25 @@ fn apply_changes(assignment: &mut Assignment, changes: &AssignmentChanges, d: &D
     let unassigned = skills.iter().chain(&rules).any(Option::is_none);
     let (skills, rules): (Vec<_>, Vec<_>) =
         (skills.into_iter().flatten().collect(), rules.into_iter().flatten().collect());
+    let existing = ExistingItems::new(skills, rules);
+    let invalid = || Error::BadRequest("item toggles need an Item ID; defaults need enabled and take no item".into());
     for change in &changes.changes {
         known_harness(d, &change.harness)?;
-        if change.kind.has_item() != change.item_id.is_some()
-            || (!change.kind.has_item() && (change.enabled.is_none() || change.name.is_some()))
-        {
-            return Err(Error::BadRequest(
-                "item toggles need an Item ID; defaults need enabled and take no item".into(),
-            ));
+        let toggle = Toggle {
+            harness: &change.harness,
+            kind: change.kind,
+            item_id: change.item_id.as_ref(),
+            value: change.enabled,
+        };
+        if toggle.validate().is_err() || (!change.kind.has_item() && change.name.is_some()) {
+            return Err(invalid());
         }
-        if unassigned && matches!(change.kind, ToggleKind::NewSkillsDefault | ToggleKind::NewRulesDefault) {
+        if unassigned && !change.kind.has_item() {
             return Err(Error::Conflict(
                 "an item has no Item ID yet (a pull is pending); change the defaults once it has finished".into(),
             ));
         }
-        match change.kind {
-            ToggleKind::NewSkillsDefault => {
-                assignment.materialize_skills(&change.harness, &skills);
-                assignment.set_new_skills_default(&change.harness, change.enabled.unwrap());
-            }
-            ToggleKind::NewRulesDefault => {
-                assignment.materialize_rules(&change.harness, &rules);
-                assignment.set_new_rules_default(&change.harness, change.enabled.unwrap());
-            }
-            ToggleKind::Skill | ToggleKind::Rule => {
-                let h = assignment.entry(&change.harness);
-                let toggles = if change.kind == ToggleKind::Skill { &mut h.skills } else { &mut h.rules };
-                let id = change.item_id.as_ref().unwrap();
-                match change.enabled {
-                    Some(enabled) => toggles.insert(id.clone(), enabled),
-                    None => toggles.remove(id),
-                };
-            }
-        }
+        assignment.apply(toggle, &existing).map_err(|_| invalid())?;
     }
     Ok(())
 }

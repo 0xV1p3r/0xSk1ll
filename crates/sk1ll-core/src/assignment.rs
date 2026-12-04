@@ -13,8 +13,12 @@
 //! everything enabled on a standalone Machine, everything off in a Fleet,
 //! where the server gives every harness a Machine reports an all-off entry.
 //! A Machine waiting for that entry plans with what it will get.
+//!
+//! Every change of one value goes through [`Assignment::apply`], which
+//! validates it, materializes a flipped default and returns the earlier
+//! value, for the server's log and undo and the machine-local file alike.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -86,6 +90,121 @@ impl HarnessAssignment {
     pub fn rule_enabled(&self, id: &ItemId) -> bool {
         self.rules.get(id).copied().unwrap_or(self.new_rules_default)
     }
+
+    /// One value of this entry: an item's explicit toggle (`None`: it has
+    /// none), or a default.
+    pub fn value(&self, kind: ToggleKind, item_id: Option<&ItemId>) -> Option<bool> {
+        match kind {
+            ToggleKind::Skill => self.skills.get(item_id?).copied(),
+            ToggleKind::Rule => self.rules.get(item_id?).copied(),
+            ToggleKind::NewSkillsDefault => Some(self.new_skills_default),
+            ToggleKind::NewRulesDefault => Some(self.new_rules_default),
+        }
+    }
+
+    /// Every value of this entry, as `(kind, item, value)`: both defaults,
+    /// then each explicit toggle.
+    pub fn values(&self) -> Vec<(ToggleKind, Option<ItemId>, bool)> {
+        let defaults = [
+            (ToggleKind::NewSkillsDefault, None, self.new_skills_default),
+            (ToggleKind::NewRulesDefault, None, self.new_rules_default),
+        ];
+        let skills = self.skills.iter().map(|(id, v)| (ToggleKind::Skill, Some(id.clone()), *v));
+        let rules = self.rules.iter().map(|(id, v)| (ToggleKind::Rule, Some(id.clone()), *v));
+        defaults.into_iter().chain(skills).chain(rules).collect()
+    }
+}
+
+/// What a toggle change addresses within one harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToggleKind {
+    Skill,
+    Rule,
+    NewSkillsDefault,
+    NewRulesDefault,
+}
+
+impl ToggleKind {
+    /// Whether `item_id` is required (item toggles) or must be absent (defaults).
+    pub fn has_item(self) -> bool {
+        matches!(self, Self::Skill | Self::Rule)
+    }
+
+    /// Whether a change that replaced `earlier` can be undone by setting it
+    /// again: an item toggle always can (`None` clears it), a default only
+    /// if it had a value (it has none before its harness was registered).
+    pub fn restorable(self, earlier: Option<bool>) -> bool {
+        self.has_item() || earlier.is_some()
+    }
+}
+
+/// One change to one value of a harness's Assignment ([`Assignment::apply`]):
+/// an item toggle, which `value: None` clears so the item follows the
+/// default again, or a default, which always needs a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Toggle<'a> {
+    pub harness: &'a str,
+    pub kind: ToggleKind,
+    pub item_id: Option<&'a ItemId>,
+    pub value: Option<bool>,
+}
+
+impl Toggle<'_> {
+    /// Checks the change's shape: an Item ID only for item toggles, a value for defaults.
+    pub fn validate(&self) -> Result<(), InvalidToggle> {
+        match (self.kind.has_item(), self.item_id, self.value) {
+            (true, None, _) => Err(InvalidToggle::MissingItemId),
+            (false, Some(_), _) => Err(InvalidToggle::UnexpectedItemId),
+            (false, None, None) => Err(InvalidToggle::MissingValue),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Why a [`Toggle`] has the wrong shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum InvalidToggle {
+    #[error("skill and rule toggles need an `item_id`")]
+    MissingItemId,
+    #[error("defaults take no `item_id`")]
+    UnexpectedItemId,
+    #[error("defaults need `enabled`: true or false")]
+    MissingValue,
+}
+
+/// The items that exist, by kind: those a changed default gives an explicit
+/// toggle with its earlier value ([`Assignment::apply`]). With none, a
+/// changed default applies to every item without a toggle.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExistingItems {
+    skills: BTreeSet<ItemId>,
+    rules: BTreeSet<ItemId>,
+}
+
+impl ExistingItems {
+    pub fn new(skills: impl IntoIterator<Item = ItemId>, rules: impl IntoIterator<Item = ItemId>) -> Self {
+        Self { skills: skills.into_iter().collect(), rules: rules.into_iter().collect() }
+    }
+}
+
+/// What [`Assignment::apply`] changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Applied {
+    /// The value the change replaced ([`Assignment::value`]): what the log
+    /// records as before, and what undoing it sets again.
+    pub earlier: Option<bool>,
+    /// The explicit toggles a changed default gave existing items first, in
+    /// Item ID order. Each had no toggle before.
+    pub materialized: Vec<Materialized>,
+}
+
+/// An explicit toggle a changed default gave an existing item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Materialized {
+    pub kind: ToggleKind,
+    pub item_id: ItemId,
+    pub value: bool,
 }
 
 impl Assignment {
@@ -162,30 +281,66 @@ impl Assignment {
         self.entry(harness).rules.insert(id.clone(), enabled);
     }
 
-    /// Records current values for existing skills before changing their default.
-    pub fn materialize_skills(&mut self, harness: &str, ids: &[ItemId]) {
-        let a = self.entry(harness);
-        for id in ids {
-            a.skills.entry(id.clone()).or_insert(a.new_skills_default);
+    /// The value `toggle` replaces: an item's explicit toggle (`None`: it
+    /// has none and follows the default), or a harness's default, the one it
+    /// has without an entry if it has none ([`Self::new_harnesses_default`]).
+    pub fn value(&self, harness: &str, kind: ToggleKind, item_id: Option<&ItemId>) -> Option<bool> {
+        match kind {
+            ToggleKind::Skill | ToggleKind::Rule => self.harnesses.get(harness)?.value(kind, item_id),
+            ToggleKind::NewSkillsDefault | ToggleKind::NewRulesDefault => self.harness(harness).value(kind, None),
         }
     }
 
-    /// Records current values for existing rules before changing their default.
-    pub fn materialize_rules(&mut self, harness: &str, ids: &[ItemId]) {
-        let a = self.entry(harness);
-        for id in ids {
-            a.rules.entry(id.clone()).or_insert(a.new_rules_default);
+    /// Makes one change. It is checked first ([`Toggle::validate`]), and
+    /// `None` if it sets what is already there ([`Self::value`]). A
+    /// harness without an entry gets one with what it had without it. A
+    /// changed default first gives each of the `existing` items of its kind
+    /// without a toggle an explicit one with the current default, so the
+    /// new default only affects items that appear later.
+    pub fn apply(&mut self, toggle: Toggle<'_>, existing: &ExistingItems) -> Result<Option<Applied>, InvalidToggle> {
+        toggle.validate()?;
+        let Toggle { harness, kind, item_id, value } = toggle;
+        let earlier = self.value(harness, kind, item_id);
+        if earlier == value {
+            return Ok(None);
         }
+        let mut materialized = Vec::new();
+        let h = self.entry(harness);
+        match (kind, item_id, value) {
+            (ToggleKind::Skill | ToggleKind::Rule, Some(id), value) => {
+                let toggles = if kind == ToggleKind::Skill { &mut h.skills } else { &mut h.rules };
+                match value {
+                    Some(enabled) => toggles.insert(id.clone(), enabled),
+                    None => toggles.remove(id),
+                };
+            }
+            (ToggleKind::NewSkillsDefault | ToggleKind::NewRulesDefault, None, Some(enabled)) => {
+                let (item_kind, default, toggles, ids) = match kind {
+                    ToggleKind::NewSkillsDefault => {
+                        (ToggleKind::Skill, &mut h.new_skills_default, &mut h.skills, &existing.skills)
+                    }
+                    _ => (ToggleKind::Rule, &mut h.new_rules_default, &mut h.rules, &existing.rules),
+                };
+                for id in ids {
+                    if !toggles.contains_key(id) {
+                        toggles.insert(id.clone(), *default);
+                        materialized.push(Materialized { kind: item_kind, item_id: id.clone(), value: *default });
+                    }
+                }
+                *default = enabled;
+            }
+            _ => unreachable!("validated"),
+        }
+        Ok(Some(Applied { earlier, materialized }))
     }
 
-    /// Changes the fallback for skills without a toggle, including existing ones.
-    pub fn set_new_skills_default(&mut self, harness: &str, enabled: bool) {
-        self.entry(harness).new_skills_default = enabled;
-    }
-
-    /// Changes the fallback for rules without a toggle, including existing ones.
-    pub fn set_new_rules_default(&mut self, harness: &str, enabled: bool) {
-        self.entry(harness).new_rules_default = enabled;
+    /// Gives `harness` an entry of its own with what it has without one;
+    /// `false` if it has one already. Registering a harness a Machine
+    /// reports adds it even though no value changes.
+    pub fn add_harness(&mut self, harness: &str) -> bool {
+        let added = !self.harnesses.contains_key(harness);
+        self.entry(harness);
+        added
     }
 
     /// Sets both defaults and every explicit toggle of `harness`, so that
@@ -222,7 +377,7 @@ impl Assignment {
     }
 
     /// `harness`'s entry, added with the values it has without one.
-    pub fn entry(&mut self, harness: &str) -> &mut HarnessAssignment {
+    fn entry(&mut self, harness: &str) -> &mut HarnessAssignment {
         let unset = HarnessAssignment::uniform(self.new_harnesses_default);
         self.harnesses.entry(harness.to_string()).or_insert(unset)
     }
