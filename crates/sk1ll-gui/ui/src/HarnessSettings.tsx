@@ -31,7 +31,7 @@ export function harnessOrigin(h: HarnessChoice): string {
 // Same rule as sk1ll-core's check_name, so the form can say so before the Daemon does.
 export const harnessNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const placesPath = (value: string) => value === '' || value.startsWith('~/') || value.startsWith('/');
-const loadCandidates = () => api.harnessCandidates(false);
+const loadCandidates = () => api.harnessCandidates();
 
 // The Harnesses of this Machine, switched and edited in its machine.toml. `actions` adds per-Harness controls.
 export function HarnessPanel({ revision, editorId, changed, actions }: {
@@ -130,7 +130,7 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
 }
 
 const changeTitle = (change: HarnessChange) => ({
-  enable: `Turn on ${change.name}?`, disable: `Turn off ${change.name}?`, set: `Save ${change.name}?`, remove: `Remove ${change.name} from machine.toml?`,
+  enable: `Turn on ${change.name}?`, disable: `Turn off ${change.name}?`, set: `Save ${change.name}?`, add: `Save ${change.name}?`, remove: `Remove ${change.name} from machine.toml?`,
 })[change.op];
 
 // The confirmation step: what sk1ll placed where the change stops syncing, and what sync does next. A disable or

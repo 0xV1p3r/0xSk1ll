@@ -174,12 +174,51 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const harnessCandidates: T.HarnessCandidate[] = [];
   const machineConfig = '/home/dev/.config/sk1ll/machine.toml';
   let notificationsEnabled = true;
+  // As sk1ll-core names a preset instance: the folder's name without leading dots, lowercased, other characters as
+  // `-`; else (empty, a preset's name, or taken) `<kind>-2`, `<kind>-3`…
+  const presetNames = ['claude', 'codex', 'opencode', 'gemini', 'copilot', 'cursor', 'amp', 'kiro', 'cline', 'roo'];
+  const instanceName = (home: string, kind: string) => {
+    const taken = [...presetNames, ...setupHarnesses.map(h => h.name)];
+    const base = (home.split('/').pop() ?? '').replace(/^\.+/, '').toLowerCase();
+    const name = [...base].map(c => /[a-z0-9_]/.test(c) ? c : '-').join('').replace(/^[^a-z0-9]+/, '').slice(0, 64);
+    if (name && !taken.includes(name)) return name;
+    for (let n = 2; ; n++) if (!taken.includes(`${kind}-${n}`)) return `${kind}-${n}`;
+  };
+  // Each preset's own layout under its home (skills, instructions), as sk1ll-core declares it.
+  const presetLayout: Record<string, [string | null, string | null]> = {
+    claude: ['skills', 'rules'], codex: ['skills', 'AGENTS.md'], opencode: ['skill', 'AGENTS.md'], gemini: ['skills', 'GEMINI.md'],
+    copilot: ['skills', 'copilot-instructions.md'], cursor: ['skills', null], amp: ['skills', 'AGENTS.md'], kiro: ['skills', 'steering'],
+    cline: ['skills', null], roo: ['skills', null],
+  };
+  // As the Daemon derives a new instance: from the preset as this Machine has it (the mock's presets are its own
+  // Harnesses), a path inside the preset's home moved to `home`; one outside it, or none, the preset's own layout there.
+  const instanceOf = (kind: string, home: string): T.HarnessView['harness'] | undefined => {
+    const own = setupHarnesses.find(h => h.name === kind && h.preset)?.harness;
+    const layout = presetLayout[kind];
+    if (!own || !layout) return undefined;
+    const from = own.home ?? '';
+    const move = (path: string | null, declared: string | null) =>
+      path && from && (path === from || path.startsWith(`${from}/`)) ? home + path.slice(from.length) : declared && `${home}/${declared}`;
+    return { ...own, kind, home, skills: move(own.skills, layout[0]), instructions: move(own.instructions, layout[1]) };
+  };
+  // What a change sets the Harness to, as the Daemon derives an `add` from the preset and the settings given.
+  const changed = (change: T.HarnessChange): T.HarnessView['harness'] | undefined => {
+    if (change.op === 'set') return change.harness;
+    if (change.op !== 'add') return undefined;
+    const base = change.preset && change.home ? instanceOf(change.preset, change.home) : setupHarnesses.find(h => h.name === change.name)?.harness;
+    if (!base) return undefined;
+    const path = (value: string | undefined, kept: string | null) => value === undefined ? kept : value || null;
+    return { ...base, skills: path(change.skills, base.skills), instructions: path(change.instructions, base.instructions),
+      instructions_format: change.instructions_format ?? base.instructions_format, mode: change.mode ?? base.mode };
+  };
+  const unresolved = (change: T.HarnessChange) => change.op === 'add' && !changed(change)
+    ? Promise.reject({ status: 400, message: `no preset \`${change.preset ?? ''}\`` }) : undefined;
   // Every enabled Harness got `code-review`; a change previews it as left in place or placed.
   const harnessPreview = (change: T.HarnessChange): T.HarnessPreview => {
     const choice = setupHarnesses.find(h => h.name === change.name);
     const before = choice?.enabled ? choice.harness : null;
-    const after = change.op === 'set' ? change.harness
-      : change.op === 'disable' || (change.op === 'remove' && !choice?.preset) ? null : choice?.harness ?? null;
+    const after = changed(change)
+      ?? (change.op === 'disable' || (change.op === 'remove' && !choice?.preset) ? null : choice?.harness ?? null);
     const placement = (h: T.HarnessView['harness'], kind: T.PlacementView['kind']): T.PlacementView[] => h.skills ? [{ harness: change.name, kind, item: 'skill', name: 'code-review', dest: `${h.skills}/code-review`, reason: null }] : [];
     const moved = before && (!after || after.skills !== before.skills);
     return { fingerprint: JSON.stringify(setupHarnesses), path: machineConfig, name: change.name, before, after, placed: moved ? placement(before, 'remove') : [],
@@ -528,19 +567,40 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       }
       case 'pick_folder': return delay(daemon.pickedFolder, 0);
       case 'harness_candidates': return delay(harnessCandidates.filter(c => !setupHarnesses.some(h => h.name === c.name)));
-      case 'add_setup_instance': {
-        if (setupHarnesses.some(h => h.name === a.name)) return Promise.reject({ status: 409, message: `harness \`${a.name as string}\` exists already` });
-        setupHarnesses.push({ name: a.name as string, installed: true, enabled: true, preset: false, configured: true, harness: a.harness as T.HarnessView['harness'] });
+      // The Daemon derives the found folders again and adds those kept, each only if it is still found in the folder
+      // that was reviewed; any other is left out, even one that is eligible now.
+      case 'adopt_harness_candidates': {
+        const kept = [...a.kept as T.ReviewedCandidate[]];
+        const adopted = harnessCandidates.filter(c => !setupHarnesses.some(h => h.name === c.name)).map((candidate): T.AdoptedCandidate => {
+          const at = kept.findIndex(k => k.var === candidate.var);
+          const reviewed = at < 0 ? undefined : kept.splice(at, 1)[0];
+          if (!reviewed) return { candidate, outcome: 'declined' };
+          if (reviewed.home !== candidate.harness.home) return { candidate, outcome: 'refused', reason: `${candidate.var} now points at ${candidate.harness.home ?? ''}, not ${reviewed.home} as reviewed; review it again` };
+          if (candidate.warning) return { candidate, outcome: 'skipped', warning: candidate.warning };
+          setupHarnesses.push({ name: candidate.name, installed: true, enabled: true, preset: false, configured: true, harness: candidate.harness });
+          return { candidate, outcome: 'added' };
+        });
         local.harnesses = setupHarnesses.filter(h => h.enabled).map(h => ({ name: h.name, kind: h.harness.kind }));
-        return delay(setupHarnesses);
+        return delay(adopted);
+      }
+      case 'suggest_instance': {
+        const { preset, home } = a.request as T.InstanceRequest;
+        const trimmed = home.trim();
+        const folder = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
+        const rest = folder.startsWith('~/') ? folder.slice(2) : folder.startsWith('/') ? folder : undefined;
+        if (rest === undefined || /[\0\n\r]/.test(folder) || !rest.split('/').some(Boolean) || rest.split('/').includes('..'))
+          return Promise.reject({ status: 400, message: `\`${folder}\` can't be a config directory: it must be absolute or start with \`~/\`, without \`..\`` });
+        const harness = instanceOf(preset, folder);
+        return harness ? delay({ name: instanceName(folder, preset), harness } satisfies T.InstanceSuggestion, 50) : Promise.reject({ status: 400, message: `no preset \`${preset}\`` });
       }
       case 'notifications_enabled': return delay(notificationsEnabled);
       case 'set_notifications': notificationsEnabled = Boolean(a.enabled); return delay(notificationsEnabled);
       case 'harness_settings': return delay({ path: machineConfig, harnesses: setupHarnesses });
-      case 'preview_harness': return copyRefused(a.request as T.HarnessChangeRequest) ?? delay(harnessPreview((a.request as T.HarnessChangeRequest).change), 400);
+      case 'preview_harness': return copyRefused(a.request as T.HarnessChangeRequest) ?? unresolved((a.request as T.HarnessChangeRequest).change)
+        ?? delay(harnessPreview((a.request as T.HarnessChangeRequest).change), 400);
       // Take out first turns the Harness's items off, so sync removes what it placed, then applies the change.
       case 'apply_harness': case 'take_out_harness': {
-        const refused = copyRefused(a.request as T.HarnessChangeRequest);
+        const refused = copyRefused(a.request as T.HarnessChangeRequest) ?? unresolved((a.request as T.HarnessChangeRequest).change);
         if (refused) return refused;
         const { change, fingerprint, copy_assignment_from: from } = a.request as T.HarnessChangeRequest;
         const preview = harnessPreview(change);
@@ -553,9 +613,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           snapshot.revision++;
         }
         const index = setupHarnesses.findIndex(h => h.name === change.name);
-        if (change.op === 'set') {
-          if (index < 0) setupHarnesses.push({ name: change.name, installed: true, enabled: true, preset: false, configured: true, harness: change.harness });
-          else Object.assign(setupHarnesses[index], { harness: change.harness, configured: true });
+        const harness = changed(change);
+        if (harness) {
+          if (index < 0) setupHarnesses.push({ name: change.name, installed: true, enabled: true, preset: false, configured: true, harness });
+          else Object.assign(setupHarnesses[index], { harness, configured: true });
         } else if (change.op === 'remove' && index >= 0 && !setupHarnesses[index].preset) setupHarnesses.splice(index, 1);
         else if (index >= 0) Object.assign(setupHarnesses[index], change.op === 'remove' ? { configured: false, enabled: setupHarnesses[index].installed } : { enabled: change.op === 'enable', configured: true, available: change.op === 'enable' ? false : setupHarnesses[index].available });
         local.harnesses = setupHarnesses.filter(h => h.enabled).map(h => ({ name: h.name, kind: h.harness.kind }));

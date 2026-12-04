@@ -17,7 +17,7 @@ import { useMutation, useResource } from './hooks';
 import { insecureHttp, plural } from './model';
 import { JoinCodeButton } from './Settings';
 import { Details, ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
-import type { ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, Scope, ServiceManager, StatusView } from './types';
+import type { AdoptedCandidate, ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, Scope, ServiceManager, StatusView } from './types';
 
 export function Wordmark() {
   return <div className="mb-3 w-44"><img src={wordmarkLight} alt="0xSk1ll" className="block h-auto w-full dark:hidden" /><img src={wordmarkDark} alt="0xSk1ll" className="hidden h-auto w-full dark:block" /></div>;
@@ -113,20 +113,29 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
   const harnessSave = useMutation();
   // Config folders this app's environment points at: kept ones are added as Harnesses on Continue.
   const [found, setFound] = useState<HarnessCandidate[]>([]);
+  // Unchecked ones, by variable and home: a name may go to another folder when the list is read again.
   const [declined, setDeclined] = useState<string[]>([]);
-  const kept = found.filter(c => !c.warning && !declined.includes(c.name));
+  const kept = found.filter(c => !c.warning && !declined.includes(reviewedKey(c)));
   // Bumped after a save that stopped part way: the step lists again what is a Harness now and what is still found.
   const [harnessRevision, setHarnessRevision] = useState(0);
   // Until that list is back, Continue would add again what was just saved.
   const [stale, setStale] = useState(false);
   const onFound = useCallback((list: HarnessCandidate[]) => { setFound(list); setStale(false); }, []);
+  // The Daemon adds the kept ones in one step, and says why it refused any (one overlapping a folder added before it, say).
   const continueToDetails = () => void harnessSave.run(async () => {
+    const relist = () => { setStale(true); setHarnessRevision(n => n + 1); };
+    let adopted: AdoptedCandidate[] = [];
     try {
-      for (const c of kept) await api.addSetupInstance(c.name, c.harness);
+      // Only what was shown and kept, as it was shown: the Daemon leaves out anything else it finds now.
+      if (kept.length) adopted = await api.adoptHarnessCandidates(kept.map(c => ({ var: c.var, home: c.harness.home ?? '' })));
     } catch (error) {
-      setStale(true);
-      setHarnessRevision(n => n + 1);
+      relist();
       throw error;
+    }
+    const refused = adopted.flatMap(a => a.outcome === 'refused' ? [`${a.candidate.name}: not added: ${a.reason}`] : []);
+    if (refused.length) {
+      relist();
+      throw new Error(refused.join(' '));
     }
   }, () => setStep('details'));
   const [path, setPath] = useState<SetupPath>('local');
@@ -149,7 +158,8 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
   return <DetailsStep path={path} status={status} back={() => setStep('harnesses')} onDone={onDone} />;
 }
 
-const loadSetupCandidates = () => api.harnessCandidates(true);
+const loadSetupCandidates = () => api.harnessCandidates();
+const reviewedKey = (c: HarnessCandidate) => `${c.var}\0${c.harness.home ?? ''}`;
 
 function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
   revision: number; toggle: ReturnType<typeof useMutation>; onFound: (found: HarnessCandidate[]) => void; declined: string[]; setDeclined: (update: (declined: string[]) => string[]) => void;
@@ -175,8 +185,8 @@ function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
     {found.length > 0 && <div className="flex flex-col gap-1.5"><p className="text-sm font-medium">Other config folders, set in this app's environment</p>
       <ul className="flex flex-col divide-y rounded-lg border" aria-label="Config folders found in the environment">{found.map(c => <li key={c.name}>
         <label className="flex cursor-pointer items-start gap-3 p-3">
-          <Checkbox className="mt-0.5" checked={!c.warning && !declined.includes(c.name)} disabled={!!c.warning || toggle.pending} aria-label={`Sync ${c.name}`}
-            onCheckedChange={on => setDeclined(names => on ? names.filter(name => name !== c.name) : [...names, c.name])} />
+          <Checkbox className="mt-0.5" checked={!c.warning && !declined.includes(reviewedKey(c))} disabled={!!c.warning || toggle.pending} aria-label={`Sync ${c.name}`}
+            onCheckedChange={on => setDeclined(keys => on ? keys.filter(key => key !== reviewedKey(c)) : [...keys, reviewedKey(c)])} />
           <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{c.name}</span>
             <span className="text-xs text-muted-foreground">{c.harness.kind} in <code className="font-mono break-all">{c.harness.home}</code>, from {c.var}</span>
             <span className="font-mono text-xs break-all text-muted-foreground">{[c.harness.skills, c.harness.instructions].filter(Boolean).join(' · ')}</span>

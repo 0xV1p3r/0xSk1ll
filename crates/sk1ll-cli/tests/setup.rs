@@ -114,8 +114,10 @@ fn setup_offers_and_enables_opt_in_presets() {
 }
 
 /// First-run setup offers the config directory an environment variable
-/// points at as on, and adds it as a preset instance when kept; one that
-/// overlaps a harness is shown with why, and not offered.
+/// points at as on (a `~` in it is this shell's home), and adds it as a
+/// preset instance when kept; one that overlaps a harness is shown with why,
+/// and not offered. Only what was offered and kept is added: turning the
+/// harness it overlapped off doesn't add it unseen.
 #[test]
 fn setup_offers_config_directories_from_the_environment() {
     let fixture = Setup::new();
@@ -126,12 +128,13 @@ fn setup_offers_config_directories_from_the_environment() {
     // `a` is the custom harness's skills directory: CODEX_HOME would sync around it. COPILOT_HOME would
     // sync inside claude_2's skills, so only claude_2 is offered and added.
     let env = [
-        ("CLAUDE_CONFIG_DIR", root.join(".claude_2")),
+        ("CLAUDE_CONFIG_DIR", "~/.claude_2".into()),
         ("CODEX_HOME", root.join("a")),
         ("COPILOT_HOME", root.join(".claude_2/skills")),
     ];
     let env: Vec<_> = env.iter().map(|(var, dir)| (*var, dir.as_path())).collect();
-    let out = fixture.setup_env(&root.join("repo"), "1\n\n\n\n", &env);
+    // `a` off, `b` and claude_2 kept.
+    let out = fixture.setup_env(&root.join("repo"), "1\nn\n\n\n", &env);
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
     let offered =
@@ -144,37 +147,48 @@ fn setup_offers_config_directories_from_the_environment() {
     let config = std::fs::read_to_string(root.join("machine.toml")).unwrap();
     assert!(config.contains("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{config}");
     assert!(!config.contains("codex") && !config.contains("copilot"), "{config}");
+    assert!(config.contains("[harnesses.a]\n") && config.contains("enabled = false\n"), "{config}");
 }
 
 /// `sk1ll init` on a machine that already has a machine.toml (set up with
 /// an older sk1ll, say) takes up no opt-in preset and adds no config
-/// directory from the environment; on a new one it does both.
+/// directory from the environment; on a new one it does both, the config
+/// directories through an engine in its own process, which says what became
+/// of each.
 #[test]
 fn init_adopts_opt_in_presets_only_without_a_machine_toml() {
     let fixture = Setup::new();
     let root = fixture.home.path();
     std::fs::create_dir_all(root.join(".kiro")).unwrap();
-    std::fs::create_dir_all(root.join(".claude_2")).unwrap();
+    std::fs::create_dir_all(root.join(".claude_2/skills")).unwrap();
     let init = |config: &str, repo: &str| {
         let out = fixture
             .home
             .command(BIN)
             .env("CLAUDE_CONFIG_DIR", root.join(".claude_2"))
+            .env("CODEX_HOME", root.join(".claude_2/skills"))
             .arg("--machine-config")
             .arg(root.join(config))
             .arg("init")
             .arg(root.join(repo))
             .output()
             .unwrap();
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{stderr}");
+        stderr
     };
     let before = std::fs::read_to_string(root.join("machine.toml")).unwrap();
-    init("machine.toml", "repo");
+    let stderr = init("machine.toml", "repo");
     assert_eq!(std::fs::read_to_string(root.join("machine.toml")).unwrap(), before);
-    init("new/machine.toml", "repo2");
+    assert!(!stderr.contains("claude_2"), "{stderr}");
+    let stderr = init("new/machine.toml", "repo2");
     let config = std::fs::read_to_string(root.join("new/machine.toml")).unwrap();
     assert!(config.contains("[harnesses.kiro]\nenabled = true\n"), "{config}");
     assert!(config.contains("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{config}");
+    assert!(!config.contains("codex"), "{config}");
+    assert!(stderr.contains("added harness claude_2 (claude in ~/.claude_2, from CLAUDE_CONFIG_DIR)\n"), "{stderr}");
+    let skipped = "skills (codex in ~/.claude_2/skills, from CODEX_HOME): not added: overlaps claude_2\n";
+    assert!(stderr.contains(skipped), "{stderr}");
 }
 
 #[test]

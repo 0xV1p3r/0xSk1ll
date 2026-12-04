@@ -111,9 +111,23 @@ export interface HarnessView {
 export interface HarnessChoice { name: string; installed: boolean; enabled: boolean; harness: HarnessView['harness']; preset?: boolean; configured?: boolean; available?: boolean; setup_warning?: string }
 export interface HarnessSettings { path: string; harnesses: HarnessChoice[] }
 // A config directory an environment variable of the app's points at (`var`, e.g. CLAUDE_CONFIG_DIR), not yet a Harness:
-// `harness` is the preset instance adding it makes. `warning`: what it overlaps, so it isn't offered as on.
+// `harness` is the preset instance adding it makes, and `name` the one the Daemon offers it under. `warning`: what it
+// overlaps, so it isn't offered as on.
 export interface HarnessCandidate { name: string; var: string; harness: HarnessView['harness']; warning?: string }
-export type HarnessChange = { op: 'enable' | 'disable' | 'remove'; name: string } | { op: 'set'; name: string; harness: HarnessView['harness'] };
+// What first-run setup did with a candidate: added, declined (not kept), skipped for its warning, or refused by the Daemon
+// (it overlaps one added before it, its name was taken meanwhile, or it is no longer what was reviewed).
+export type AdoptedCandidate = { candidate: HarnessCandidate } & ({ outcome: 'added' | 'declined' } | { outcome: 'skipped'; warning: string } | { outcome: 'refused'; reason: string });
+// A found config folder the user kept in first-run setup: by the variable and the home it was shown with, not its name.
+export interface ReviewedCandidate { var: string; home: string }
+// Which found folders first-run setup adds: every eligible one (unattended), or only those kept, each as reviewed.
+export type CandidateSelection = 'all_eligible' | { kept: ReviewedCandidate[] };
+export interface InstanceRequest { preset: string; home: string }
+// A preset instance in a config folder the user chose, and the name the Daemon offers it under.
+export interface InstanceSuggestion { name: string; harness: HarnessView['harness'] }
+// `add`: the Daemon derives the Harness from what machine.toml sets for `name`: `preset` and `home` make it that preset
+// (or an instance of it) in `home`, and each other setting given replaces that one (a path of '': none).
+export type HarnessChange = { op: 'enable' | 'disable' | 'remove'; name: string } | { op: 'set'; name: string; harness: HarnessView['harness'] }
+  | { op: 'add'; name: string; preset?: string; home?: string; skills?: string; instructions?: string; instructions_format?: HarnessView['harness']['instructions_format']; mode?: HarnessView['harness']['mode'] };
 // Apply answers 409 if machine.toml changed while it was written; it never removes what sk1ll placed.
 // `copy_assignment_from`: with a `set` or `enable`, the Harness first gets this other Harness's Assignment (both
 // defaults and every toggle, replacing its own); the preview plans with it.

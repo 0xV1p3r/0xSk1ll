@@ -1,4 +1,89 @@
 {
+  "adopt_candidates_request": {
+    "all_eligible": {
+      "adopt": "all_eligible",
+      "vars": {
+        "CLAUDE_CONFIG_DIR": "/home/dev/.claude_2"
+      }
+    },
+    "kept": {
+      "adopt": {
+        "kept": [
+          {
+            "home": "~/.claude_2",
+            "var": "CLAUDE_CONFIG_DIR"
+          }
+        ]
+      },
+      "vars": {
+        "CLAUDE_CONFIG_DIR": "/home/dev/.claude_2"
+      }
+    }
+  },
+  "adopted_candidate": {
+    "added": {
+      "candidate": {
+        "harness": {
+          "home": "~/.claude_2",
+          "instructions": "~/.claude_2/rules",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude_2/skills"
+        },
+        "name": "claude_2",
+        "var": "CLAUDE_CONFIG_DIR"
+      },
+      "outcome": "added"
+    },
+    "declined": {
+      "candidate": {
+        "harness": {
+          "home": "~/.claude_2",
+          "instructions": "~/.claude_2/rules",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude_2/skills"
+        },
+        "name": "claude_2",
+        "var": "CLAUDE_CONFIG_DIR"
+      },
+      "outcome": "declined"
+    },
+    "refused": {
+      "candidate": {
+        "harness": {
+          "home": "~/.claude_2",
+          "instructions": "~/.claude_2/rules",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude_2/skills"
+        },
+        "name": "claude_2",
+        "var": "CLAUDE_CONFIG_DIR"
+      },
+      "outcome": "refused",
+      "reason": "`claude_3` uses ~/.claude_2/skills"
+    },
+    "skipped": {
+      "candidate": {
+        "harness": {
+          "home": "~/.claude_2",
+          "instructions": "~/.claude_2/rules",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude_2/skills"
+        },
+        "name": "claude_2",
+        "var": "CLAUDE_CONFIG_DIR"
+      },
+      "outcome": "skipped",
+      "warning": "overlaps agents"
+    }
+  },
   "conflict_target": {
     "harness": "codex",
     "name": "code-review"
@@ -116,7 +201,22 @@
       "warning": "overlaps agents"
     }
   ],
+  "harness_candidates_request": {
+    "vars": {
+      "CLAUDE_CONFIG_DIR": "/home/dev/.claude_2"
+    }
+  },
   "harness_change": {
+    "add": {
+      "home": "~/.claude_2",
+      "instructions": "~/.claude_2/rules",
+      "instructions_format": "rules",
+      "mode": "copy",
+      "name": "claude_2",
+      "op": "add",
+      "preset": "claude",
+      "skills": ""
+    },
     "disable": {
       "name": "claude",
       "op": "disable"
@@ -297,6 +397,21 @@
     },
     "name": "claude",
     "origin": "detected"
+  },
+  "instance_request": {
+    "home": "~/.Claude Work",
+    "preset": "claude"
+  },
+  "instance_suggestion": {
+    "harness": {
+      "home": "~/.Claude Work",
+      "instructions": "~/.Claude Work/rules",
+      "instructions_format": "block",
+      "kind": "claude",
+      "mode": "symlink",
+      "skills": "~/.Claude Work/skills"
+    },
+    "name": "claude-work"
   },
   "instruction_preview": {
     "block": {

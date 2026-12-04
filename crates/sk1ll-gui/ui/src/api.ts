@@ -44,10 +44,14 @@ export const api = {
   harnesses: () => invoke<T.HarnessView[]>('harnesses'),
   setupHarnesses: () => invoke<T.HarnessChoice[]>('setup_harnesses'),
   setSetupHarness: (name: string, enabled: boolean) => invoke<T.HarnessChoice[]>('set_setup_harness', { name, enabled }),
-  addSetupInstance: (name: string, harness: T.HarnessView['harness']) => invoke<T.HarnessChoice[]>('add_setup_instance', { name, harness }),
+  // First-run setup: the Daemon adds the config folders this app's environment points at that the user kept, each only
+  // if it still derives it as it was reviewed.
+  adoptHarnessCandidates: (kept: T.ReviewedCandidate[]) => invoke<T.AdoptedCandidate[]>('adopt_harness_candidates', { kept }),
   // The system folder chooser, opened by the app (the webview has no dialog permission); null if closed.
   pickFolder: (start?: string) => invoke<string | null>('pick_folder', { start: start || null }),
-  harnessCandidates: (setup: boolean) => invoke<T.HarnessCandidate[]>('harness_candidates', { setup }),
+  // The config folders this app's environment points at, as the Daemon offers them.
+  harnessCandidates: () => invoke<T.HarnessCandidate[]>('harness_candidates'),
+  suggestInstance: (request: T.InstanceRequest) => invoke<T.InstanceSuggestion>('suggest_instance', { request }),
   notificationsEnabled: () => invoke<boolean>('notifications_enabled'),
   setNotifications: (enabled: boolean) => invoke<boolean>('set_notifications', { enabled }),
   harnessSettings: () => invoke<T.HarnessSettings>('harness_settings'),

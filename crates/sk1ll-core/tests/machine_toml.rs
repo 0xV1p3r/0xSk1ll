@@ -605,8 +605,9 @@ fn preset_instances_derive_their_settings_from_the_preset_under_their_home() {
     assert_eq!((custom["agents"].harness.kind.as_deref(), custom["agents"].harness.home.as_deref()), (None, None));
 }
 
-/// Adding an instance writes `preset` and `home` and nothing it derives;
-/// its locations are checked against every other harness like any.
+/// Adding an instance (an `add` change, derived as `rebased` derives it)
+/// writes `preset` and `home` and nothing it derives; its locations are
+/// checked against every other harness like any.
 #[test]
 fn adding_a_preset_instance_writes_only_what_it_doesnt_derive() {
     let Some(_home) = isolated_home("adding_a_preset_instance_writes_only_what_it_doesnt_derive", &[".claude"]) else {
@@ -614,17 +615,23 @@ fn adding_a_preset_instance_writes_only_what_it_doesnt_derive() {
     };
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(MACHINE_FILE);
-    let added = |name: &str, kind: &str, home: &str| {
-        let harness = MachineConfig::load(&path).unwrap().rebased(name, Some(kind), Some(home)).unwrap();
-        edit(&path, HarnessChange::Set { name: name.into(), harness })
-    };
+    let added = |name: &str, kind: &str, home: &str| edit(&path, add(name, Some(kind), Some(home)));
     let (text, cfg) = added("claude_2", "claude", "~/.claude_2").unwrap();
     assert_eq!(text, "[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n");
     assert_eq!(cfg.effective()["claude_2"].harness.skills.as_deref(), Some("~/.claude_2/skills"));
     // Overrides on top are written as for a preset, and setting them back drops them.
     let mut copy = cfg.effective()["claude_2"].harness.clone();
     copy.mode = LinkMode::Copy;
-    let (text, _) = edit(&path, HarnessChange::Set { name: "claude_2".into(), harness: copy.clone() }).unwrap();
+    let copy_mode = HarnessChange::Add {
+        name: "claude_2".into(),
+        preset: None,
+        home: None,
+        skills: None,
+        instructions: None,
+        instructions_format: None,
+        mode: Some(LinkMode::Copy),
+    };
+    let (text, _) = edit(&path, copy_mode).unwrap();
     assert!(text.ends_with("home = \"~/.claude_2\"\nmode = \"copy\"\n"), "{text}");
     copy.mode = LinkMode::Symlink;
     let (text, _) = edit(&path, HarnessChange::Set { name: "claude_2".into(), harness: copy }).unwrap();
@@ -646,6 +653,159 @@ fn adding_a_preset_instance_writes_only_what_it_doesnt_derive() {
     let (text, cfg) = edit(&path, HarnessChange::Set { name: "claude".into(), harness: moved }).unwrap();
     assert!(text.contains("[harnesses.claude]\nhome = \"~/.config/claude\"\n"), "{text}");
     assert_eq!(cfg.effective()["claude"].harness.instructions.as_deref(), Some("~/.config/claude/rules"));
+}
+
+/// `sk1ll harnesses add <name>`: an `add` change with only `preset` and `home`.
+fn add(name: &str, preset: Option<&str>, home: Option<&str>) -> HarnessChange {
+    HarnessChange::Add {
+        name: name.into(),
+        preset: preset.map(Into::into),
+        home: home.map(Into::into),
+        skills: None,
+        instructions: None,
+        instructions_format: None,
+        mode: None,
+    }
+}
+
+/// One rule names a preset instance and one derivation roots it, whether
+/// an environment variable points at it or the user chose its home: the
+/// directory's name without leading dots, lowercased, other characters as
+/// `-`, at most 64; else (empty, a preset's name, or taken) `<kind>-<n>`.
+/// What the suggestion derives is what the `add` change writes; its
+/// overlaps are checked by the change.
+#[test]
+fn instances_are_named_and_derived_by_one_rule() {
+    let Some(home) = isolated_home("instances_are_named_and_derived_by_one_rule", &[".claude", ".claude_2"]) else {
+        return;
+    };
+    let choices = config("[harnesses.claude_3]\npreset = \"claude\"\nhome = \"~/.claude-3\"\n").choices();
+    let long = format!("~/.{}", "a".repeat(80));
+    for (kind, dir, name) in [
+        ("claude", "~/.claude_2", "claude_2"),
+        ("claude", "~/.claude_2/", "claude_2"),
+        ("codex", "~/.Codex Work", "codex-work"),
+        ("codex", "/opt/Tools/Codex@Home", "codex-home"),
+        ("copilot", "~/..hidden.d", "hidden-d"),
+        ("claude", "~/.Über", "ber"),
+        ("claude", "~/...", "claude-2"),
+        ("claude", long.as_str(), &"a".repeat(64)),
+        // A preset's name, or one a harness has, falls back to the preset's.
+        ("claude", "~/work/codex", "claude-2"),
+        ("claude", "~/.claude_3", "claude-2"),
+    ] {
+        let suggested = sk1ll_core::machine::suggest_instance(&choices, kind, dir).unwrap();
+        assert_eq!(suggested.name, name, "{dir}");
+        let home = dir.trim_end_matches('/');
+        assert_eq!(suggested.harness, sk1ll_core::machine::preset_instance(kind, Some(home)).unwrap(), "{dir}");
+    }
+    // The next free number.
+    let taken = config("[harnesses.claude-2]\npreset = \"claude\"\nhome = \"~/x\"\n").choices();
+    assert_eq!(sk1ll_core::machine::suggest_instance(&taken, "claude", "~/work/claude").unwrap().name, "claude-3");
+    for (kind, dir, error) in
+        [("nope", "~/.x", "no preset `nope`"), ("claude", "relative", "absolute"), ("claude", "~/a/../b", "..")]
+    {
+        let refused = sk1ll_core::machine::suggest_instance(&choices, kind, dir).unwrap_err().to_string();
+        assert!(refused.contains(error), "{dir}: {refused}");
+    }
+    // A variable pointing at the same directory offers it under the same name and settings.
+    let at = home.join(".claude_2").into_os_string();
+    let found = sk1ll_core::machine::candidates(&choices, &home.join("repo"), |var| {
+        (var == "CLAUDE_CONFIG_DIR").then(|| at.clone())
+    });
+    let suggested = sk1ll_core::machine::suggest_instance(&choices, "claude", "~/.claude_2").unwrap();
+    assert_eq!((&found[0].name, &found[0].harness), (&suggested.name, &suggested.harness));
+    // Added as suggested, the change writes `preset` and `home`, and syncs where the suggestion said.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(MACHINE_FILE);
+    fs::write(&path, "[harnesses.claude_3]\npreset = \"claude\"\nhome = \"~/.claude-3\"\n").unwrap();
+    let (text, cfg) = edit(&path, add(&suggested.name, Some("claude"), Some("~/.claude_2"))).unwrap();
+    assert!(text.ends_with("[harnesses.claude_2]\npreset = \"claude\"\nhome = \"~/.claude_2\"\n"), "{text}");
+    assert_eq!(cfg.effective()[&suggested.name].harness, suggested.harness);
+    // Settings given replace what it derives; a path of "" is none.
+    let overrides = HarnessChange::Add {
+        name: "claude_2".into(),
+        preset: None,
+        home: None,
+        skills: Some(String::new()),
+        instructions: Some("~/.claude_2/CLAUDE.md".into()),
+        instructions_format: Some(InstructionsFormat::Block),
+        mode: None,
+    };
+    let (_, cfg) = edit(&path, overrides).unwrap();
+    let h = &cfg.effective()["claude_2"].harness;
+    assert_eq!((h.skills.as_deref(), h.instructions.as_deref()), (None, Some("~/.claude_2/CLAUDE.md")));
+    assert_eq!((h.kind.as_deref(), h.home.as_deref()), (Some("claude"), Some("~/.claude_2")));
+    // Overlapping an existing harness is refused by the change, whatever it is named.
+    let error = edit(&path, add("other", Some("claude"), Some("~/.claude-3"))).unwrap_err().to_string();
+    assert!(error.contains("overlaps"), "{error}");
+    let error = edit(&path, add("x", Some("nope"), Some("~/.x"))).unwrap_err().to_string();
+    assert!(error.contains("no preset `nope`"), "{error}");
+    assert!(!fs::read_to_string(&path).unwrap().contains("other"));
+}
+
+/// A new instance starts from its preset as this machine has it, moved to
+/// its home: a path inside the preset's home moves with it, one outside it
+/// (or none) is the preset's own layout under the new home, and the format
+/// and mode are the preset's. The suggestion, a candidate in that home and
+/// the `add` change all derive it so.
+#[test]
+fn a_new_instance_starts_from_the_preset_as_this_machine_has_it() {
+    let Some(home) =
+        isolated_home("a_new_instance_starts_from_the_preset_as_this_machine_has_it", &[".claude", ".claude-work"])
+    else {
+        return;
+    };
+    let block = (InstructionsFormat::Block, LinkMode::Copy);
+    let preset = (InstructionsFormat::Rules, LinkMode::Symlink);
+    for (entry, skills, instructions, (format, mode)) in [
+        ("", Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
+        // A subpath of its own moves with the home.
+        ("skills = '~/.claude/team-skills'", Some("~/.claude-work/team-skills"), Some("~/.claude-work/rules"), preset),
+        // Outside the preset's home, or none: the preset's layout.
+        (
+            "instructions = '~/.config/claude/rules'",
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+        ("skills = ''", Some("~/.claude-work/skills"), Some("~/.claude-work/rules"), preset),
+        (
+            "instructions = '~/.claude/CLAUDE.md'\ninstructions_format = 'block'\nmode = 'copy'",
+            Some("~/.claude-work/skills"),
+            Some("~/.claude-work/CLAUDE.md"),
+            block,
+        ),
+        // A re-rooted preset moves from where it is.
+        (
+            "home = '~/.config/claude'\nskills = '~/.config/claude/s'",
+            Some("~/.claude-work/s"),
+            Some("~/.claude-work/rules"),
+            preset,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(MACHINE_FILE);
+        fs::write(&path, format!("[harnesses.claude]\n{entry}\n")).unwrap();
+        let choices = MachineConfig::load(&path).unwrap().choices();
+        let expected = Harness {
+            kind: Some("claude".into()),
+            home: Some("~/.claude-work".into()),
+            skills: skills.map(Into::into),
+            instructions: instructions.map(Into::into),
+            instructions_format: format,
+            mode,
+        };
+        let suggested = sk1ll_core::machine::suggest_instance(&choices, "claude", "~/.claude-work").unwrap();
+        assert_eq!(suggested.harness, expected, "{entry}");
+        let at = home.join(".claude-work").into_os_string();
+        let found = sk1ll_core::machine::candidates(&choices, &home.join("repo"), |var| {
+            (var == "CLAUDE_CONFIG_DIR").then(|| at.clone())
+        });
+        assert_eq!(found[0].harness, expected, "{entry}");
+        let (_, cfg) = edit(&path, add("claude-work", Some("claude"), Some("~/.claude-work"))).unwrap();
+        assert_eq!(cfg.effective()["claude-work"].harness, expected, "{entry}");
+    }
 }
 
 /// An instance rooted at a preset's own home owns it: the preset, found only
@@ -743,7 +903,10 @@ fn environment_config_directories_become_candidates() {
     let home_itself = at("");
     for (env, expected) in [
         (vec![("CLAUDE_CONFIG_DIR", at(".claude_2"))], vec![("claude_2", "~/.claude_2", None)]),
-        (vec![("CLAUDE_CONFIG_DIR", "~/.claude_2/".into())], vec![("claude_2", "~/.claude_2", None)]),
+        (vec![("CLAUDE_CONFIG_DIR", format!("{}/", at(".claude_2")))], vec![("claude_2", "~/.claude_2", None)]),
+        // A `~` is the client's home, which it expands itself: one left in, or a `..`, is skipped unresolved.
+        (vec![("CLAUDE_CONFIG_DIR", "~/.claude_2/".into())], vec![]),
+        (vec![("CLAUDE_CONFIG_DIR", at("work/../.claude_2"))], vec![]),
         (vec![("CODEX_HOME", at(".Codex Work"))], vec![("codex-work", "~/.Codex Work", None)]),
         // A preset's name, or one taken, falls back to the preset's.
         (
@@ -751,7 +914,7 @@ fn environment_config_directories_become_candidates() {
             vec![("claude-2", "~/work/claude", None), ("claude_2", "~/.claude_2", None)],
         ),
         (
-            vec![("CLAUDE_CONFIG_DIR", at(".claude_2")), ("CODEX_HOME", "~/.claude_2".into())],
+            vec![("CLAUDE_CONFIG_DIR", at(".claude_2")), ("CODEX_HOME", at(".claude_2"))],
             vec![("claude_2", "~/.claude_2", None)],
         ),
         (vec![("CODEX_HOME", at(".claude/skills"))], vec![("skills", "~/.claude/skills", Some("overlaps claude"))]),

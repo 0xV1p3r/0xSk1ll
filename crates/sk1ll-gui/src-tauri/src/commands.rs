@@ -77,10 +77,7 @@ command!(dismiss_keep_notes() -> usize, dismiss_keep_notes());
 command!(harnesses() -> Vec<HarnessView>, harnesses());
 command!(setup_harnesses() -> Vec<HarnessChoice>, setup_harnesses());
 command!(set_setup_harness(name: String, enabled: bool) -> Vec<HarnessChoice>, set_setup_harness(&name, enabled));
-command!(
-    add_setup_instance(name: String, harness: sk1ll_core::Harness) -> Vec<HarnessChoice>,
-    add_setup_instance(&name, &harness)
-);
+command!(suggest_instance(request: InstanceRequest) -> InstanceSuggestion, suggest_instance(&request));
 command!(render_instructions(name: String) -> Vec<InstructionPreview>, render_instructions(&name));
 command!(preview_sync() -> SyncResult, preview_sync());
 command!(sync_now(fingerprint: String) -> SyncResult, apply_sync_preview(fingerprint));
@@ -193,25 +190,37 @@ impl Bridge {
 }
 
 impl Bridge {
-    /// The config directories this app's environment points at, as
-    /// [`sk1ll_core::machine::candidates`] finds them: the Daemon usually
-    /// runs without it. `setup`: against first-run setup's choices.
-    pub async fn harness_candidates(&self, setup: bool) -> Result<Vec<HarnessCandidate>> {
-        let choices =
-            if setup { self.client.setup_harnesses().await? } else { self.client.harness_settings().await?.harnesses };
-        let repo = self.client.status().await?.repo;
-        tauri::async_runtime::spawn_blocking(move || {
-            sk1ll_core::machine::candidates(&choices, &repo, |var| std::env::var_os(var).filter(|v| !v.is_empty()))
-        })
-        .await
-        .map_err(|e| local_error(e.to_string()))
+    /// The config directories this app's environment points at: the Daemon
+    /// usually runs without it, so this process sends the variables and the
+    /// Daemon derives the candidates.
+    pub async fn harness_candidates(&self) -> Result<Vec<HarnessCandidate>> {
+        Ok(self.client.harness_candidates(&HarnessCandidatesRequest::from_env()).await?)
+    }
+
+    /// First-run setup: the Daemon adds the candidates of this app's
+    /// environment that the user `kept`, each as it was reviewed.
+    pub async fn adopt_harness_candidates(&self, kept: Vec<ReviewedCandidate>) -> Result<Vec<AdoptedCandidate>> {
+        let vars = HarnessCandidatesRequest::from_env().vars;
+        Ok(self
+            .client
+            .adopt_candidates(&AdoptCandidatesRequest { vars, adopt: CandidateSelection::Kept(kept) })
+            .await?)
     }
 }
 
-/// Not only a Daemon call: the candidates come from this process's environment.
+/// Not only a Daemon call: the variables come from this process's environment.
 #[tauri::command]
-pub async fn harness_candidates(bridge: State<'_, Bridge>, setup: bool) -> Result<Vec<HarnessCandidate>> {
-    bridge.harness_candidates(setup).await
+pub async fn harness_candidates(bridge: State<'_, Bridge>) -> Result<Vec<HarnessCandidate>> {
+    bridge.harness_candidates().await
+}
+
+/// Not only a Daemon call: the variables come from this process's environment.
+#[tauri::command]
+pub async fn adopt_harness_candidates(
+    bridge: State<'_, Bridge>,
+    kept: Vec<ReviewedCandidate>,
+) -> Result<Vec<AdoptedCandidate>> {
+    bridge.adopt_harness_candidates(kept).await
 }
 
 #[tauri::command]

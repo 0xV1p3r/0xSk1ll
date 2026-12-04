@@ -251,8 +251,17 @@ fn harnesses_add_a_preset_instance_in_another_config_directory() {
     let text = fs::read_to_string(&config).unwrap();
     assert!(text.ends_with("home = \"~/.claude-work\"\nmode = \"copy\"\n"), "{text}");
     assert!(repo.home.path().join(".claude-work/skills/pdf/SKILL.md").is_file());
-    let refused = run(&repo, &["harnesses", "add", "x", "--preset", "nope", "--home", "~/.x", "--yes"]).unwrap_err();
-    assert!(refused.contains("no preset `nope`"), "{refused}");
+    // The engine derives and checks what is added: refused, machine.toml stays as it is.
+    let text = fs::read_to_string(&config).unwrap();
+    for (add, why) in [
+        (["harnesses", "add", "x", "--preset", "nope", "--home", "~/.x", "--yes"], "no preset `nope`"),
+        (["harnesses", "add", "y", "--preset", "codex", "--home", "~/.claude-work", "--yes"], "claude_2"),
+        (["harnesses", "add", "z", "--preset", "codex", "--home", "relative", "--yes"], "absolute"),
+    ] {
+        let refused = run(&repo, &add).unwrap_err();
+        assert!(refused.contains(why), "{add:?}: {refused}");
+    }
+    assert_eq!(fs::read_to_string(&config).unwrap(), text);
 }
 
 /// A config directory an environment variable points at is offered, never

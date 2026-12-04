@@ -474,6 +474,20 @@ impl Session {
         Self::open(cli, &repo, Access::Write)
     }
 
+    /// An engine in this process for `repo`, which needn't exist yet: for
+    /// `init` when no daemon runs. It holds the machine lock until dropped.
+    pub(crate) fn for_new_repo(cli: &Cli, repo: &Path) -> Result<Self> {
+        let rt = runtime()?;
+        let cfg = Config { repo: Some(repo.to_path_buf()), ..daemon_config(cli)? };
+        let engine = {
+            let _runtime = rt.enter();
+            sk1ll_daemon::local::Engine::start(cfg)?
+        };
+        let client = engine.client().clone();
+        let status = rt.block_on(client.status())?;
+        Ok(Self { engine: Some(engine), client, status, rt })
+    }
+
     /// The running daemon, if it manages `repo`.
     pub(crate) fn daemon_for(cli: &Cli, repo: &Path) -> Result<Option<Self>> {
         let (rt, daemon) = Self::daemon(cli)?;

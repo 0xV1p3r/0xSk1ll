@@ -1,5 +1,5 @@
 // Adding a preset instance: another config folder of a built-in preset's tool, a Harness of its own.
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { FolderOpen } from 'lucide-react';
 import { api } from './api';
 import { Button } from '@/components/ui/button';
@@ -7,13 +7,14 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { rehome, suggestName, toolName } from './harnessKinds';
+import { toolName } from './harnessKinds';
 import type { HarnessChange, HarnessChoice } from './types';
 
 // Same rule as sk1ll-core's check_name, as in the Harness dialog.
 const namePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
-// Asks for the folder and a name (suggested from the folder), and whether to start from the preset's Assignment.
+// Asks for the folder and a name (the Daemon suggests one from the folder), and whether to start from the preset's
+// Assignment. The Daemon derives the instance from the preset as this Machine has it when it previews the change.
 export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
   preset: HarnessChoice; taken: string[]; onClose: () => void;
   onSubmit: (change: HarnessChange, copyAssignmentFrom?: string) => void;
@@ -24,10 +25,20 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
   // Only a preset that is on has an Assignment to start from; one that is off would copy all off.
   const [copy, setCopy] = useState(preset.enabled);
   const [error, setError] = useState('');
-  const tool = toolName(preset.harness.kind ?? preset.name);
+  const kind = preset.harness.kind ?? preset.name;
+  const tool = toolName(kind);
+  // Only the answer to the latest folder counts, and none once the name was typed. Until it is back, the name shown is
+  // the last folder's, so Preview waits.
+  const asked = useRef(0);
+  const [suggesting, setSuggesting] = useState(false);
   const changeHome = (value: string) => {
     setHome(value);
-    if (!named) setName(suggestName(value.trim(), taken));
+    if (named) return;
+    const ask = ++asked.current;
+    if (!value.trim()) { setSuggesting(false); return setName(''); }
+    setSuggesting(true);
+    const answered = (name: string) => { if (ask === asked.current) { setName(name); setSuggesting(false); } };
+    api.suggestInstance({ preset: kind, home: value }).then(suggestion => answered(suggestion.name), () => answered(''));
   };
   const [browsing, setBrowsing] = useState(false);
   const browse = () => {
@@ -43,7 +54,9 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
     if (folder === preset.harness.home) return setError(`${folder} is ${preset.name}'s own config folder; choose another one.`);
     if (!namePattern.test(name)) return setError('Use lowercase letters, digits, - and _ (at most 64), starting with a letter or digit.');
     if (taken.includes(name)) return setError(`${name} already exists; choose another name.`);
-    onSubmit({ op: 'set', name, harness: { ...rehome(preset.harness, folder), kind: preset.harness.kind ?? preset.name } }, copy ? preset.name : undefined);
+    if (suggesting) return;
+    // The Daemon starts it from the preset as this Machine has it: its paths in the preset's folder move to this one.
+    onSubmit({ op: 'add', name, preset: kind, home: folder }, copy ? preset.name : undefined);
   };
   return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
     <DialogContent><DialogHeader><DialogTitle>Add another {tool} config folder</DialogTitle>
@@ -52,11 +65,11 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
         <Field><FieldLabel htmlFor="instance-home">Config folder</FieldLabel><div className="flex gap-2"><Input id="instance-home" required value={home} onChange={e => changeHome(e.target.value)} placeholder={`${preset.harness.home ?? '~/.tool'}_2`} aria-describedby="instance-home-hint" />
             <Button type="button" variant="outline" disabled={browsing} onClick={browse}><FolderOpen data-icon="inline-start" />Browse…</Button></div>
           <FieldDescription id="instance-home-hint">Choose it with Browse… or type it, absolute or starting with ~/: the folder the tool runs with{preset.name === 'claude' ? ' (CLAUDE_CONFIG_DIR)' : preset.name === 'codex' ? ' (CODEX_HOME)' : preset.name === 'copilot' ? ' (COPILOT_HOME)' : ''}.</FieldDescription></Field>
-        <Field><FieldLabel htmlFor="instance-name">Name</FieldLabel><Input id="instance-name" required value={name} onChange={e => { setName(e.target.value); setNamed(true); }} placeholder={`${preset.name}_2`} /></Field>
+        <Field><FieldLabel htmlFor="instance-name">Name</FieldLabel><Input id="instance-name" required value={name} onChange={e => { asked.current++; setSuggesting(false); setName(e.target.value); setNamed(true); }} placeholder={`${preset.name}_2`} /></Field>
         <Field orientation="horizontal"><Checkbox id="instance-copy" checked={copy} onCheckedChange={on => setCopy(on)} />
           <FieldLabel htmlFor="instance-copy" className="font-normal">Copy assignment from {preset.name}</FieldLabel></Field>
         <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts as any new Harness does (on a Fleet, with everything off).'}</FieldDescription>
         <FieldError>{error}</FieldError>
-        <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Preview change</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={suggesting}>Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;
 }

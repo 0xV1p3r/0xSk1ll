@@ -13,6 +13,18 @@ break compatibility.
   there does nothing, as it does at the Server: setting a new-items default to
   its current value no longer gives every item an explicit toggle, and clearing
   a toggle on a Harness without an entry no longer creates one.
+- The app suggests the name of another config folder (Settings → Harnesses →
+  **Add another config folder**) by the rule config folders found in the
+  environment are named by: `~/.Claude Work` is `claude-work`, not
+  `claude_work`, and a taken name falls back to `<preset>-2`.
+- The daemon derives the config directories found in the environment and the
+  preset instances `sk1ll harnesses add --preset --home` and the app add: the
+  `sk1ll` command and the app send it the variables they see (with `~`
+  expanded against their own home), and first-run setup adds the ones you
+  kept, as you saw them, in one request that reports each. A new instance
+  starts from its preset as the Machine has it, a subfolder of the preset's
+  home moved to its own. The local API's version is 3: restart a running
+  daemon after upgrading.
 
 ## [0.3.0] - 2026-11-27
 

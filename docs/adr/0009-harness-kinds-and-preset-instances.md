@@ -1,7 +1,9 @@
 # Harnesses have kinds, and presets have instances
 
 Status: accepted and implemented: preset instances, kinds, matching Rules by
-kind, and offering the instances environment variables point at.
+kind, and offering the instances environment variables point at. Amended:
+the engine, not its clients, derives candidates and instances (see
+Consequences).
 
 Some tools run with another config directory, for a second account:
 Claude Code with `CLAUDE_CONFIG_DIR`, Codex with `CODEX_HOME`, Copilot with
@@ -47,14 +49,36 @@ the preset it is or is an instance of, none for a custom one. A Rule's
 - Instances are found by hand (`sk1ll harnesses add --preset --home`) and
   from the environment variables above; never by globbing directories. The
   daemon runs as a user service without the shell's environment, so the
-  process that has it reads it: core's `machine::candidates` is a pure
-  function of the variables, the harness choices the local API returns and
-  the repo path, which the CLI and the GUI's Tauri side call themselves.
-  Adding a candidate is an ordinary `Set` change through the engine, so the
-  engine stays the only writer of `machine.toml` ([ADR 0008](0008-cli-is-a-client-of-the-engine.md)).
-  During first-run setup the client adds the kept ones through
-  `POST /setup/harnesses/{name}/add` before setup ends (in the CLI's own
-  engine, directly); anywhere else a candidate is only listed until enabled,
-  so an upgrade, or a variable set later, never starts syncing somewhere new.
+  process that has it reads it: the client (the CLI, the GUI's Tauri side)
+  reads the variables and sends the pairs, with `~` expanded against its
+  own home (the daemon's may differ), to the engine, which derives the
+  candidates (`POST /harnesses/candidates`, core's `machine::candidates`)
+  and spells one in its own home `~/`, as sync expands it. Adding one is a harness change through the
+  engine, which stays the only writer of `machine.toml`
+  ([ADR 0008](0008-cli-is-a-client-of-the-engine.md)), and `add --preset
+  --home` is an `add` change the engine derives from `machine.toml`, as is
+  the GUI's instance dialog, whose suggested name the engine gives too
+  (`POST /harnesses/instance`). A new instance starts from its preset as
+  the Machine has it: a path inside the preset's home moves to the
+  instance's, one outside it is the preset's layout there. During first-run
+  setup the client sends the pairs to `POST /setup/candidates/adopt` before
+  setup ends, with the candidates the user kept, by variable and the home
+  shown (not by name, which a concurrent change can move to another
+  directory); unattended setup (`sk1ll init`, `join`) asks for every
+  eligible one instead. The engine derives them again, adds only the
+  selected ones under a name still free in the `machine.toml` it writes,
+  and reports each as added, declined (not kept), skipped for what it
+  overlaps, or refused with the reason, such as no longer being derived as
+  reviewed (`sk1ll init` without a daemon through the engine it runs in its
+  own process, once that holds the machine lock);
+  anywhere else a candidate is only listed until enabled, so an upgrade, or
+  a variable set later, never starts syncing somewhere new.
 - A candidate is offered under its directory's name; the user can't pick
-  another in `enable`, but can `add` the same home under any name.
+  another in `enable`, but can `add` the same home under any name. One rule,
+  core's, names a candidate and the instance the GUI suggests for a folder.
+- Amended: the CLI and the GUI first derived candidates and instances
+  themselves, with copies of the naming and rehoming rules that came to
+  disagree (the GUI named `~/.Claude Work` `claude_work`, core
+  `claude-work`), and the CLI read `machine.toml` itself to derive what
+  `add --preset --home` writes. Behind the engine there is one copy, and
+  the local API's version went up for the endpoints this replaced.
