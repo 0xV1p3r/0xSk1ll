@@ -71,7 +71,9 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .route("/harnesses/take-out", post(take_out_harness))
         .route("/setup/harnesses", get(setup_harnesses))
         .route("/setup/harnesses/{name}", post(set_setup_harness))
-        .route("/setup/harnesses/{name}/add", post(add_setup_instance))
+        .route("/setup/candidates/adopt", post(adopt_candidates))
+        .route("/harnesses/candidates", post(harness_candidates))
+        .route("/harnesses/instance", post(suggest_instance))
         .route("/imports", get(imports))
         .route("/imports/check", post(check_imports))
         .route("/items/create", post(create_item))
@@ -139,6 +141,8 @@ async fn require_repo(State(d): St, request: Request, next: Next) -> Result<Resp
             | "/init"
             | "/join"
             | "/harnesses"
+            | "/harnesses/candidates"
+            | "/harnesses/instance"
             | "/harnesses/config/path"
             | "/fleet"
             | "/log"
@@ -420,13 +424,26 @@ async fn set_setup_harness(
     Ok(Json(d.blocking(move |d, eng| d.set_setup_harness(eng, &name, req.enabled)).await?))
 }
 
-async fn add_setup_instance(
+async fn adopt_candidates(
     State(d): St,
-    UrlPath(name): UrlPath<String>,
-    Json(harness): Json<sk1ll_core::Harness>,
-) -> Result<Json<Vec<HarnessChoice>>> {
+    Json(req): Json<crate::client::AdoptCandidatesRequest>,
+) -> Result<Json<Vec<crate::client::AdoptedCandidate>>> {
     let _harnesses = d.harness_changes.lock().await;
-    Ok(Json(d.blocking(move |d, eng| d.add_setup_instance(eng, &name, harness)).await?))
+    Ok(Json(d.blocking(move |d, eng| d.adopt_candidates(eng, req)).await?))
+}
+
+async fn harness_candidates(
+    State(d): St,
+    Json(req): Json<crate::client::HarnessCandidatesRequest>,
+) -> Result<Json<Vec<sk1ll_core::HarnessCandidate>>> {
+    Ok(Json(d.reading(move |d| d.harness_candidates(&req.vars)).await?))
+}
+
+async fn suggest_instance(
+    State(d): St,
+    Json(req): Json<crate::client::InstanceRequest>,
+) -> Result<Json<sk1ll_core::InstanceSuggestion>> {
+    Ok(Json(d.reading(move |d| d.suggest_instance(&req)).await?))
 }
 
 async fn notifications_enabled(State(d): St) -> Result<Json<bool>> {

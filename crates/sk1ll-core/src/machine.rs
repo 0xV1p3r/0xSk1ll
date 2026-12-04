@@ -13,8 +13,9 @@
 //! upgrade never starts writing somewhere new. First-run setup enables the
 //! ones it finds ([`MachineConfig::adopt_detected_presets`]); anywhere else
 //! they are listed as available until enabled. The instances environment
-//! variables point at ([`candidates`]) are found by the process that has the
-//! environment and offered the same way.
+//! variables point at ([`candidates`]) are offered the same way: the client
+//! that has the environment passes the variables to the engine, which
+//! derives them here.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -176,18 +177,34 @@ impl HarnessCandidate {
     }
 }
 
+/// A preset instance to add by hand, in a home the user chose: what it
+/// syncs into, and the name it is offered under (see [`suggest_instance`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceSuggestion {
+    /// Free on this machine, by the rule candidates are named by.
+    pub name: String,
+    /// Its preset in `harness.home`.
+    pub harness: Harness,
+}
+
 /// The preset instances that the environment variables of [`HOME_VARS`]
 /// point at, as `var` reads them, given the harnesses this machine has
 /// (`choices`, e.g. [`MachineConfig::choices`]) and its skills repo. The
-/// daemon usually runs without the user's shell environment, so the process
-/// that has it (the CLI, the GUI) calls this, and adds a candidate as any
-/// harness change through the engine.
+/// daemon usually runs without the user's shell environment, so the client
+/// that has it (the CLI, the GUI) reads the variables and passes them to the
+/// engine, which calls this and adds a candidate as any harness change.
 ///
-/// A variable is skipped when it isn't an absolute or `~/` path to a
+/// A value is the client's: it expands `~` itself (the engine's home may
+/// not be the client's), so one that isn't an absolute path without `..` is
+/// skipped before anything on disk is looked at. A path in this process's
+/// home is spelled `~/` (what sync expands with the same home), any other
+/// stays absolute. A variable is also skipped when it doesn't name a
 /// directory, or names the preset's own home or the home of a harness that
 /// is on or in `machine.toml`. A candidate that overlaps a harness that is
 /// on, or the repo, carries a warning. Its name is the directory's, without
-/// leading dots, in the harness name charset, else `<preset>-<n>`.
+/// leading dots, in the harness name charset, else `<preset>-<n>`; its
+/// settings are the preset's as this machine has them, moved to its home
+/// (see [`suggest_instance`]).
 pub fn candidates(
     choices: &[HarnessChoice],
     repo: &Path,
@@ -217,7 +234,13 @@ fn candidates_in(
         choices.iter().filter_map(|c| Some((c.name.clone(), locations(&reserved(c)?, home)))).collect();
     let mut out = Vec::new();
     for (env, kind) in HOME_VARS {
-        let Some(spelled) = var(env).as_deref().and_then(|v| v.to_str()).and_then(|v| home_spelling(v, home)) else {
+        // Checked as written before any path is resolved: a bad value never makes this look on disk.
+        let Some(spelled) = var(env)
+            .as_deref()
+            .and_then(|v| v.to_str())
+            .and_then(|v| home_spelling(v, home))
+            .filter(|spelled| plain_home(spelled))
+        else {
             continue;
         };
         let p = preset(kind).expect("HOME_VARS names presets");
@@ -225,7 +248,7 @@ fn candidates_in(
         if !dir.is_dir() || dir == resolve(p.home) || used.contains(&dir) {
             continue;
         }
-        let harness = p.instance(Some(&spelled));
+        let harness = instance_in(choices, p, &spelled);
         if check_harness(kind, &harness, home).is_err() {
             continue;
         }
@@ -256,14 +279,67 @@ fn candidates_in(
     out
 }
 
-/// `value` as a `home` is written: `~/` for a path in the user's home,
-/// without a trailing `/`; `None` unless it is absolute or starts with `~/`.
+/// A new instance of the preset `kind` in `home` (absolute or `~/`, a
+/// trailing `/` dropped), as `sk1ll harnesses add --preset --home` derives
+/// it ([`MachineConfig::rebased`] of a name no entry has): the preset's
+/// settings as this machine has them (its entry among `choices`), with each
+/// path inside the preset's home moved to `home`; a path outside it, or
+/// none, is the preset's own layout under `home`. And the name it is offered
+/// under, by the rule [`candidates`] are named by against the harnesses this
+/// machine has (`choices`). Changes nothing, and checks no overlap: the
+/// change that adds it does.
+pub fn suggest_instance(choices: &[HarnessChoice], kind: &str, home: &str) -> Result<InstanceSuggestion> {
+    let p = preset(kind).ok_or_else(|| {
+        Error::Invalid(format!("no preset `{kind}` (presets: {})", presets().collect::<Vec<_>>().join(", ")))
+    })?;
+    let home = home.trim();
+    let home = if home.len() > 1 { home.trim_end_matches('/') } else { home };
+    if !plain_home(home) {
+        return Err(Error::Invalid(format!(
+            "`{home}` can't be a config directory: it must be absolute or start with `~/`, without `..`"
+        )));
+    }
+    let taken: Vec<String> = presets().map(String::from).chain(choices.iter().map(|c| c.name.clone())).collect();
+    Ok(InstanceSuggestion { name: candidate_name(home, kind, &taken), harness: instance_in(choices, p, home) })
+}
+
+/// An instance of `p` in `home`, rebased from the preset as `choices` has
+/// it on this machine (see [`rehomed`]).
+fn instance_in(choices: &[HarnessChoice], p: &Preset, home: &str) -> Harness {
+    let own = choices.iter().find(|c| c.preset && c.name == p.name).map(|c| c.harness.clone());
+    rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home)
+}
+
+/// An instance of `p` in `home`, from `from`, the preset's settings as this
+/// machine has them: a path inside `from`'s home moves with it to `home`
+/// (`team-skills` stays `team-skills`); one outside it, or none, is `p`'s
+/// own layout under `home`, since keeping it would sync two harnesses into
+/// one place. The format and mode are `from`'s.
+fn rehomed(p: &Preset, from: &Harness, home: &str) -> Harness {
+    let own = p.instance(Some(home));
+    let old = from.home.as_deref().unwrap_or(p.home).trim_end_matches('/');
+    let moved = |path: &Option<String>, declared: Option<String>| {
+        path.as_deref()
+            .and_then(|path| path.strip_prefix(old))
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'))
+            .map(|rest| format!("{}{rest}", home.trim_end_matches('/')))
+            .or(declared)
+    };
+    Harness {
+        skills: moved(&from.skills, own.skills.clone()),
+        instructions: moved(&from.instructions, own.instructions.clone()),
+        instructions_format: from.instructions_format,
+        mode: from.mode,
+        ..own
+    }
+}
+
+/// The absolute path `value` as a `home` is written: `~/` for a path in
+/// `home` (this process's, which sync expands `~` with), without a trailing
+/// `/`; `None` unless it is absolute. A `~` is the client's to expand.
 fn home_spelling(value: &str, home: &Path) -> Option<String> {
     let value = value.trim();
     let value = if value.len() > 1 { value.trim_end_matches('/') } else { value };
-    if value.starts_with("~/") {
-        return Some(value.to_string());
-    }
     let path = Path::new(value);
     if !path.is_absolute() {
         return None;
@@ -319,6 +395,27 @@ pub enum HarnessChange {
     /// name that isn't a preset, a `harness.kind` makes it an instance of
     /// that preset (rooted at `harness.home`), written the same way.
     Set { name: String, harness: Harness },
+    /// Adds a harness, or changes one, from what its `machine.toml` entry
+    /// sets (`sk1ll harnesses add`): `preset` and `home` make it that preset
+    /// (or an instance of it) rooted there, derived as
+    /// [`MachineConfig::rebased`] derives it, and each other setting given
+    /// replaces that one (a path of `""`: none). What is left out keeps its
+    /// value. The writer makes it the [`HarnessChange::Set`] that results.
+    Add {
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        preset: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        home: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        skills: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instructions_format: Option<InstructionsFormat>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<LinkMode>,
+    },
     /// Deletes the entry: a custom harness goes away, and a preset goes back
     /// to its built-in settings.
     Remove { name: String },
@@ -327,7 +424,11 @@ pub enum HarnessChange {
 impl HarnessChange {
     pub fn name(&self) -> &str {
         match self {
-            Self::Enable { name } | Self::Disable { name } | Self::Set { name, .. } | Self::Remove { name } => name,
+            Self::Enable { name }
+            | Self::Disable { name }
+            | Self::Set { name, .. }
+            | Self::Add { name, .. }
+            | Self::Remove { name } => name,
         }
     }
 }
@@ -839,7 +940,15 @@ impl MachineConfig {
                         presets().collect::<Vec<_>>().join(", ")
                     ))
                 })?;
-                if kind == name { p.harness(home) } else { p.instance(home) }
+                match home {
+                    _ if kind == name => p.harness(home),
+                    // A new instance starts from the preset as this machine has it, moved to its home.
+                    Some(home) if !self.harnesses.contains_key(name) => {
+                        let own = self.preset_named(kind).map(|p| preset_harness(p, self.harnesses.get(p.name)));
+                        rehomed(p, &own.unwrap_or_else(|| p.harness(None)), home)
+                    }
+                    _ => p.instance(home),
+                }
             }
         };
         // A custom entry's paths are its own; an override of a preset (or
@@ -939,9 +1048,54 @@ impl MachineConfig {
         Ok(edit.config)
     }
 
+    /// Like [`Self::write_change`], for a change that adds a harness under a
+    /// name nothing has: refused ([`Error::Changed`]) if the `machine.toml`
+    /// it writes over has an entry by that name, or it is a preset's, so a
+    /// harness added meanwhile is never overwritten.
+    pub fn write_new(path: &Path, change: &HarnessChange, repo: &Path) -> Result<Self> {
+        let snapshot = Snapshot::take(path)?;
+        let name = change.name();
+        if preset(name).is_some() || Self::from_snapshot(&snapshot)?.harnesses.contains_key(name) {
+            return Err(Error::Changed(format!(
+                "harness `{name}` was added to {} meanwhile; look again",
+                path.display()
+            )));
+        }
+        let edit = Self::edit(&snapshot, change, repo)?;
+        edit.write(&snapshot)?;
+        Ok(edit.config)
+    }
+
+    /// `change` with an [`HarnessChange::Add`] made the
+    /// [`HarnessChange::Set`] it means for this `machine.toml`; any other
+    /// change as it is.
+    pub fn resolved(&self, change: &HarnessChange) -> Result<HarnessChange> {
+        let HarnessChange::Add { name, preset, home, skills, instructions, instructions_format, mode } = change else {
+            return Ok(change.clone());
+        };
+        let mut harness = self.rebased(name, preset.as_deref(), home.as_deref())?;
+        let path = |v: &String| Some(v.clone()).filter(|v| !v.is_empty());
+        if let Some(v) = skills {
+            harness.skills = path(v);
+        }
+        if let Some(v) = instructions {
+            harness.instructions = path(v);
+        }
+        if let Some(format) = instructions_format {
+            harness.instructions_format = *format;
+        }
+        if let Some(mode) = mode {
+            harness.mode = *mode;
+        }
+        Ok(HarnessChange::Set { name: name.clone(), harness })
+    }
+
     fn edit_in(snapshot: &Snapshot, change: &HarnessChange, repo: &Path, home: &Path) -> Result<ConfigEdit> {
         let path = snapshot.path();
         let before = Self::from_snapshot(snapshot)?;
+        if let HarnessChange::Add { .. } = change {
+            return Self::edit_in(snapshot, &before.resolved(change)?, repo, home);
+        }
         let name = change.name();
         // The preset `name` means here, unless an entry of its own took the
         // name and this change doesn't make it that preset again.
@@ -956,6 +1110,7 @@ impl MachineConfig {
             HarnessChange::Enable { .. } | HarnessChange::Disable { .. } if !known => {
                 return Err(Error::Invalid(format!("no harness `{name}` (see `sk1ll harnesses --all`)")));
             }
+            HarnessChange::Add { .. } => unreachable!("resolved to a `Set` above"),
             HarnessChange::Enable { .. } => {
                 match preset_of {
                     Some(p) if p.opt_in => doc.entry(name)?["enabled"] = toml_edit::value(true),

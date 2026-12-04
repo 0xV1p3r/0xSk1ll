@@ -499,26 +499,28 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
         bail!("{} is already a skills repo", root.display());
     } else {
         let cfg = fleet::daemon_config(cli)?;
-        let _machine = sk1ll_daemon::MachineLock::acquire(&cfg)?;
+        // A machine without machine.toml is set up for the first time here,
+        // by an engine in this process (which holds the machine lock).
+        let machine_path = cfg.machine_config.clone();
+        let first_run = !root.join(".git").exists() && std::fs::symlink_metadata(&machine_path).is_err();
+        let engine = first_run.then(|| Session::for_new_repo(cli, root)).transpose()?;
+        let _machine = match engine {
+            Some(_) => None,
+            None => Some(sk1ll_daemon::MachineLock::acquire(&cfg)?),
+        };
         let _lock = sk1ll_core::EngineLock::for_new_repo(root)?;
-        // A machine without machine.toml is set up for the first time here:
-        // it takes up the opt-in presets it finds (see MachineConfig::adopt_detected_presets).
-        let machine_path = cfg.machine_config;
-        if !root.join(".git").exists() && std::fs::symlink_metadata(&machine_path).is_err() {
+        // Checked again now that the engine holds the machine lock: another sk1ll may have set this
+        // Machine up (or created the repo) since the first look, and then this is no first run.
+        let first_run = first_run && !root.join(".git").exists() && std::fs::symlink_metadata(&machine_path).is_err();
+        if let Some(session) = engine.as_ref().filter(|_| first_run) {
+            // The config directories this environment points at, added as
+            // first-run setup adds them; then the opt-in presets it finds
+            // (see MachineConfig::adopt_detected_presets), as Init does.
+            if !session.status.repo_ready && fleet::same_path(&session.status.repo, root) {
+                harnesses::adopt_candidates(session)?;
+            }
             for warning in MachineConfig::adopt_detected_presets(&machine_path, root)? {
                 eprintln!("{warning}");
-            }
-            // And the config directories this environment points at.
-            let choices = MachineConfig::load(&machine_path)?.choices();
-            for c in harnesses::env_candidates(&choices, root) {
-                let what = harnesses::describe(&c);
-                match &c.warning {
-                    Some(warning) => eprintln!("{} ({what}): not added: {warning}", c.name),
-                    None => match MachineConfig::write_change(&machine_path, &c.change(), root) {
-                        Ok(_) => eprintln!("added harness {} ({what})", c.name),
-                        Err(e) => eprintln!("{} ({what}): not added: {e}", c.name),
-                    },
-                }
             }
         }
         std::fs::create_dir_all(root)?;

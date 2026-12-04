@@ -3,11 +3,14 @@ use super::*;
 use sk1ll_core::harness_change;
 use sk1ll_core::{HarnessChange, HarnessOrigin, MachineConfig, Repo};
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::sync::Arc;
 
 use crate::client::{
-    Event, HarnessApplied, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessTakenOut,
-    HarnessView, PlacementView,
+    AdoptCandidatesRequest, AdoptedCandidate, CandidateOutcome, CandidateSelection, Event, HarnessApplied,
+    HarnessCandidate, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessTakenOut,
+    HarnessView, InstanceRequest, InstanceSuggestion, PlacementView,
 };
 use crate::error::{Error, Result};
 
@@ -42,32 +45,95 @@ impl Daemon {
         self.setup_harnesses()
     }
 
-    /// Adds the preset instance `name` (`harness.kind` in `harness.home`)
-    /// during first-run setup: a candidate the client found in its
-    /// environment (see [`sk1ll_core::machine::candidates`]) and kept on.
-    /// The usual checks apply, as for `sk1ll harnesses add`.
-    pub(crate) fn add_setup_instance(
+    /// First-run setup adds the preset instances the client's variables
+    /// point at (see [`Daemon::harness_candidates`]) that `req.adopt`
+    /// selects, each that overlaps nothing, checked as `sk1ll harnesses add`
+    /// checks it. Interactive setup selects what the user kept by variable
+    /// and home: one the engine now derives in another home, or no longer
+    /// offers, is refused, and any it didn't keep (or never saw) is left
+    /// out. Each is added under a name nothing has in the `machine.toml` it
+    /// writes over. One that is refused is reported, and the rest still
+    /// added.
+    pub(crate) fn adopt_candidates(
         &self,
         _eng: &mut Engine,
-        name: &str,
-        harness: sk1ll_core::Harness,
-    ) -> Result<Vec<HarnessChoice>> {
+        req: AdoptCandidatesRequest,
+    ) -> Result<Vec<AdoptedCandidate>> {
         if !self.is_standalone() || self.repo_root().join(".git").exists() {
             return Err(Error::Conflict(format!(
-                "harnesses can be added here only during first-run setup; use POST /harnesses/apply \
-                 (Settings or `sk1ll harnesses add`), or edit {}",
+                "config directories are added here only during first-run setup; use POST /harnesses/apply \
+                 (Settings or `sk1ll harnesses enable`), or edit {}",
                 self.cfg.machine_config.display()
             )));
         }
-        if harness.kind.is_none() || harness.home.is_none() {
-            return Err(Error::BadRequest("only a preset instance (a kind and a home) is added in setup".into()));
+        let kept = match &req.adopt {
+            CandidateSelection::AllEligible => None,
+            CandidateSelection::Kept(kept) => Some(kept),
+        };
+        // What was reviewed, as the engine would derive it in that home: reported if it is refused.
+        let choices = self.setup_harnesses()?;
+        let mut reviewed = Vec::new();
+        for k in kept.into_iter().flatten() {
+            let Some((_, kind)) = sk1ll_core::machine::HOME_VARS.iter().find(|(var, _)| *var == k.var) else {
+                return Err(Error::BadRequest(format!("`{}` names no config directory", k.var)));
+            };
+            let s = sk1ll_core::machine::suggest_instance(&choices, kind, &k.home)?;
+            reviewed
+                .push((k, HarnessCandidate { name: s.name, var: k.var.clone(), harness: s.harness, warning: None }));
         }
-        if self.setup_harnesses()?.iter().any(|c| c.name == name) {
-            return Err(Error::Conflict(format!("harness `{name}` exists already")));
+        let mut adopted = Vec::new();
+        for candidate in self.harness_candidates(&req.vars)? {
+            let review = reviewed.iter().position(|(k, _)| k.var == candidate.var).map(|i| reviewed.remove(i).0);
+            let outcome = match (kept, review) {
+                (Some(_), None) => CandidateOutcome::Declined,
+                (Some(_), Some(k)) if candidate.harness.home.as_deref() != Some(k.home.as_str()) => {
+                    CandidateOutcome::Refused {
+                        reason: format!(
+                            "{} now points at {}, not {} as reviewed; review it again",
+                            candidate.var,
+                            candidate.harness.home.as_deref().unwrap_or_default(),
+                            k.home
+                        ),
+                    }
+                }
+                _ if candidate.warning.is_some() => {
+                    CandidateOutcome::Skipped { warning: candidate.warning.clone().unwrap_or_default() }
+                }
+                _ => {
+                    sk1ll_core::failpoint!(DaemonBeforeCandidateAdd, &self.cfg.machine_config);
+                    match MachineConfig::write_new(&self.cfg.machine_config, &candidate.change(), self.repo_root()) {
+                        Ok(_) => CandidateOutcome::Added,
+                        Err(e) => match Error::from(e) {
+                            Error::BadRequest(reason) | Error::Conflict(reason) => CandidateOutcome::Refused { reason },
+                            e => return Err(e),
+                        },
+                    }
+                }
+            };
+            adopted.push(AdoptedCandidate { candidate, outcome });
         }
-        let change = HarnessChange::Set { name: name.into(), harness };
-        MachineConfig::write_change(&self.cfg.machine_config, &change, self.repo_root())?;
-        self.setup_harnesses()
+        // Kept, but no longer offered: added meanwhile, say, or its directory is gone.
+        for (k, candidate) in reviewed {
+            let reason = format!("{} at {} is no longer offered; review it again", k.var, k.home);
+            adopted.push(AdoptedCandidate { candidate, outcome: CandidateOutcome::Refused { reason } });
+        }
+        Ok(adopted)
+    }
+
+    /// A reader: the preset instances `vars` (the client's environment, see
+    /// [`HarnessCandidatesRequest`]) point at, given this Machine's harnesses
+    /// as first-run setup has them (see [`Daemon::setup_harnesses`]) and the
+    /// skills repo. Writes nothing.
+    pub(crate) fn harness_candidates(&self, vars: &BTreeMap<String, String>) -> Result<Vec<HarnessCandidate>> {
+        let choices = self.setup_harnesses()?;
+        let var = |name: &str| vars.get(name).filter(|v| !v.is_empty()).map(OsString::from);
+        Ok(sk1ll_core::machine::candidates(&choices, self.repo_root(), var))
+    }
+
+    /// A reader: an instance of `req.preset` in `req.home`, named by the
+    /// rule candidates are named by. Writes nothing.
+    pub(crate) fn suggest_instance(&self, req: &InstanceRequest) -> Result<InstanceSuggestion> {
+        Ok(sk1ll_core::machine::suggest_instance(&self.setup_harnesses()?, &req.preset, &req.home)?)
     }
 
     /// A reader: no engine mutex.
@@ -140,7 +206,7 @@ impl Daemon {
     /// one after the change. One that is on would be synced with the copy
     /// at its old paths first, so it copies with `assign --copy-from` instead.
     fn check_copy(&self, change: &HarnessChange, from: &str) -> Result<()> {
-        if !matches!(change, HarnessChange::Set { .. } | HarnessChange::Enable { .. }) {
+        if !matches!(change, HarnessChange::Set { .. } | HarnessChange::Add { .. } | HarnessChange::Enable { .. }) {
             return Err(Error::BadRequest("only adding or enabling a harness copies an Assignment".into()));
         }
         let to = change.name();

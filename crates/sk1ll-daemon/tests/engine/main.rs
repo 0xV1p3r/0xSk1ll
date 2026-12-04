@@ -617,3 +617,224 @@ fn a_harness_edit_within_the_racy_window_is_reconciled_again() {
         settle().await;
     });
 }
+
+/// First-run setup: the client sends its variables (with `~` expanded
+/// against its own home), and the engine derives the candidates, names them
+/// as it names an instance added by hand, and adds the selected ones in one
+/// operation, saying what became of each. Interactive setup selects what the
+/// user kept by variable and home: one it never saw offered (it became
+/// eligible since) is left out, and one the engine no longer derives as it
+/// was reviewed is refused. Unattended setup selects every eligible one. The
+/// writer refuses one a concurrent edit got in the way of: its directory
+/// taken, or its name. Only before the repo exists.
+#[test]
+fn first_run_setup_adopts_the_candidates_a_client_found() {
+    use sk1ll_core::failpoints::Point;
+    use sk1ll_daemon::client::{
+        AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest, InstanceRequest,
+        ReviewedCandidate,
+    };
+
+    let (m, mut cfg) = fixture();
+    let _home = m.home.enter();
+    let existing = cfg.clone();
+    cfg.repo = Some(m.root().join("new-repo"));
+    let dir = |rel: &str| {
+        let path = m.root().join(rel);
+        std::fs::create_dir_all(&path).unwrap();
+        path.to_str().unwrap().to_string()
+    };
+    let root = dir("");
+    let (work, other, late, late2) = (dir(".claude_work"), dir(".Copilot X"), dir("alt"), dir("y/alt"));
+    let client_home = m.root().join("client");
+    let at_client = dir("client/.claude_c");
+    let vars = |pairs: &[(&str, &str)]| -> std::collections::BTreeMap<String, String> {
+        pairs.iter().map(|(var, value)| (var.to_string(), value.to_string())).collect()
+    };
+    // CODEX_HOME's skills directory is `agent`'s, until `agent` is turned off.
+    let first = vars(&[("CLAUDE_CONFIG_DIR", &work), ("CODEX_HOME", &root), ("COPILOT_HOME", &other)]);
+    let adopt = |vars, adopt| AdoptCandidatesRequest { vars, adopt };
+    let before = read(&cfg.machine_config);
+
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        assert!(!c.status().await.unwrap().repo_ready);
+        let found = c.harness_candidates(&HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
+        let named: Vec<_> = found.iter().map(|f| (f.var.as_str(), f.warning.as_deref())).collect();
+        assert_eq!(
+            named,
+            [("CLAUDE_CONFIG_DIR", None), ("CODEX_HOME", Some("overlaps agent")), ("COPILOT_HOME", None)]
+        );
+        assert_eq!((found[0].name.as_str(), found[2].name.as_str()), ("claude_work", "copilot-x"));
+        // The name and settings a home chosen by hand gets.
+        let chosen = InstanceRequest { preset: "claude".into(), home: format!("{work}/") };
+        let suggested = c.suggest_instance(&chosen).await.unwrap();
+        assert_eq!((&suggested.name, &suggested.harness), (&found[0].name, &found[0].harness));
+
+        // `~` is the client's home: it expands it; the engine resolves no `~` (nor a `..`) of its own.
+        let client = |home: Option<&std::path::Path>, value: &str| {
+            HarnessCandidatesRequest::from_vars([("CLAUDE_CONFIG_DIR", value.to_string())], home)
+        };
+        let found = c.harness_candidates(&client(Some(&client_home), "~/.claude_c/")).await.unwrap();
+        assert_eq!(found.iter().map(|f| f.harness.home.as_deref()).collect::<Vec<_>>(), [Some(at_client.as_str())]);
+        for raw in [client(None, "~/.claude_c"), client(None, &format!("{root}/client/../.Copilot X"))] {
+            assert_eq!(c.harness_candidates(&raw).await.unwrap(), [], "{raw:?}");
+        }
+        assert_eq!(read(&cfg.machine_config), before, "listing writes nothing");
+
+        // The user keeps claude_work only, and turns `agent` off: CODEX_HOME is eligible now, but was never
+        // offered, so it is left out with copilot-x, which the user didn't keep.
+        let reviewed = c.harness_candidates(&HarnessCandidatesRequest { vars: first.clone() }).await.unwrap();
+        c.set_setup_harness("agent", false).await.unwrap();
+        let kept = CandidateSelection::Kept(vec![ReviewedCandidate::from(&reviewed[0])]);
+        let adopted = c.adopt_candidates(&adopt(first.clone(), kept)).await.unwrap();
+        let outcomes: Vec<_> = adopted.iter().map(|a| (a.candidate.var.as_str(), a.outcome.clone())).collect();
+        assert_eq!(
+            outcomes,
+            [
+                ("CLAUDE_CONFIG_DIR", CandidateOutcome::Added),
+                ("CODEX_HOME", CandidateOutcome::Declined),
+                ("COPILOT_HOME", CandidateOutcome::Declined),
+            ]
+        );
+        let config = read(&cfg.machine_config);
+        assert!(
+            config.contains(&format!("[harnesses.claude_work]\npreset = \"claude\"\nhome = \"{work}\"\n")),
+            "{config}"
+        );
+        assert!(!config.contains("preset = \"codex\"") && !config.contains("preset = \"copilot\""), "{config}");
+        // Added, it is a Harness, no longer a candidate.
+        let req = HarnessCandidatesRequest { vars: vars(&[("CLAUDE_CONFIG_DIR", &work)]) };
+        assert!(c.harness_candidates(&req).await.unwrap().is_empty());
+
+        // Kept, but the engine derives it elsewhere, or no longer offers it: refused, nothing written.
+        let stale = CandidateSelection::Kept(vec![
+            ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: late2.clone() },
+            ReviewedCandidate { var: "COPILOT_HOME".into(), home: other.clone() },
+        ]);
+        let adopted = c.adopt_candidates(&adopt(vars(&[("CLAUDE_CONFIG_DIR", &late)]), stale)).await.unwrap();
+        let reasons: Vec<_> = adopted
+            .iter()
+            .map(|a| match &a.outcome {
+                CandidateOutcome::Refused { reason } => (a.candidate.var.as_str(), reason.as_str()),
+                outcome => panic!("{outcome:?}"),
+            })
+            .collect();
+        assert_eq!(reasons.len(), 2, "{reasons:?}");
+        assert!(reasons[0].0 == "CLAUDE_CONFIG_DIR" && reasons[0].1.contains("as reviewed"), "{reasons:?}");
+        assert!(reasons[1].0 == "COPILOT_HOME" && reasons[1].1.contains("no longer offered"), "{reasons:?}");
+        assert_eq!(adopted[1].candidate.name, "copilot-x");
+        let error = c
+            .adopt_candidates(&adopt(
+                first.clone(),
+                CandidateSelection::Kept(vec![ReviewedCandidate { var: "PATH".into(), home: other.clone() }]),
+            ))
+            .await
+            .unwrap_err();
+        assert_eq!(error.status, Some(400), "{error}");
+        assert_eq!(read(&cfg.machine_config), config);
+
+        // Another writer takes the directory just before it is added: the writer refuses it, and says why.
+        let edit = |entry: String| {
+            let path = cfg.machine_config.clone();
+            failpoints::once_shared(Point::DaemonBeforeCandidateAdd, &cfg.machine_config, move |_| {
+                let mut text = std::fs::read_to_string(&path).unwrap();
+                text.push_str(&entry);
+                std::fs::write(&path, text).unwrap();
+            })
+        };
+        let all = |pairs: &[(&str, &str)]| adopt(vars(pairs), CandidateSelection::AllEligible);
+        let _edit = edit(format!("[harnesses.squatter]\nskills = \"{late}/skills\"\n"));
+        let adopted = c.adopt_candidates(&all(&[("CLAUDE_CONFIG_DIR", &late)])).await.unwrap();
+        let [refused] = adopted.as_slice() else { panic!("{adopted:?}") };
+        assert_eq!(refused.candidate.name, "alt");
+        let CandidateOutcome::Refused { reason } = &refused.outcome else { panic!("{refused:?}") };
+        assert!(reason.contains("squatter"), "{reason}");
+        assert!(!read(&cfg.machine_config).contains("[harnesses.alt]"));
+        drop(_edit);
+        // Or the name it is offered under: refused, and what the other writer added stays as it wrote it.
+        let theirs = format!("[harnesses.alt]\nskills = \"{root}/elsewhere/skills\"\n");
+        let _edit = edit(theirs.clone());
+        let adopted = c.adopt_candidates(&all(&[("CLAUDE_CONFIG_DIR", &late2)])).await.unwrap();
+        let [refused] = adopted.as_slice() else { panic!("{adopted:?}") };
+        assert_eq!(refused.candidate.name, "alt");
+        let CandidateOutcome::Refused { reason } = &refused.outcome else { panic!("{refused:?}") };
+        assert!(reason.contains("was added"), "{reason}");
+        let config = read(&cfg.machine_config);
+        assert!(config.ends_with(&theirs), "{config}");
+        drop(_edit);
+
+        // Unattended, every eligible one is added: CODEX_HOME too, now that `agent` is off.
+        let adopted = c.adopt_candidates(&all(&[("CODEX_HOME", &root), ("COPILOT_HOME", &other)])).await.unwrap();
+        let outcomes: Vec<_> = adopted.iter().map(|a| (a.candidate.var.as_str(), a.outcome.clone())).collect();
+        assert_eq!(outcomes, [("CODEX_HOME", CandidateOutcome::Added), ("COPILOT_HOME", CandidateOutcome::Added)]);
+    });
+
+    // Once the repo exists, setup is over: the operation is refused as a whole.
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&existing);
+        let req = adopt(vars(&[("COPILOT_HOME", &other)]), CandidateSelection::AllEligible);
+        let error = engine.client().adopt_candidates(&req).await.unwrap_err();
+        assert_eq!(error.status, Some(409), "{error}");
+        assert!(error.message.contains("first-run setup"), "{error}");
+    });
+}
+
+/// `sk1ll harnesses add --preset --home` and the GUI's instance dialog send
+/// an `add` change: the engine derives the instance from `machine.toml`
+/// (the same settings it suggests for that home), writes only `preset` and
+/// `home`, and refuses what it can't add with the reason.
+#[test]
+fn an_add_change_is_derived_and_checked_by_the_engine() {
+    use sk1ll_daemon::client::{HarnessChange, HarnessChangeRequest, InstanceRequest};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let home = m.root().join(".codex_2");
+    std::fs::create_dir_all(&home).unwrap();
+    let home = home.to_str().unwrap().to_string();
+    let add = |name: &str, preset: &str, home: &str| HarnessChangeRequest {
+        fingerprint: None,
+        change: HarnessChange::Add {
+            name: name.into(),
+            preset: Some(preset.into()),
+            home: Some(home.into()),
+            skills: None,
+            instructions: None,
+            instructions_format: None,
+            mode: None,
+        },
+        copy_assignment_from: None,
+    };
+
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let suggested =
+            c.suggest_instance(&InstanceRequest { preset: "codex".into(), home: home.clone() }).await.unwrap();
+        assert_eq!(suggested.name, "codex_2");
+        let mut req = add(&suggested.name, "codex", &home);
+        let preview = c.preview_harness(&req).await.unwrap();
+        assert_eq!(preview.after.as_ref(), Some(&suggested.harness));
+        req.fingerprint = Some(preview.fingerprint);
+        c.apply_harness(&req).await.unwrap();
+        let config = read(&cfg.machine_config);
+        assert!(config.ends_with(&format!("[harnesses.codex_2]\npreset = \"codex\"\nhome = \"{home}\"\n")), "{config}");
+
+        // Refused with the reason: an unknown preset, a home that overlaps a Harness, a home that isn't one.
+        for (req, why) in [
+            (add("x", "nope", &home), "no preset `nope`"),
+            (add("y", "claude", m.root().to_str().unwrap()), "`agent`"),
+            (add("z", "claude", "relative"), "absolute"),
+        ] {
+            let error = c.preview_harness(&req).await.unwrap_err();
+            assert_eq!(error.status, Some(400), "{error}");
+            assert!(error.message.contains(why), "{why}: {error}");
+        }
+        let error =
+            c.suggest_instance(&InstanceRequest { preset: "codex".into(), home: "~".into() }).await.unwrap_err();
+        assert_eq!(error.status, Some(400), "{error}");
+        assert_eq!(read(&cfg.machine_config), config);
+    });
+}

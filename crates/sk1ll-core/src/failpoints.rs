@@ -221,6 +221,9 @@ points! {
     DaemonBeforeTakeOutApply,
     /// A take-out: after its last check, before `machine.toml` is written.
     DaemonBeforeTakeOutWrite,
+    /// First-run setup adopting the candidates the client's variables point
+    /// at: before each is written into `machine.toml`.
+    DaemonBeforeCandidateAdd,
     /// The machine-local assignment store: before a write is swapped in.
     /// Path: the store file.
     DaemonStoreBeforeSwap,

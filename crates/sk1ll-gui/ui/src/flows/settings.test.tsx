@@ -143,7 +143,7 @@ it('lists config folders found in the environment and enables one as a preset in
   expect(found.getByText(/from CLAUDE_CONFIG_DIR/)).toBeTruthy();
   expect(found.getByText("Can't be enabled: it overlaps the skills repo.")).toBeTruthy();
   expect(isDisabled(found.getByRole('button', { name: 'Enable repo' }))).toBe(true);
-  expect(daemon.sent('harness_candidates')).toEqual([{ setup: false }]);
+  expect(daemon.sent('harness_candidates')).toEqual([{}]);
 
   await user.click(found.getByRole('button', { name: 'Enable claude_2' }));
   const confirm = await dialog('Save claude_2?');
@@ -160,9 +160,13 @@ it('adds another config folder of a preset as an instance with its Assignment, s
   await heading('Settings');
   await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
   const form = await dialog('Add another Claude Code config folder');
-  // The name follows the folder, made a Harness name that isn't taken; copying claude's Assignment is the default.
+  // The Daemon names it after the folder, as it names one found in the environment; copying claude's Assignment is the default.
   await user.type(form.getByLabelText('Config folder'), '~/.Claude Work/');
-  expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_work');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude-work'));
+  expect(daemon.sent('suggest_instance').at(-1)).toEqual({ request: { preset: 'claude', home: '~/.Claude Work/' } });
+  // A preset's name is taken: the Daemon falls back to the preset's.
+  await user.clear(form.getByLabelText('Config folder')); await user.type(form.getByLabelText('Config folder'), '~/work/codex');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude-2'));
   await user.clear(form.getByLabelText('Config folder')); await user.type(form.getByLabelText('Config folder'), '~/.claude');
   await user.click(form.getByRole('button', { name: 'Preview change' }));
   expect(form.getByText(/claude's own config folder/)).toBeTruthy();
@@ -174,15 +178,15 @@ it('adds another config folder of a preset as an instance with its Assignment, s
   daemon.pickedFolder = '~/.claude_2';
   await user.click(form.getByRole('button', { name: 'Browse…' }));
   await waitFor(() => expect((form.getByLabelText('Config folder') as HTMLInputElement).value).toBe('~/.claude_2'));
-  expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_2');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_2'));
   expect(checked(form.getByRole('checkbox', { name: 'Copy assignment from claude' }))).toBe(true);
   await user.click(form.getByRole('button', { name: 'Preview change' }));
 
   const save = await dialog('Save claude_2?');
   expect(save.getByText(/First claude_2 gets claude's Assignment/)).toBeTruthy();
   expect(await save.findByText('~/.claude_2/skills/code-review')).toBeTruthy();
-  const request = { change: { op: 'set', name: 'claude_2', harness: { kind: 'claude', home: '~/.claude_2', skills: '~/.claude_2/skills',
-    instructions: '~/.claude_2/CLAUDE.md', instructions_format: 'block', mode: 'symlink' } }, copy_assignment_from: 'claude' };
+  // The Daemon derives the instance from the preset as this Machine has it.
+  const request = { change: { op: 'add', name: 'claude_2', preset: 'claude', home: '~/.claude_2' }, copy_assignment_from: 'claude' };
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request });
   await user.click(save.getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(daemon.sent('apply_harness')).toEqual([{ request: { ...request, fingerprint: expect.any(String) } }]));
@@ -204,6 +208,52 @@ it('adds another config folder of a preset as an instance with its Assignment, s
   expect(within(await panel.findByRole('columnheader', { name: /^claude_2/ })).getByText('Claude Code')).toBeTruthy();
 });
 
+it('starts another config folder from the preset as this Machine has it: its own subfolders move with the folder', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => {
+    // claude syncs Skills into a subfolder of its own, and Rules outside its folder.
+    const claude = daemon.setupHarnesses.find(h => h.name === 'claude')!;
+    claude.harness = { ...claude.harness, skills: '~/.claude/team-skills', instructions: '~/.config/claude/CLAUDE.md', mode: 'copy' };
+  } });
+  await heading('Settings');
+  await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
+  const form = await dialog('Add another Claude Code config folder');
+  await user.type(form.getByLabelText('Config folder'), '~/.claude-work');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude-work'));
+  await user.click(form.getByRole('button', { name: 'Preview change' }));
+  const save = await dialog('Save claude-work?');
+  expect(await save.findByText('~/.claude-work/team-skills/code-review')).toBeTruthy();
+  expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'add', name: 'claude-work', preset: 'claude', home: '~/.claude-work' }, copy_assignment_from: 'claude' } });
+  await user.click(save.getByRole('button', { name: 'Apply' }));
+  // Rules outside claude's folder would be shared: the instance has the preset's own Rules folder instead.
+  await waitFor(() => expect(daemon.setupHarnesses.find(h => h.name === 'claude-work')?.harness).toEqual({ kind: 'claude', home: '~/.claude-work',
+    skills: '~/.claude-work/team-skills', instructions: '~/.claude-work/rules', instructions_format: 'block', mode: 'copy' }));
+});
+
+it('waits for the name of the folder last chosen before it previews', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  await heading('Settings');
+  await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
+  const form = await dialog('Add another Claude Code config folder');
+  await user.type(form.getByLabelText('Config folder'), '~/.claude_a');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_a'));
+  // The suggestion for the folder chosen next is slow: until it is back, the name shown is the last folder's.
+  let answer: (suggestion: unknown) => void = () => {};
+  daemon.override('suggest_instance', () => new Promise(resolve => { answer = resolve; }));
+  daemon.pickedFolder = '~/.claude_b';
+  await user.click(form.getByRole('button', { name: 'Browse…' }));
+  await waitFor(() => expect((form.getByLabelText('Config folder') as HTMLInputElement).value).toBe('~/.claude_b'));
+  const preview = form.getByRole('button', { name: 'Preview change' });
+  expect(isDisabled(preview)).toBe(true);
+  await user.click(preview);
+  expect(daemon.sent('preview_harness')).toEqual([]);
+  answer({ name: 'claude_b', harness: daemon.setupHarnesses[0].harness });
+  await waitFor(() => expect(isDisabled(preview)).toBe(false));
+  expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_b');
+  await user.click(preview);
+  await dialog('Save claude_b?');
+  expect(daemon.sent('preview_harness').at(-1)).toHaveProperty('request.change.name', 'claude_b');
+});
+
 it('starts another config folder of a preset that is off without copying its Assignment', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings' });
   await heading('Settings');
@@ -213,6 +263,7 @@ it('starts another config folder of a preset that is off without copying its Ass
   expect(checked(form.getByRole('checkbox', { name: 'Copy assignment from kiro' }))).toBe(false);
   expect(form.getByText(/It starts as any new Harness does/)).toBeTruthy();
   await user.type(form.getByLabelText('Config folder'), '~/.kiro_2');
+  await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('kiro_2'));
   await user.click(form.getByRole('button', { name: 'Preview change' }));
   await dialog('Save kiro_2?');
   expect(daemon.sent('preview_harness').at(-1)).not.toHaveProperty('request.copy_assignment_from');

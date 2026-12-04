@@ -65,7 +65,7 @@ it('offers config folders found in the environment as on, and adds the kept ones
     { name: 'copilot-2', var: 'COPILOT_HOME', harness: instance('copilot', '~/.claude/skills'), warning: 'overlaps claude' }) });
   await toHarnesses(user);
   const found = within(screen.getByRole('list', { name: 'Config folders found in the environment' }));
-  expect(daemon.sent('harness_candidates')).toEqual([{ setup: true }]);
+  expect(daemon.sent('harness_candidates')).toEqual([{}]);
   expect(checked(found.getByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
   expect(found.getByText(/from CLAUDE_CONFIG_DIR/)).toBeTruthy();
   const overlapping = found.getByRole('checkbox', { name: 'Sync copilot-2' });
@@ -73,11 +73,16 @@ it('offers config folders found in the environment as on, and adds the kept ones
   expect(isDisabled(overlapping)).toBe(true);
   expect(found.getByText('Not offered: it overlaps claude.')).toBeTruthy();
   await user.click(found.getByRole('checkbox', { name: 'Sync codex-2' }));
-  expect(daemon.sent('add_setup_instance')).toEqual([]);
+  expect(daemon.sent('adopt_harness_candidates')).toEqual([]);
+  // What it overlapped goes away meanwhile: copilot-2 is eligible now, but was never offered, so it isn't added.
+  delete daemon.harnessCandidates[2].warning;
 
+  // One request: the Daemon adds what was kept, by variable and the folder shown, and nothing else.
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   expect(await screen.findByRole('button', { name: 'Create skills repo' })).toBeTruthy();
-  expect(daemon.sent('add_setup_instance')).toEqual([{ name: 'claude_2', harness: instance('claude', '~/.claude_2') }]);
+  expect(daemon.sent('adopt_harness_candidates')).toEqual([{ kept: [{ var: 'CLAUDE_CONFIG_DIR', home: '~/.claude_2' }] }]);
+  expect(daemon.setupHarnesses.find(h => h.name === 'claude_2')?.harness).toEqual(instance('claude', '~/.claude_2'));
+  expect(daemon.setupHarnesses.some(h => h.name === 'codex-2' || h.name === 'copilot-2')).toBe(false);
   // Back again: claude_2 is a Harness now, the declined one is still off.
   await user.click(screen.getByRole('button', { name: 'Back' }));
   const harnesses = within(await screen.findByRole('list', { name: 'Harnesses' }));
@@ -85,25 +90,32 @@ it('offers config folders found in the environment as on, and adds the kept ones
   expect(checked(within(screen.getByRole('list', { name: 'Config folders found in the environment' })).getByRole('checkbox', { name: 'Sync codex-2' }))).toBe(false);
 });
 
-it('lists the found config folders again after a save that stopped part way, so Continue adds only what is left', async () => {
+it('lists the found config folders again after the Daemon refused one, so Continue adds only what is left', async () => {
   const instance = (kind: string, home: string) => ({ kind, home, skills: `${home}/skills`, instructions: `${home}/rules`, instructions_format: 'rules' as const, mode: 'symlink' as const });
   const { daemon, user } = launch('standalone-first-run', { setup: daemon => daemon.harnessCandidates.push(
     { name: 'claude_2', var: 'CLAUDE_CONFIG_DIR', harness: instance('claude', '~/.claude_2') },
     { name: 'codex-2', var: 'CODEX_HOME', harness: instance('codex', '~/.codex-work') }) });
-  let refuse = true;
-  daemon.override('add_setup_instance', args => args.name === 'codex-2' && refuse ? Promise.reject({ status: 400, message: 'codex-2 overlaps something' }) : undefined);
+  // The Daemon adds claude_2 and refuses codex-2, once.
+  daemon.override('adopt_harness_candidates', () => {
+    daemon.restore('adopt_harness_candidates');
+    const [claude, codex] = daemon.harnessCandidates;
+    daemon.setupHarnesses.push({ name: claude.name, installed: true, enabled: true, preset: false, configured: true, harness: claude.harness });
+    return Promise.resolve([{ candidate: claude, outcome: 'added' }, { candidate: codex, outcome: 'refused', reason: 'it overlaps something' }]);
+  });
   await toHarnesses(user);
   await user.click(screen.getByRole('button', { name: 'Continue' }));
-  expect(await screen.findByText('codex-2 overlaps something')).toBeTruthy();
+  expect(await screen.findByText('codex-2: not added: it overlaps something')).toBeTruthy();
   // claude_2 was added: a Harness now, no longer found; codex-2 is still offered.
   const harnesses = within(screen.getByRole('list', { name: 'Harnesses' }));
   expect(checked(await harnesses.findByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
   const found = within(screen.getByRole('list', { name: 'Config folders found in the environment' }));
   await waitFor(() => expect(found.queryByRole('checkbox', { name: 'Sync claude_2' })).toBeNull());
-  refuse = false;
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   expect(await screen.findByRole('button', { name: 'Create skills repo' })).toBeTruthy();
-  expect(daemon.sent('add_setup_instance').map(args => args.name)).toEqual(['claude_2', 'codex-2', 'codex-2']);
+  const kept = (...homes: [string, string][]) => ({ kept: homes.map(([v, home]) => ({ var: v, home })) });
+  expect(daemon.sent('adopt_harness_candidates')).toEqual([
+    kept(['CLAUDE_CONFIG_DIR', '~/.claude_2'], ['CODEX_HOME', '~/.codex-work']), kept(['CODEX_HOME', '~/.codex-work'])]);
+  expect(daemon.setupHarnesses.find(h => h.name === 'codex-2')?.harness.home).toBe('~/.codex-work');
 });
 
 it('marks the checklist commit step done after pushing part of the Draft', async () => {

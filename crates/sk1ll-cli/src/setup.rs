@@ -7,7 +7,10 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use sk1ll_core::{HarnessChange, HarnessChoice, ItemRef, MachineConfig};
-use sk1ll_daemon::client::{Connection, DaemonMode, HarnessChangeRequest};
+use sk1ll_daemon::client::{
+    AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, Connection, DaemonMode, HarnessCandidatesRequest,
+    HarnessChangeRequest, ReviewedCandidate,
+};
 use sk1ll_daemon::service::{self, Manager, Started};
 use sk1ll_daemon::{DaemonState, JoinOptions};
 use sk1ll_proto::{AssignmentChanges, ToggleChange, ToggleKind};
@@ -128,7 +131,7 @@ fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session,
     // The opt-in presets found here read as on: setup enables them as it ends.
     let choices: Vec<HarnessChoice> = session.block(session.client.setup_harnesses())?;
     // So do the config directories this environment points at, the first time.
-    let candidates = crate::harnesses::env_candidates(&choices, &session.status.repo);
+    let candidates = crate::harnesses::env_candidates(session)?;
     let (shown, missing): (Vec<_>, Vec<_>) = choices.into_iter().partition(|c| c.installed || c.enabled);
     if shown.is_empty() && candidates.is_empty() {
         println!("No harnesses found. Install an agent tool or add one to {}.", machine_config.display());
@@ -163,6 +166,8 @@ fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session,
             );
         }
     }
+    // Kept by variable and the home shown, so the engine adds only what was reviewed here.
+    let mut kept = Vec::new();
     for c in candidates {
         let what = crate::harnesses::describe(&c);
         if let Some(warning) = &c.warning {
@@ -174,14 +179,23 @@ fn choose_harnesses(input: &mut Input, machine_config: &Path, session: &Session,
         if !input.yes(&format!("  Sync {} ({what}: {paths})?", c.name), !existing)? {
             continue;
         }
-        let added = match existing {
-            true => apply_change(session, c.change()).map(drop),
-            false => session.block(session.client.add_setup_instance(&c.name, &c.harness)).map(drop),
+        kept.push(ReviewedCandidate::from(&c));
+        // One that can't be added (it overlaps one kept before it) is skipped, not the rest.
+        if existing && let Err(e) = apply_change(session, c.change()) {
+            println!("  {} ({what}): not added: {e:#}", c.name);
+        }
+    }
+    // The first time, the engine adds the kept ones in one step, and says why it refused any.
+    if !existing && !kept.is_empty() {
+        let req = AdoptCandidatesRequest {
+            vars: HarnessCandidatesRequest::from_env().vars,
+            adopt: CandidateSelection::Kept(kept),
         };
-        // One the engine refuses (it overlaps one kept before it) is skipped, not the rest.
-        match added {
-            Err(e) if crate::harnesses::refused(&e) => println!("  {} ({what}): not added: {e:#}", c.name),
-            added => added?,
+        let adopted = session.block(session.client.adopt_candidates(&req))?;
+        for a in adopted.iter().filter(|a| matches!(a.outcome, CandidateOutcome::Refused { .. })) {
+            if let Some(line) = crate::harnesses::adopted_line(a) {
+                println!("  {line}");
+            }
         }
     }
     if !missing.is_empty() {

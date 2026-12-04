@@ -3,18 +3,21 @@
 //! syncing (it stays there) and what sync does next. The engine makes the
 //! change and syncs.
 //!
-//! The preset instances this process's environment points at
-//! ([`sk1ll_core::machine::candidates`]) are found here, not by the engine:
-//! a daemon running as a user service rarely has the shell's variables.
+//! A daemon running as a user service rarely has the shell's variables, so
+//! this process reads the ones that point a tool at another config directory
+//! and passes them to the engine, which derives the preset instances they
+//! name ([`HarnessCandidatesRequest::from_env`]).
 
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 use clap::{Args, Subcommand, ValueEnum};
-use sk1ll_core::machine::MachineConfig;
 use sk1ll_core::{Harness, HarnessCandidate, HarnessChange, HarnessChoice, InstructionsFormat, LinkMode};
-use sk1ll_daemon::client::{HarnessChangeRequest, HarnessView, PlacementView};
+use sk1ll_daemon::client::{
+    AdoptCandidatesRequest, AdoptedCandidate, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest,
+    HarnessChangeRequest, HarnessView, PlacementView,
+};
 
 use crate::confirm;
 use crate::fleet::Session;
@@ -116,44 +119,37 @@ pub(crate) enum Mode {
 
 impl HarnessCmd {
     /// The change and its options, and whether to take out what sk1ll
-    /// placed first; `add` starts from what `config` (this machine's
-    /// `machine.toml`) sets for the harness.
-    fn split(self, config: &MachineConfig) -> Result<(HarnessChange, ChangeOpts, bool)> {
-        let (change, opts) = match self {
+    /// placed first. `add` is derived by the engine from what the
+    /// harness's `machine.toml` entry sets ([`HarnessChange::Add`]).
+    fn split(self) -> (HarnessChange, ChangeOpts, bool) {
+        match self {
             Self::Rename { .. } => unreachable!("renames are applied separately"),
-            Self::Enable { name, opts } => (HarnessChange::Enable { name }, opts),
-            Self::Disable { name, take, opts } => return Ok((HarnessChange::Disable { name }, opts, take.take_out)),
-            Self::Remove { name, take, opts } => return Ok((HarnessChange::Remove { name }, opts, take.take_out)),
+            Self::Enable { name, opts } => (HarnessChange::Enable { name }, opts, false),
+            Self::Disable { name, take, opts } => (HarnessChange::Disable { name }, opts, take.take_out),
+            Self::Remove { name, take, opts } => (HarnessChange::Remove { name }, opts, take.take_out),
             Self::Add { name, preset, home, skills, instructions, format, mode, opts, .. } => {
-                let mut harness = config.rebased(&name, preset.as_deref(), home.as_deref())?;
-                let path = |v: String| Some(v).filter(|v| !v.is_empty());
-                if let Some(v) = skills {
-                    harness.skills = path(v);
-                }
-                if let Some(v) = instructions {
-                    harness.instructions = path(v);
-                }
-                match format {
-                    Some(Format::Block) => harness.instructions_format = InstructionsFormat::Block,
-                    Some(Format::Rules) => harness.instructions_format = InstructionsFormat::Rules,
-                    None => {}
-                }
-                match mode {
-                    Some(Mode::Symlink) => harness.mode = LinkMode::Symlink,
-                    Some(Mode::Copy) => harness.mode = LinkMode::Copy,
-                    None => {}
-                }
-                (HarnessChange::Set { name, harness }, opts)
+                let instructions_format = format.map(|f| match f {
+                    Format::Block => InstructionsFormat::Block,
+                    Format::Rules => InstructionsFormat::Rules,
+                });
+                let mode = mode.map(|m| match m {
+                    Mode::Symlink => LinkMode::Symlink,
+                    Mode::Copy => LinkMode::Copy,
+                });
+                (
+                    HarnessChange::Add { name, preset, home, skills, instructions, instructions_format, mode },
+                    opts,
+                    false,
+                )
             }
-        };
-        Ok((change, opts, false))
+        }
     }
 }
 
-/// The preset instances this process's environment points at, given the
-/// machine's harnesses and the skills repo at `repo`.
-pub(crate) fn env_candidates(choices: &[HarnessChoice], repo: &Path) -> Vec<HarnessCandidate> {
-    sk1ll_core::machine::candidates(choices, repo, |var| std::env::var_os(var).filter(|v| !v.is_empty()))
+/// The preset instances this process's environment points at, as the
+/// engine derives them.
+pub(crate) fn env_candidates(s: &Session) -> Result<Vec<HarnessCandidate>> {
+    s.block(s.client.harness_candidates(&HarnessCandidatesRequest::from_env()))
 }
 
 /// What a candidate is, for a prompt or a message: `claude in ~/.claude_2,
@@ -163,28 +159,31 @@ pub(crate) fn describe(c: &HarnessCandidate) -> String {
     format!("{kind} in {}, from {}", c.harness.home.as_deref().unwrap_or_default(), c.var)
 }
 
-/// First-run setup outside `sk1ll setup` (`init` through the daemon, `join`
-/// without a repo): adds the candidates that overlap nothing, as setup
-/// takes up the opt-in presets it finds.
+/// First-run setup outside `sk1ll setup` (`init`, `join` without a repo):
+/// the engine adds the candidates that overlap nothing, as setup takes up
+/// the opt-in presets it finds.
 pub(crate) fn adopt_candidates(s: &Session) -> Result<()> {
-    let choices = s.block(s.client.setup_harnesses())?;
-    for c in env_candidates(&choices, &s.status.repo) {
-        match &c.warning {
-            Some(warning) => eprintln!("{} ({}): not added: {warning}", c.name, describe(&c)),
-            None => match s.block(s.client.add_setup_instance(&c.name, &c.harness)) {
-                Ok(_) => eprintln!("added harness {} ({})", c.name, describe(&c)),
-                Err(e) if refused(&e) => eprintln!("{} ({}): not added: {e:#}", c.name, describe(&c)),
-                Err(e) => return Err(e),
-            },
+    let vars = HarnessCandidatesRequest::from_env().vars;
+    let req = AdoptCandidatesRequest { vars, adopt: CandidateSelection::AllEligible };
+    for adopted in s.block(s.client.adopt_candidates(&req))? {
+        if let Some(line) = adopted_line(&adopted) {
+            eprintln!("{line}");
         }
     }
     Ok(())
 }
 
-/// Whether the engine refused a change itself (it overlaps, or exists
-/// already), rather than failing to answer: setup skips that one candidate.
-pub(crate) fn refused(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<sk1ll_daemon::client::ClientError>().is_some_and(|c| matches!(c.status, Some(400 | 409)))
+/// What became of a candidate first-run setup offered, unless the user
+/// didn't keep it.
+pub(crate) fn adopted_line(a: &AdoptedCandidate) -> Option<String> {
+    let (name, what) = (&a.candidate.name, describe(&a.candidate));
+    match &a.outcome {
+        CandidateOutcome::Added => Some(format!("added harness {name} ({what})")),
+        CandidateOutcome::Declined => None,
+        CandidateOutcome::Skipped { warning: why } | CandidateOutcome::Refused { reason: why } => {
+            Some(format!("{name} ({what}): not added: {why}"))
+        }
+    }
 }
 
 /// `sk1ll harnesses [--all] [<command>]`.
@@ -192,7 +191,7 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
     let Some(command) = command else {
         let settings = s.block(s.client.harness_settings())?;
         let effective = s.block(s.client.harnesses())?;
-        let candidates = env_candidates(&settings.harnesses, &s.status.repo);
+        let candidates = env_candidates(s)?;
         let listing = Listing {
             machine: &s.status.machine_id,
             config: &settings.path,
@@ -217,23 +216,19 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
         return Ok(());
     }
     let settings = match &command {
-        HarnessCmd::Add { .. } | HarnessCmd::Enable { .. } => Some(s.block(s.client.harness_settings())?),
+        HarnessCmd::Enable { .. } => Some(s.block(s.client.harness_settings())?),
         _ => None,
     };
     let copy_assignment_from = match &command {
         HarnessCmd::Add { copy_assignment_from, .. } => copy_assignment_from.clone(),
         _ => None,
     };
-    let config = match (&command, &settings) {
-        (HarnessCmd::Add { .. }, Some(settings)) => MachineConfig::load(&settings.path)?,
-        _ => MachineConfig::default(),
-    };
     let choices = settings.map(|s| s.harnesses).unwrap_or_default();
-    let (mut change, opts, take_out) = command.split(&config)?;
+    let (mut change, opts, take_out) = command.split();
     // A candidate found in the environment is added as the instance it is.
     if let HarnessChange::Enable { name } = &change
         && !choices.iter().any(|c| c.name == *name)
-        && let Some(c) = env_candidates(&choices, &s.status.repo).into_iter().find(|c| c.name == *name)
+        && let Some(c) = env_candidates(s)?.into_iter().find(|c| c.name == *name)
     {
         println!("adds {} ({})", c.name, describe(&c));
         change = c.change();

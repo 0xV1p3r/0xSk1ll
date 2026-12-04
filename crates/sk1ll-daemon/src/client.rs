@@ -34,10 +34,12 @@
 //! | GET | `/harnesses` | → `Vec<`[`HarnessView`]`>` |
 //! | GET | `/setup/harnesses` | → `Vec<`[`HarnessChoice`]`>` |
 //! | POST | `/setup/harnesses/{name}` | [`SetHarnessEnabled`] → `Vec<`[`HarnessChoice`]`>`; standalone without a repo only |
-//! | POST | `/setup/harnesses/{name}/add` | a preset instance's [`Harness`](sk1ll_core::Harness) → `Vec<`[`HarnessChoice`]`>`: adds a [`HarnessCandidate`] kept on; standalone without a repo only |
+//! | POST | `/setup/candidates/adopt` | [`AdoptCandidatesRequest`] → `Vec<`[`AdoptedCandidate`]`>`: adds the [`HarnessCandidate`]s the client's variables point at that the user kept (by variable and home) or, unattended, every one that overlaps nothing; standalone without a repo only |
+//! | POST | `/harnesses/candidates` | [`HarnessCandidatesRequest`] → `Vec<`[`HarnessCandidate`]`>`: the preset instances the client's variables point at, not yet added; changes nothing |
+//! | POST | `/harnesses/instance` | [`InstanceRequest`] → [`InstanceSuggestion`]: a preset instance in a home the user chose, and the name it is offered under; changes nothing |
 //! | GET / POST | `/notifications` | read or set the desktop notification preference as a JSON boolean |
 //! | GET | `/harnesses/config` | → [`HarnessSettings`] |
-//! | POST | `/harnesses/preview` | [`HarnessChangeRequest`] → [`HarnessPreview`]; changes nothing |
+//! | POST | `/harnesses/preview` | [`HarnessChangeRequest`] → [`HarnessPreview`]; changes nothing. An `add` change is derived from what `machine.toml` sets ([`HarnessChange::Add`]) |
 //! | POST | `/harnesses/take-out` | [`HarnessChangeRequest`] (disable or remove) → [`HarnessTakenOut`]; turns the harness's items off and syncs, then makes the change only if nothing it placed is left |
 //! | POST | `/harnesses/apply` | [`HarnessChangeRequest`] → [`HarnessApplied`]; then syncs; never removes placed content; 409 if `machine.toml` changed while it was written |
 //! | POST | `/assignment/copy-harness` | [`HarnessCopyRequest`] → `AssignmentUpdate`; one of this Machine's Harnesses gets another's Assignment |
@@ -73,7 +75,14 @@
 //! answers 426 and says to restart it.
 //!
 //! Errors are [`ErrorBody`] with a 4xx/5xx status.
+//!
+//! The daemon runs without the user's shell environment, so the client reads
+//! the variables that point a tool at another config directory
+//! ([`HOME_VARS`](sk1ll_core::machine::HOME_VARS)) and sends them with `~` expanded against its own home
+//! ([`HarnessCandidatesRequest::from_env`]); the engine derives the preset
+//! instances and their names (ADR 0009).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use axum::body::Body;
@@ -87,7 +96,7 @@ use serde::{Deserialize, Serialize};
 pub use sk1ll_core::content::{
     ContentEntry, ContentQuery, ContentType, FileContent, FileEntry, FileQuery, WriteFileRequest,
 };
-pub use sk1ll_core::{HarnessCandidate, HarnessChange, HarnessChoice};
+pub use sk1ll_core::{HarnessCandidate, HarnessChange, HarnessChoice, InstanceSuggestion};
 pub use sk1ll_proto::{
     Assignment, AssignmentChanges, AssignmentCopyPreview, AssignmentSnapshot, AssignmentUpdate, ErrorBody, FleetView,
     ImportSkipped, ImportUpdate, ItemRef, JoinCode, JoinCodeRequest, LogEntry, LogFacets, LogQuery,
@@ -97,7 +106,7 @@ use tokio::net::UnixStream;
 
 /// The version of this local API. Bump it on any change an older daemon or
 /// client would misread; additive fields with serde defaults don't need one.
-pub const API_VERSION: u32 = 2;
+pub const API_VERSION: u32 = 3;
 
 /// Request header carrying the client's [`API_VERSION`]. A daemon refuses a
 /// request that names another version (426); one without it is accepted.
@@ -437,6 +446,103 @@ pub struct HarnessView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetHarnessEnabled {
     pub enabled: bool,
+}
+
+/// `POST /harnesses/candidates`: the variables of
+/// [`HOME_VARS`](sk1ll_core::machine::HOME_VARS) as the client's environment
+/// has them (an empty or non-UTF-8 value is left out), with `~` expanded by
+/// the client: the engine's home may not be the client's, so it skips a
+/// value that isn't absolute.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessCandidatesRequest {
+    pub vars: BTreeMap<String, String>,
+}
+
+impl HarnessCandidatesRequest {
+    /// The variables as this process's environment has them.
+    pub fn from_env() -> Self {
+        let vars = sk1ll_core::machine::HOME_VARS.iter().filter_map(|(var, _)| Some((*var, std::env::var(var).ok()?)));
+        Self::from_vars(vars, dirs::home_dir().as_deref())
+    }
+
+    /// `vars` as a client with the home directory `home` sends them: `~`
+    /// and `~/` expanded against `home` (left as they are without one, so
+    /// the engine skips them), empty values left out.
+    pub fn from_vars<'a>(vars: impl IntoIterator<Item = (&'a str, String)>, home: Option<&Path>) -> Self {
+        let expand = |value: String| match (value.strip_prefix('~'), home) {
+            (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                home.join(rest.trim_start_matches('/')).to_str().map_or(value.clone(), String::from)
+            }
+            _ => value,
+        };
+        let vars = vars.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| (k.to_string(), expand(v))).collect();
+        Self { vars }
+    }
+}
+
+/// A candidate the user reviewed and kept: the variable it was found in
+/// and the `home` it was shown with ([`HarnessCandidate::harness`]), not its
+/// name, which a concurrent change may give to another directory.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewedCandidate {
+    pub var: String,
+    pub home: String,
+}
+
+impl From<&HarnessCandidate> for ReviewedCandidate {
+    fn from(c: &HarnessCandidate) -> Self {
+        Self { var: c.var.clone(), home: c.harness.home.clone().unwrap_or_default() }
+    }
+}
+
+/// Which candidates `POST /setup/candidates/adopt` adds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateSelection {
+    /// Unattended setup (`sk1ll init`, `sk1ll join`): every one that
+    /// overlaps nothing, as setup takes up the opt-in presets it finds.
+    AllEligible,
+    /// Interactive setup: only these, each only if the engine derives it
+    /// again as it was reviewed; any other is left out.
+    Kept(Vec<ReviewedCandidate>),
+}
+
+/// `POST /setup/candidates/adopt`: first-run setup adds the candidates
+/// `vars` (as [`HarnessCandidatesRequest`] has them) point at that `adopt`
+/// selects.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptCandidatesRequest {
+    pub vars: BTreeMap<String, String>,
+    pub adopt: CandidateSelection,
+}
+
+/// What `POST /setup/candidates/adopt` did with one candidate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdoptedCandidate {
+    pub candidate: HarnessCandidate,
+    #[serde(flatten)]
+    pub outcome: CandidateOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum CandidateOutcome {
+    /// Added to `machine.toml`, on.
+    Added,
+    /// Not selected: the user didn't keep it (or never saw it).
+    Declined,
+    /// Not offered: what it overlaps (the candidate's warning).
+    Skipped { warning: String },
+    /// The engine refused to add it: it overlaps one added before it, its
+    /// name was taken meanwhile, or it is no longer what the user reviewed.
+    Refused { reason: String },
+}
+
+/// `POST /harnesses/instance`: an instance of `preset` in `home`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceRequest {
+    pub preset: String,
+    pub home: String,
 }
 
 /// `GET /harnesses/config`: every harness this machine can sync into, and
@@ -1107,9 +1213,20 @@ impl Client {
         self.post(&format!("/setup/harnesses/{}", encode(name)), &SetHarnessEnabled { enabled }).await
     }
 
-    /// Adds a [`HarnessCandidate`] kept on in first-run setup.
-    pub async fn add_setup_instance(&self, name: &str, harness: &sk1ll_core::Harness) -> Result<Vec<HarnessChoice>> {
-        self.post(&format!("/setup/harnesses/{}/add", encode(name)), harness).await
+    /// First-run setup: adds the candidates the variables point at that
+    /// the request selects, each with what became of it.
+    pub async fn adopt_candidates(&self, req: &AdoptCandidatesRequest) -> Result<Vec<AdoptedCandidate>> {
+        self.post("/setup/candidates/adopt", req).await
+    }
+
+    /// The preset instances the variables point at, not yet added.
+    pub async fn harness_candidates(&self, req: &HarnessCandidatesRequest) -> Result<Vec<HarnessCandidate>> {
+        self.post("/harnesses/candidates", req).await
+    }
+
+    /// A preset instance in a home the user chose, and the name it is offered under.
+    pub async fn suggest_instance(&self, req: &InstanceRequest) -> Result<InstanceSuggestion> {
+        self.post("/harnesses/instance", req).await
     }
 
     pub async fn notifications_enabled(&self) -> Result<bool> {

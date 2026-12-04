@@ -442,14 +442,42 @@ fn harness_golden() -> Value {
             name: "tool".into(),
             harness: harness("/opt/tool/skills", None, InstructionsFormat::Block, LinkMode::Copy),
         },
+        HarnessChange::Add {
+            name: "claude_2".into(),
+            preset: Some("claude".into()),
+            home: Some("~/.claude_2".into()),
+            skills: Some("".into()),
+            instructions: Some("~/.claude_2/rules".into()),
+            instructions_format: Some(InstructionsFormat::Rules),
+            mode: Some(LinkMode::Copy),
+        },
         HarnessChange::Remove { name: "agents".into() },
     ];
     let _every = |c: &HarnessChange| match c {
         HarnessChange::Enable { .. }
         | HarnessChange::Disable { .. }
         | HarnessChange::Set { .. }
+        | HarnessChange::Add { .. }
         | HarnessChange::Remove { .. } => (),
     };
+    let _every = |o: &CandidateOutcome| match o {
+        CandidateOutcome::Added
+        | CandidateOutcome::Declined
+        | CandidateOutcome::Skipped { .. }
+        | CandidateOutcome::Refused { .. } => (),
+    };
+    let instance = HarnessCandidate {
+        name: "claude_2".into(),
+        var: "CLAUDE_CONFIG_DIR".into(),
+        harness: Harness {
+            home: Some("~/.claude_2".into()),
+            skills: Some("~/.claude_2/skills".into()),
+            instructions: Some("~/.claude_2/rules".into()),
+            ..claude()
+        },
+        warning: None,
+    };
+    let vars = BTreeMap::from([("CLAUDE_CONFIG_DIR".to_string(), "/home/dev/.claude_2".to_string())]);
     let preview = |format| InstructionPreview {
         path: "/home/dev/.claude/CLAUDE.md".into(),
         format,
@@ -511,8 +539,21 @@ fn harness_golden() -> Value {
             HarnessChoice { name: "claude".into(), installed: true, enabled: true, harness: Harness { skills: None, ..claude() }, preset: false, configured: false, available: false, setup_warning: None },
             HarnessChoice { name: "claude_2".into(), installed: true, enabled: true, harness: Harness { home: Some("~/.claude_2".into()), skills: Some("~/.claude_2/skills".into()), instructions: Some("~/.claude_2/CLAUDE.md".into()), ..claude() }, preset: false, configured: true, available: false, setup_warning: None },
         ] }),
+        "harness_candidates_request": sample(HarnessCandidatesRequest { vars: vars.clone() }),
+        "adopt_candidates_request": {
+            "kept": sample(AdoptCandidatesRequest { vars: vars.clone(), adopt: CandidateSelection::Kept(vec![ReviewedCandidate { var: "CLAUDE_CONFIG_DIR".into(), home: "~/.claude_2".into() }]) }),
+            "all_eligible": sample(AdoptCandidatesRequest { vars, adopt: CandidateSelection::AllEligible }),
+        },
+        "adopted_candidate": by_tag("outcome", [
+            CandidateOutcome::Added,
+            CandidateOutcome::Declined,
+            CandidateOutcome::Skipped { warning: "overlaps agents".into() },
+            CandidateOutcome::Refused { reason: "`claude_3` uses ~/.claude_2/skills".into() },
+        ].map(|outcome| AdoptedCandidate { candidate: instance.clone(), outcome })),
+        "instance_request": sample(InstanceRequest { preset: "claude".into(), home: "~/.Claude Work".into() }),
+        "instance_suggestion": sample(InstanceSuggestion { name: "claude-work".into(), harness: Harness { home: Some("~/.Claude Work".into()), skills: Some("~/.Claude Work/skills".into()), instructions: Some("~/.Claude Work/rules".into()), ..claude() } }),
         "harness_candidate": [
-            sample(HarnessCandidate { name: "claude_2".into(), var: "CLAUDE_CONFIG_DIR".into(), harness: Harness { home: Some("~/.claude_2".into()), skills: Some("~/.claude_2/skills".into()), instructions: Some("~/.claude_2/rules".into()), ..claude() }, warning: None }),
+            sample(instance.clone()),
             sample(HarnessCandidate { name: "codex-2".into(), var: "CODEX_HOME".into(), harness: Harness { kind: Some("codex".into()), home: Some("~/.agents".into()), skills: Some("~/.agents/skills".into()), instructions: Some("~/.agents/AGENTS.md".into()), ..claude() }, warning: Some("overlaps agents".into()) }),
         ],
         "harness_change": by_tag("op", changes.clone()),
