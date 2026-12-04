@@ -391,6 +391,31 @@ pub struct ConflictView {
     /// as it was: kept until adopted or discarded, but no conflict.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub overwritten: bool,
+    /// Recovered content only: what set it aside, `harness` (a sync or an
+    /// Adopt, `harness` naming where) or `pull` (from the skills repo's
+    /// working tree).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<sk1ll_core::recovery::Source>,
+    /// Recovered content only: what it is to the user, from `changed` and
+    /// `overwritten`: `unchanged`, `changed` (it needs the user: adopt or
+    /// discard it) or `overwritten` (kept, but no conflict).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<sk1ll_core::recovery::State>,
+}
+
+impl ConflictView {
+    /// [`Self::state`] of recovered content; from `changed` and
+    /// `overwritten` where a daemon older than that field sent none.
+    /// `None` for a Harness conflict.
+    pub fn recovered_state(&self) -> Option<sk1ll_core::recovery::State> {
+        use sk1ll_core::recovery::State;
+        let older = || match (self.overwritten, self.changed) {
+            (true, _) => State::Overwritten,
+            (false, true) => State::Changed,
+            (false, false) => State::Unchanged,
+        };
+        self.id.as_ref().map(|_| self.state.unwrap_or_else(older))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,9 +2,9 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use sk1ll_core::imports;
 use sk1ll_core::sync::{self};
 use sk1ll_core::{ItemRef, MachineConfig, Repo, default_commit_message};
+use sk1ll_core::{imports, recovery};
 
 use crate::client::{ChangeKind, CommitMessage, DiffView, DraftEntry, ItemView};
 use crate::error::{Error, Result};
@@ -184,7 +184,7 @@ impl Daemon {
         self.require_repo()?;
         let root = self.repo_root();
         let pending = Repo::open_git_only(root)?.pull_pending()?;
-        let displaced = sync::displaced::list().map_err(Error::from);
+        let recovered = recovery::entries(root).map_err(Error::from);
         let conflicts = (|| -> Result<Vec<_>> {
             let mut views = Vec::new();
             // A pending pull's tree is partial: the reconcile plans nothing then either.
@@ -206,11 +206,7 @@ impl Daemon {
             draft: self.draft(),
             items: Daemon::items(root),
             conflicts,
-            recovered: displaced.map(|entries| {
-                let repo = Repo::open_git_only(root).ok();
-                let resolver = repo.as_ref().map(sync::displaced::Resolver::new);
-                entries.into_iter().map(|entry| displaced_view(entry, root, resolver.as_ref())).collect()
-            }),
+            recovered: recovered.map(|entries| entries.into_iter().map(recovered_view).collect()),
         })
     }
 
@@ -301,18 +297,10 @@ impl Daemon {
         use sk1ll_core::Origin;
         let repo = Repo::open(self.repo_root())?;
         let (view, recovery) = if let Some(id) = &req.id {
-            let entry = sync::displaced::get(id)?;
-            // Where Adopt can't place it: what it holds, against nothing.
-            let target = match sync::displaced::adoptable(&repo, &entry) {
-                true => sync::displaced::target(&repo, &entry).ok(),
-                false => None,
-            };
-            let Some(target) = target else { return Self::recovery_diff(&repo, entry, None) };
-            if entry.kind == sync::displaced::Kind::Draft {
-                return Self::recovery_diff(&repo, entry, Some(target.path));
+            match recovery::diff(&repo, id)? {
+                recovery::Diff::Text { item, target, diff } => return Ok(DiffView { item, target, diff }),
+                recovery::Diff::Item { entry, target } => (recovered_view(*entry), Some(*target)),
             }
-            let view = displaced_view(entry, repo.root(), Some(&sync::displaced::Resolver::new(&repo)));
-            (view, Some(target))
         } else {
             let view = snapshot.conflict(req)?.ok_or_else(|| Error::NotFound("Conflict no longer exists".into()))?;
             (view, None)
@@ -340,7 +328,7 @@ impl Daemon {
                 item = ItemRef::Skill(source.file_name().unwrap_or_default().to_string_lossy().into_owned());
                 left_origin = match &recovery {
                     Some(target) => target.placed_origin.unwrap_or(origin),
-                    None => sync::displaced::skill_placement_origin(&left_source)?.unwrap_or(origin),
+                    None => sync::skill_placement_origin(&left_source)?.unwrap_or(origin),
                 };
                 if source.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
                     sync::copy_skill_for_diff(&source, &right, origin)?;
@@ -385,45 +373,6 @@ impl Daemon {
                 std::fs::write(&right, "").map_err(anyhow::Error::from)?;
             }
         }
-        let output = plumbing::diff_no_index(&left, &right).map_err(anyhow::Error::from)?;
-        if !matches!(output.status.code(), Some(0 | 1)) {
-            return Err(Error::BadRequest(String::from_utf8_lossy(&output.stderr).into_owned()));
-        }
-        Ok(DiffView { item, target, diff: String::from_utf8_lossy(&output.stdout).into_owned() })
-    }
-
-    /// A recovery entry's content against what is at `target` now (a
-    /// pull's: its path in the working tree, which adopting puts it back
-    /// at), or against nothing: no `target`, or nothing there.
-    pub(super) fn recovery_diff(
-        repo: &Repo,
-        entry: sync::displaced::Entry,
-        target: Option<PathBuf>,
-    ) -> Result<DiffView> {
-        let item = displaced_item(&entry, repo.root());
-        let temp = tempfile::tempdir().map_err(anyhow::Error::from)?;
-        let dir = entry.path.symlink_metadata().is_ok_and(|meta| meta.is_dir());
-        let left = match dir {
-            // A skill directory, without what a copy leaves out (`.git`).
-            true => {
-                let copy = temp.path().join("Harness");
-                sync::copy_skill_for_diff(&entry.path, &copy, sk1ll_core::Origin::Personal)?;
-                copy
-            }
-            false => entry.path.clone(),
-        };
-        let right = match &target {
-            Some(target) if target.symlink_metadata().is_ok() => target.clone(),
-            _ => {
-                let empty = temp.path().join("Draft");
-                match dir {
-                    true => std::fs::create_dir(&empty),
-                    false => std::fs::write(&empty, ""),
-                }
-                .map_err(anyhow::Error::from)?;
-                empty
-            }
-        };
         let output = plumbing::diff_no_index(&left, &right).map_err(anyhow::Error::from)?;
         if !matches!(output.status.code(), Some(0 | 1)) {
             return Err(Error::BadRequest(String::from_utf8_lossy(&output.stderr).into_owned()));

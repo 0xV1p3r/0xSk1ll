@@ -3,6 +3,7 @@ mod sync_common;
 use std::{fs, path::Path, time::Duration};
 
 use sk1ll_core::failpoints::{self, Point};
+use sk1ll_core::recovery;
 use sk1ll_core::skill::ID_FILE;
 use sk1ll_core::sync::*;
 use sk1ll_core::{Assignment, Error, InstructionsFormat, LinkMode, Repo};
@@ -10,24 +11,6 @@ use sk1ll_testkit::write;
 use walkdir::WalkDir;
 
 use sync_common::*;
-
-#[test]
-fn the_recovery_stamp_covers_payloads_beside_instructions() {
-    let d = Displacement::new("block update");
-    let _home = d.home.enter();
-    // Only a block edited by hand leaves an entry when it is rewritten (forced).
-    let text = fs::read_to_string(&d.dest).unwrap();
-    write(&d.dest, &text.replace("Use CC.", "Use CC by hand."));
-    let forced = plan(&d.repo, &d.harnesses, &d.assignment, PlanOptions { force: true }).unwrap();
-    apply(&d.repo, &forced[0]).unwrap();
-    let entry = d.entry();
-    assert!(entry.path.starts_with(d.area()));
-    let before = displaced::stamp().unwrap();
-    assert_eq!(displaced::stamp().unwrap(), before);
-    std::thread::sleep(Duration::from_millis(30));
-    fs::write(d.kept_file(&entry), "Written to the recovery copy.\n").unwrap();
-    assert_ne!(displaced::stamp().unwrap(), before);
-}
 
 #[test]
 fn pruning_rechecks_queued_entries_and_includes_git_and_modes() {
@@ -44,7 +27,7 @@ fn pruning_rechecks_queued_entries_and_includes_git_and_modes() {
                 let removed = with_hook(
                     Point::BeforePrune,
                     move |_| open.write_all(b"Late edit.\n").unwrap(),
-                    || displaced::prune_with(Duration::ZERO),
+                    || recovery::prune(after_grace()),
                 )
                 .unwrap();
                 assert!(removed.is_empty());
@@ -66,8 +49,8 @@ fn pruning_rechecks_queued_entries_and_includes_git_and_modes() {
             }
             _ => unreachable!(),
         }
-        assert!(displaced::get(&entry.id).unwrap().changed, "{case}");
-        assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty(), "{case}");
+        assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed, "{case}");
+        assert!(recovery::prune(after_grace()).unwrap().is_empty(), "{case}");
     }
 }
 
@@ -101,7 +84,7 @@ fn edits_since_placement_conflict_and_forced_swaps_keep_the_backup() {
             "empty directory" => assert!(entry.path.join("empty").is_dir()),
             _ => unreachable!(),
         }
-        assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty(), "{case}");
+        assert!(recovery::prune(after_grace()).unwrap().is_empty(), "{case}");
     }
 }
 
@@ -120,7 +103,7 @@ fn a_write_to_an_early_file_during_the_final_prune_scan_keeps_the_entry() {
     let open = fs::OpenOptions::new().write(true).open(dest.join("a-first")).unwrap();
     write(&source.join("SKILL.md"), "Updated.\n");
     apply(&repo, &actions()[0]).unwrap();
-    let entry = displaced::list().unwrap().remove(0);
+    let entry = recovery::entries(repo.root()).unwrap().remove(0);
     assert!(!entry.changed);
     let later = entry.path.join("z-large");
     let checking = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -135,18 +118,12 @@ fn a_write_to_an_early_file_during_the_final_prune_scan_keeps_the_entry() {
                 file.write_all(b"new").unwrap();
             }
         },
-        || {
-            with_hook(
-                Point::BeforePrune,
-                move |_| at_deletion_check.set(true),
-                || displaced::prune_with(Duration::ZERO),
-            )
-        },
+        || with_hook(Point::BeforePrune, move |_| at_deletion_check.set(true), || recovery::prune(after_grace())),
     )
     .unwrap();
     assert!(removed.is_empty());
     assert_eq!(fs::read_to_string(entry.path.join("a-first")).unwrap(), "new");
-    assert!(displaced::get(&entry.id).unwrap().changed);
+    assert!(recovery::entry(repo.root(), &entry.id).unwrap().changed);
 }
 
 #[cfg(unix)]
@@ -191,10 +168,10 @@ fn a_forced_swap_interrupted_after_detach_preserves_the_edited_backup() {
     .expect_err("interrupted before put_back");
     assert_eq!(stopped.downcast_ref::<&str>(), Some(&"interrupted sync"));
     let entry = d.entry();
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+    assert!(recovery::prune(after_grace()).unwrap().is_empty());
     recover(None, &d.harnesses).unwrap();
-    assert!(displaced::get(&entry.id).unwrap().changed);
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+    assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed);
+    assert!(recovery::prune(after_grace()).unwrap().is_empty());
     assert_eq!(fs::read_to_string(entry.path.join("SKILL.md")).unwrap(), "Hand-edited original.\n");
     assert_eq!(fs::read_to_string(&d.file).unwrap(), "Newcomer.\n");
 }
@@ -264,9 +241,9 @@ fn rewriting_an_owned_block_leaves_no_recovery_entry() {
     assignment.set_rule("h", &rule_id(&repo, "git"), false);
     sync(&assignment, false);
     assert!(!dest.exists(), "sync created it, and its block was all of it");
-    let entries = displaced::list().unwrap();
+    let entries = recovery::entries(repo.root()).unwrap();
     assert!(entries.len() == 1 && !entries[0].changed, "taken out into recovery: {entries:?}");
-    assert_eq!(displaced::prune_with(Duration::ZERO).unwrap().len(), 1);
+    assert_eq!(recovery::prune(after_grace()).unwrap().len(), 1);
     assignment.set_rule("h", &rule_id(&repo, "git"), true);
     sync(&assignment, false);
     write(&dest, &format!("# Mine\n\n{}", fs::read_to_string(&dest).unwrap()));
@@ -274,16 +251,16 @@ fn rewriting_an_owned_block_leaves_no_recovery_entry() {
     sync(&assignment, false);
     let text = fs::read_to_string(&dest).unwrap();
     assert!(text.starts_with("# Mine\n") && text.contains("Use CC always."), "{text}");
-    assert!(displaced::list().unwrap().is_empty(), "{:?}", displaced::list().unwrap());
+    assert!(recovery::entries(repo.root()).unwrap().is_empty(), "{:?}", recovery::entries(repo.root()).unwrap());
 
     let edited = text.replace("Use CC always.", "Use CC by hand.");
     write(&dest, &edited);
     assert_eq!(plan(&repo, &harnesses, &assignment, PlanOptions::default()).unwrap()[0].kind, ActionKind::Conflict);
     sync(&assignment, true);
-    let entries = displaced::list().unwrap();
+    let entries = recovery::entries(repo.root()).unwrap();
     assert!(entries.len() == 1 && entries[0].changed, "{entries:?}");
     assert_eq!(fs::read_to_string(&entries[0].path).unwrap(), edited);
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+    assert!(recovery::prune(after_grace()).unwrap().is_empty());
 }
 
 #[test]
@@ -305,11 +282,12 @@ fn recovery_follows_a_rename_and_refuses_a_foreign_repo_or_reused_id() {
     }
     use std::io::Write;
     open.write_all(b"late edit\n").unwrap();
-    let entry =
-        displaced::changed().unwrap().into_iter().find(|entry| entry.dest == tmp.path().join("skills/pdf")).unwrap();
+    let entry = changed(repo.root()).into_iter().find(|entry| entry.dest == tmp.path().join("skills/pdf")).unwrap();
     let foreign = Repo::init_committed(&tmp.path().join("foreign")).unwrap();
-    assert!(displaced::target(&foreign, &entry).err().unwrap().to_string().contains("another repo"));
-    assert_eq!(displaced::target(&repo, &entry).unwrap().path, repo.personal_dir().join("docs"));
+    assert_eq!(recovery::entry(foreign.root(), &entry.id).unwrap().target, None);
+    assert!(adopt_test_entry(&foreign, &entry.id).unwrap_err().to_string().contains("another repo"));
+    assert!(recovery::discard(&foreign, &entry.id).unwrap_err().to_string().contains("another repo"));
+    assert_eq!(entry.target, Some(repo.personal_dir().join("docs")));
 
     repo.commit(&[pdf, docs.clone()], "Rename", None).unwrap();
     repo.delete_item("skill", "docs").unwrap();
@@ -319,7 +297,7 @@ fn recovery_follows_a_rename_and_refuses_a_foreign_repo_or_reused_id() {
     write(&replacement.join(ID_FILE), &format!("{id}\n"));
     assert!(adopt_test_entry(&repo, &entry.id).unwrap_err().to_string().contains("Pick a target"));
     assert_eq!(fs::read_to_string(replacement.join("SKILL.md")).unwrap(), "Different item.\n");
-    assert!(displaced::get(&entry.id).is_ok());
+    assert!(recovery::entry(repo.root(), &entry.id).is_ok());
 }
 
 #[test]
@@ -343,43 +321,12 @@ fn recovery_recreates_a_deleted_rule_with_its_placed_id() {
     for action in plan_now(true) {
         apply(&repo, &action).unwrap();
     }
-    let entry = displaced::list().unwrap().into_iter().find(|entry| entry.dest == dest).unwrap();
+    let entry = recovery::entries(repo.root()).unwrap().into_iter().find(|entry| entry.dest == dest).unwrap();
     assert_eq!(entry.item_id.unwrap().to_string(), "original-rule");
     adopt_test_entry(&repo, &entry.id).unwrap();
     let restored = repo.rules().unwrap().remove(0);
     assert_eq!(restored.id.unwrap().to_string(), "original-rule");
     assert_eq!(restored.body, "Edited.");
-}
-
-#[test]
-fn displaced_content_is_pruned_after_the_grace_period_unless_it_changed() {
-    let (tmp, repo, harnesses) = skill_setup(LinkMode::Copy);
-    let _home = tmp.enter();
-    let assignment = Assignment::default();
-    apply(&repo, &plan(&repo, &harnesses, &assignment, PlanOptions::default()).unwrap()[0]).unwrap();
-    assert!(displaced::list().unwrap().is_empty(), "a create displaces nothing");
-    for version in ["v2\n", "v3\n"] {
-        write(&repo.personal_dir().join("pdf/SKILL.md"), version);
-        for a in plan(&repo, &harnesses, &assignment, PlanOptions::default()).unwrap() {
-            apply(&repo, &a).unwrap();
-        }
-    }
-    let entries = displaced::list().unwrap();
-    assert_eq!(entries.len(), 2, "{entries:?}");
-    assert!(entries.iter().all(|e| !e.changed && e.harness == "h" && e.dest == tmp.path().join("skills/pdf")));
-    assert!(displaced::changed().unwrap().is_empty());
-    // Too young to prune: a writer may still hold one open.
-    assert!(displaced::prune().unwrap().is_empty());
-
-    // A late write to the older entry keeps it, however old.
-    write(&entries[0].path.join("SKILL.md"), "Late.\n");
-    assert_eq!(displaced::prune_with(Duration::ZERO).unwrap(), [entries[1].id.clone()]);
-    let left = displaced::list().unwrap();
-    assert_eq!(left.len(), 1);
-    assert!(left[0].changed && left[0].id == entries[0].id);
-    displaced::discard(&left[0].id).unwrap();
-    assert!(displaced::list().unwrap().is_empty());
-    assert!(displaced::discard("../escape").is_err());
 }
 
 #[test]
@@ -429,7 +376,7 @@ fn crash_leftovers_are_ignored_by_planning_and_recovered() {
             let lock = sk1ll_core::EngineLock::acquire(repo.root()).unwrap();
             let rescued = recover(Some(&lock), &harnesses).unwrap();
             assert_eq!(rescued.len(), 6, "{rescued:?}");
-            assert!(rescued.iter().all(|entry| entry.changed), "{rescued:?}");
+            assert!(rescued.iter().all(|id| recovery::entry(repo.root(), id).unwrap().changed), "{rescued:?}");
         }
         for a in &actions {
             apply(&repo, a).unwrap();
@@ -442,7 +389,7 @@ fn crash_leftovers_are_ignored_by_planning_and_recovered() {
         assert!(sk1ll_leftovers(&skills).is_empty(), "only recovery entries are kept");
         assert!(sk1ll_leftovers(&rules).is_empty());
         assert!(!index_stage.exists());
-        let changed = displaced::changed().unwrap();
+        let changed = changed(repo.root());
         assert_eq!(changed.len(), 6, "{changed:?}");
         let gone = changed.iter().find(|entry| entry.dest == skills.join("gone")).unwrap();
         assert_eq!(fs::read_to_string(gone.path.join("SKILL.md")).unwrap(), "Edited before the crash.\n");
@@ -452,7 +399,7 @@ fn crash_leftovers_are_ignored_by_planning_and_recovered() {
                 .any(|entry| entry.dest == rules.join("git.md")
                     && fs::read_to_string(&entry.path).unwrap() == "staged\n")
         );
-        assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+        assert!(recovery::prune(after_grace()).unwrap().is_empty());
     }
 }
 
@@ -493,7 +440,7 @@ fn displaced_content_never_goes_back_over_what_appeared_meanwhile() {
             Point::AfterAside => write(dest, "Newcomer.\n"),
             _ => {}
         };
-        let entry = reported(with_hooks(hooks, || apply(&d.repo, &action)));
+        let entry = reported(&d.repo, with_hooks(hooks, || apply(&d.repo, &action)));
         assert_eq!(fs::read_to_string(&d.dest).unwrap(), "Newcomer.\n", "{case}");
         assert!(entry.path.starts_with(d.area()), "{case}");
         match case {
@@ -503,8 +450,8 @@ fn displaced_content_never_goes_back_over_what_appeared_meanwhile() {
             _ => assert_eq!(fs::read_to_string(d.kept_file(&entry)).unwrap(), "PDFs.\n", "intact, yet kept"),
         }
         // Kept for good, however old.
-        assert!(!displaced::prune_with(Duration::ZERO).unwrap().contains(&entry.id), "{case}");
-        assert!(displaced::get(&entry.id).unwrap().changed, "{case}");
+        assert!(!recovery::prune(after_grace()).unwrap().contains(&entry.id), "{case}");
+        assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed, "{case}");
         assert!(!d.holder.join(TMP_DIR).join("stage-pdf").exists(), "{case}");
     }
 }
@@ -518,7 +465,7 @@ fn adopting_a_block_entry_is_refused_while_the_managed_block_is_edited_by_hand()
     let action = d.action();
     let mut open = fs::OpenOptions::new().append(true).open(&d.dest).unwrap();
     let late = move |_: &Path| open.write_all(b"Outside note.\n").unwrap();
-    let entry = reported(with_hook(Point::AfterSwap, late, || apply(&d.repo, &action)));
+    let entry = reported(&d.repo, with_hook(Point::AfterSwap, late, || apply(&d.repo, &action)));
     let synced = fs::read_to_string(&d.dest).unwrap();
     let edited = synced.replace("Use CC always.", "Use CC always, edited by hand.");
     assert_ne!(edited, synced);
@@ -532,39 +479,8 @@ fn adopting_a_block_entry_is_refused_while_the_managed_block_is_edited_by_hand()
     let err = adopt_test_entry(&d.repo, &entry.id).unwrap_err();
     assert!(matches!(&err, Error::Invalid(m) if m.contains("edited by hand")), "{err}");
     assert_eq!(fs::read_to_string(&d.dest).unwrap(), edited);
-    assert!(displaced::get(&entry.id).unwrap().changed);
+    assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed);
     assert!(conflict(&d), "the hand edit is still a conflict");
-}
-
-#[test]
-fn displaced_content_stays_for_the_grace_period_however_much_there_is() {
-    let (tmp, repo, harnesses) = skill_setup(LinkMode::Copy);
-    let _home = tmp.enter();
-    let assignment = Assignment::default();
-    write(&repo.personal_dir().join("pdf/asset.bin"), &"x".repeat(64 << 10));
-    let sync = || {
-        for a in plan(&repo, &harnesses, &assignment, PlanOptions::default()).unwrap() {
-            apply(&repo, &a).unwrap();
-        }
-    };
-    sync();
-    for version in ["v2\n", "v3\n", "v4\n"] {
-        write(&repo.personal_dir().join("pdf/SKILL.md"), version);
-        sync();
-    }
-    let entries = displaced::list().unwrap();
-    assert_eq!(entries.len(), 3, "{entries:?}");
-    write(&entries[0].path.join("SKILL.md"), "Late.\n");
-    // Young: nothing goes, whatever they take, as a writer may hold one open.
-    assert!(displaced::prune().unwrap().is_empty());
-    assert_eq!(displaced::list().unwrap().len(), 3);
-    // Old enough: the unchanged ones go; the changed one stays.
-    let mut pruned = displaced::prune_with(Duration::ZERO).unwrap();
-    pruned.sort();
-    assert_eq!(pruned, [entries[1].id.clone(), entries[2].id.clone()]);
-    let left = displaced::list().unwrap();
-    assert_eq!(left.len(), 1);
-    assert!(left[0].changed && left[0].id == entries[0].id);
 }
 
 #[cfg(unix)]
@@ -586,7 +502,7 @@ fn displacing_fails_closed_if_the_move_crosses_filesystems() {
         assert!(result.is_err(), "{case}: {result:?}");
         assert_eq!(fs::read(&d.file).unwrap(), before, "{case}");
         assert_eq!(fs::metadata(&d.file).unwrap().ino(), inode, "{case}: the original itself, in place");
-        assert!(displaced::list().unwrap().is_empty(), "{case}");
+        assert!(recovery::entries(d.repo.root()).unwrap().is_empty(), "{case}");
         assert!(sk1ll_leftovers(&d.holder).is_empty(), "{case}: {:?}", sk1ll_leftovers(&d.holder));
         assert!(!d.holder.join(TMP_DIR).exists(), "{case}: tidied away");
     }
@@ -596,7 +512,7 @@ fn displacing_fails_closed_if_the_move_crosses_filesystems() {
 fn recovery_entries_are_found_wherever_they_are() {
     let d = Displacement::new("rule update");
     let _home = d.home.enter();
-    let state = displaced::root().unwrap();
+    let state = recovery::root().unwrap();
 
     apply(&d.repo, &d.action()).unwrap();
     let entry = d.entry();
@@ -620,27 +536,30 @@ fn recovery_entries_are_found_wherever_they_are() {
         d.holder.join("old.md")
     );
     write(&legacy.join("entry.json"), &meta);
-    let ids = |list: Vec<displaced::Entry>| list.into_iter().map(|e| e.id).collect::<Vec<_>>();
-    assert_eq!(ids(displaced::list().unwrap()), ["0000000000001-h-old.md", entry.id.as_str()]);
+    let ids = |list: Vec<recovery::Entry>| list.into_iter().map(|e| e.id).collect::<Vec<_>>();
+    assert_eq!(ids(recovery::entries(d.repo.root()).unwrap()), ["0000000000001-h-old.md", entry.id.as_str()]);
 
     // The index is lost: recovery lists the harness's entries again.
     fs::remove_dir_all(state.join(".index")).unwrap();
-    assert_eq!(ids(displaced::list().unwrap()), ["0000000000001-h-old.md"]);
+    assert_eq!(ids(recovery::entries(d.repo.root()).unwrap()), ["0000000000001-h-old.md"]);
 
     let lock = sk1ll_core::EngineLock::acquire(d.repo.root()).unwrap();
     recover(Some(&lock), &d.harnesses).unwrap();
-    assert_eq!(displaced::list().unwrap(), [displaced::get("0000000000001-h-old.md").unwrap(), entry.clone()]);
+    assert_eq!(
+        recovery::entries(d.repo.root()).unwrap(),
+        [recovery::entry(d.repo.root(), "0000000000001-h-old.md").unwrap(), entry.clone()]
+    );
 
     // A record pointing anywhere else is never followed.
     let victim = d.home.path().join("victim");
     write(&victim.join("content"), "Not sk1ll's.\n");
     write(&victim.join("entry.json"), &meta);
     write(&state.join(".index/victim"), &serde_json::to_string(&victim).unwrap());
-    assert!(displaced::get("victim").is_err() && displaced::discard("victim").is_err());
+    assert!(recovery::entry(d.repo.root(), "victim").is_err() && recovery::discard(&d.repo, "victim").is_err());
     assert!(victim.join("content").exists());
 
-    displaced::discard(&entry.id).unwrap();
-    displaced::discard("0000000000001-h-old.md").unwrap();
+    recovery::discard(&d.repo, &entry.id).unwrap();
+    recovery::discard(&d.repo, "0000000000001-h-old.md").unwrap();
     assert!(!d.holder.join(TMP_DIR).exists(), "the empty area is tidied away");
     assert!(!state.join(".index").join(&entry.id).exists());
 }
@@ -656,11 +575,11 @@ fn recover_adopt_keeps_an_entry_whose_copy_left_something_out() {
     assert!(entry.changed);
     adopt_test_entry(&d.repo, &entry.id).unwrap();
     assert_eq!(fs::read_to_string(d.repo.personal_dir().join("pdf/SKILL.md")).unwrap(), "PDFs.\n");
-    let kept = displaced::get(&entry.id).unwrap();
+    let kept = recovery::entry(d.repo.root(), &entry.id).unwrap();
     assert!(kept.changed);
     assert_eq!(fs::read_to_string(kept.path.join(".git/HEAD")).unwrap(), "git\n");
     assert_eq!(fs::read_to_string(kept.path.join("SKILL.md")).unwrap(), "PDFs.\n");
-    assert!(!displaced::prune_with(Duration::ZERO).unwrap().contains(&entry.id));
+    assert!(!recovery::prune(after_grace()).unwrap().contains(&entry.id));
     assert!(kept.path.join(".git/HEAD").exists());
 }
 
@@ -684,18 +603,18 @@ fn pruning_never_deletes_recursively() {
                 "renamed away" => fs::rename(path.join("SKILL.md"), &target).unwrap(),
                 _ => unreachable!(),
             },
-            || displaced::prune_with(Duration::ZERO),
+            || recovery::prune(after_grace()),
         )
         .unwrap();
         match case {
             "renamed away" => {
                 assert_eq!(pruned, std::slice::from_ref(&entry.id), "{case}");
-                assert!(displaced::list().unwrap().is_empty(), "{case}");
+                assert!(recovery::entries(d.repo.root()).unwrap().is_empty(), "{case}");
                 assert_eq!(fs::read_to_string(&outside).unwrap(), "PDFs.\n");
             }
             _ => {
                 assert!(!pruned.contains(&entry.id), "{case}");
-                assert!(displaced::get(&entry.id).unwrap().changed, "{case}");
+                assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed, "{case}");
                 let kept = match case {
                     "new file" => ("new.md", "New.\n"),
                     "new directory" => ("new/deeper.md", "New.\n"),
@@ -724,7 +643,7 @@ fn a_forced_update_of_an_edited_link_keeps_a_backup() {
     assert_eq!(forced[0].kind, ActionKind::Update);
     apply(&repo, &forced[0]).unwrap();
     assert_eq!(fs::read_link(&dest).unwrap(), placed);
-    let entry = displaced::list().unwrap().remove(0);
+    let entry = recovery::entries(repo.root()).unwrap().remove(0);
     assert!(entry.changed && entry.dest == dest, "{entry:?}");
     assert_eq!(fs::read_link(&entry.path).unwrap(), Path::new("../repo/personal/pdf"));
     assert!(plan(&repo, &harnesses, &assignment, PlanOptions::default()).unwrap().is_empty());
@@ -754,20 +673,23 @@ fn a_late_instruction_edit_can_be_adopted_from_recovery() {
 
         let actual = file.canonicalize().unwrap();
         let mut open = fs::OpenOptions::new().append(true).open(&file).unwrap();
-        let entry = reported(with_hook(
-            Point::AfterSwap,
-            move |_| open.write_all(b"Late note.\n").unwrap(),
-            || apply(&repo, &actions()[0]),
-        ));
+        let entry = reported(
+            &repo,
+            with_hook(
+                Point::AfterSwap,
+                move |_| open.write_all(b"Late note.\n").unwrap(),
+                || apply(&repo, &actions()[0]),
+            ),
+        );
         assert_eq!(entry.dest, file);
-        assert!(entry.path.starts_with(displaced::area(actual.parent().unwrap())));
+        assert!(entry.path.starts_with(recovery::area(actual.parent().unwrap())));
         let kept = sk1ll_testkit::read(&entry.path);
         assert!(kept.contains("Use CC.") && kept.ends_with("Late note.\n"));
         assert!(sk1ll_testkit::read(&file).contains("Updated rule."));
-        assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+        assert!(recovery::prune(after_grace()).unwrap().is_empty());
 
         adopt_test_entry(&repo, &entry.id).unwrap();
-        assert!(displaced::find(&entry.id).unwrap().is_none());
+        assert!(recovery::entries(repo.root()).unwrap().iter().all(|e| e.id != entry.id));
         let adopted = if format == InstructionsFormat::Rules { rule } else { file };
         assert!(sk1ll_testkit::read(&adopted).ends_with("Late note.\n"));
         if linked {
@@ -791,11 +713,14 @@ fn adopting_recovered_skill_bytes_keeps_harness_only_sidecars() {
         }
         let forced = plan(&d.repo, &d.harnesses, &d.assignment, PlanOptions { force: true }).unwrap();
         let mut open = fs::OpenOptions::new().append(true).open(&d.file).unwrap();
-        let entry = reported(with_hook(
-            Point::AfterAside,
-            move |_| open.write_all(b"Late note.\n").unwrap(),
-            || apply(&d.repo, &forced[0]),
-        ));
+        let entry = reported(
+            &d.repo,
+            with_hook(
+                Point::AfterAside,
+                move |_| open.write_all(b"Late note.\n").unwrap(),
+                || apply(&d.repo, &forced[0]),
+            ),
+        );
         assert_eq!(entry.item_id.as_ref(), Some(&id));
         let name = if remove {
             "pdf"
@@ -807,7 +732,7 @@ fn adopting_recovered_skill_bytes_keeps_harness_only_sidecars() {
         assert_eq!(target, d.repo.personal_dir().join(name));
         assert_eq!(skill_id(&d.repo, name), id);
         assert_eq!(sk1ll_testkit::read(&target.join("SKILL.md")), "PDFs.\nLate note.\n");
-        let kept = displaced::get(&entry.id).unwrap();
+        let kept = recovery::entry(d.repo.root(), &entry.id).unwrap();
         assert!(kept.changed);
         assert_eq!(sk1ll_testkit::read(&kept.path.join(ID_FILE)), "harness-sidecar\n");
     }
@@ -830,40 +755,16 @@ fn recover_adopt_keeps_its_input_and_the_draft_edit_it_replaces() {
     fs::write(&meta, json.to_string()).unwrap();
     let to = adopt_test_entry(&d.repo, &entry.id).unwrap();
     assert_eq!(fs::read_to_string(to.join("SKILL.md")).unwrap(), original);
-    assert!(displaced::get(&entry.id).is_err());
-    let draft = displaced::list().unwrap().into_iter().find(|e| e.harness == "repo").unwrap();
+    assert!(recovery::entry(d.repo.root(), &entry.id).is_err());
+    let draft = recovery::entries(d.repo.root()).unwrap().into_iter().find(|e| e.harness == "repo").unwrap();
     assert!(draft.changed, "{draft:?}");
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty());
+    assert!(recovery::prune(after_grace()).unwrap().is_empty());
     assert!(fs::read_to_string(draft.path.join("SKILL.md")).unwrap().contains("Updated source."));
     // It goes back into the skill it was, by that skill's Item ID.
     assert_eq!(draft.item_id, Some(skill_id(&d.repo, "pdf")));
-    assert!(displaced::adoptable(&d.repo, &draft));
+    assert!(draft.adoptable());
     assert_eq!(adopt_test_entry(&d.repo, &draft.id).unwrap(), to);
     assert!(fs::read_to_string(to.join("SKILL.md")).unwrap().contains("Updated source."));
-}
-
-/// Adopt holds its entry for as long as its process runs: a hold a crashed
-/// Adopt left keeps nothing from being pruned, adopted or discarded.
-#[cfg(unix)]
-#[test]
-fn a_hold_a_crashed_adopt_left_lapses() {
-    let d = Displacement::new("skill update");
-    let _home = d.home.enter();
-    apply(&d.repo, &d.action()).unwrap();
-    let entry = d.entry();
-    let meta = entry.path.with_file_name("entry.json");
-    let hold = |pid: u32| {
-        let mut json: serde_json::Value = serde_json::from_str(&fs::read_to_string(&meta).unwrap()).unwrap();
-        json["held_by"] = pid.into();
-        fs::write(&meta, json.to_string()).unwrap();
-    };
-    hold(std::process::id());
-    assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty(), "held by a running process");
-    let mut gone = std::process::Command::new("true").spawn().unwrap();
-    let pid = gone.id();
-    gone.wait().unwrap();
-    hold(pid);
-    assert_eq!(displaced::prune_with(Duration::ZERO).unwrap(), std::slice::from_ref(&entry.id));
 }
 
 /// A rule Adopt can't read as UTF-8 is refused, and stays as it was: its
@@ -883,7 +784,7 @@ fn recover_adopt_refuses_a_rule_that_isnt_utf8() {
     let error = adopt_test_entry(&d.repo, &entry.id).unwrap_err();
     assert!(error.to_string().contains("isn't UTF-8"), "{error}");
     assert_eq!(fs::read(&entry.path).unwrap(), bytes);
-    assert!(displaced::get(&entry.id).unwrap().changed);
+    assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed);
     assert_eq!(fs::read(&source).unwrap(), before);
 }
 
@@ -909,7 +810,7 @@ fn a_forced_overwrite_keeps_the_edit_marked_overwritten() {
         }
         let entry = d.entry();
         assert!(entry.changed && entry.overwritten, "{case}: {entry:?}");
-        assert!(displaced::prune_with(Duration::ZERO).unwrap().is_empty(), "{case}");
+        assert!(recovery::prune(after_grace()).unwrap().is_empty(), "{case}");
         let kept = d.kept_file(&entry);
         fs::write(&kept, format!("{edited}Written later.\n")).unwrap();
         let entry = d.entry();

@@ -5,6 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use sk1ll_core::failpoints::{self, Point};
+use sk1ll_core::recovery;
 use sk1ll_core::sync::*;
 use sk1ll_core::{Assignment, Error, Harness, InstructionsFormat, ItemId, LinkMode, Repo, Result};
 use sk1ll_testkit::{Home, SkillsRepo, write};
@@ -66,17 +67,17 @@ pub fn adoptable(tmp: &Home, repo: &Repo, harnesses: &BTreeMap<String, Harness>)
 }
 
 pub fn adopt_test_entry(repo: &Repo, id: &str) -> Result<PathBuf> {
-    displaced::adopt(repo, id, &sk1ll_core::EngineLock::acquire(repo.root())?)
+    recovery::adopt(repo, id, &sk1ll_core::EngineLock::acquire(repo.root())?)
 }
 
-/// The recovery entry a displacing apply reported.
-pub fn reported(result: Result<()>) -> displaced::Entry {
+/// The recovery entry a displacing apply of `repo`'s content reported.
+pub fn reported(repo: &Repo, result: Result<()>) -> recovery::Entry {
     match result {
         Err(Error::Displaced { kept, id, .. }) => {
-            let entry = displaced::get(&id).unwrap();
+            let entry = recovery::entry(repo.root(), &id).unwrap();
             assert_eq!(entry.path, kept);
             assert!(entry.changed, "{entry:?}");
-            assert_eq!(displaced::changed().unwrap(), std::slice::from_ref(&entry));
+            assert_eq!(changed(repo.root()), std::slice::from_ref(&entry));
             entry
         }
         other => panic!("expected the edit to be reported as displaced, got {other:?}"),
@@ -223,18 +224,19 @@ impl Displacement {
     }
 
     pub fn area(&self) -> PathBuf {
-        displaced::area(&self.holder)
+        recovery::area(&self.holder)
     }
 
     /// The one recovery entry for `dest`.
-    pub fn entry(&self) -> displaced::Entry {
-        let entries: Vec<_> = displaced::list().unwrap().into_iter().filter(|e| e.dest == self.dest).collect();
+    pub fn entry(&self) -> recovery::Entry {
+        let entries: Vec<_> =
+            recovery::entries(self.repo.root()).unwrap().into_iter().filter(|e| e.dest == self.dest).collect();
         assert_eq!(entries.len(), 1, "{entries:?}");
         entries.into_iter().next().unwrap()
     }
 
     /// The displaced copy of [`Self::file`] in `entry`.
-    pub fn kept_file(&self, entry: &displaced::Entry) -> PathBuf {
+    pub fn kept_file(&self, entry: &recovery::Entry) -> PathBuf {
         match self.file.strip_prefix(&self.dest) {
             Ok(rel) if !rel.as_os_str().is_empty() => entry.path.join(rel),
             _ => entry.path.clone(),
@@ -335,4 +337,14 @@ pub fn with_read_hook<T>(mut edit: impl FnMut(&Path), f: impl FnOnce() -> T) -> 
         },
         f,
     )
+}
+
+/// A moment past the grace period of everything set aside until now.
+pub fn after_grace() -> std::time::SystemTime {
+    std::time::SystemTime::now() + sk1ll_core::recovery::GRACE
+}
+
+/// The recovery entries that hold a change, classified for the repo at `root`.
+pub fn changed(root: &Path) -> Vec<sk1ll_core::recovery::Entry> {
+    sk1ll_core::recovery::entries(root).unwrap().into_iter().filter(|e| e.changed).collect()
 }

@@ -9,7 +9,7 @@ import { api } from './api';
 import { useResource } from './hooks';
 import { itemNames } from './model';
 import { Confirm, Details, DiffView, ErrorNotice, Loading, Nothing, Notice, SectionTitle, When } from './shared';
-import type { ConflictView } from './types';
+import type { ConflictView, RecoveryState } from './types';
 
 function ConflictDiff({ entry, displaced }: { entry: ConflictView; displaced: boolean }) {
   const load = useCallback(() => api.conflictDiff(displaced ? { id: entry.id! } : { harness: entry.harness, name: entry.name }), [entry.id, entry.harness, entry.name, displaced]);
@@ -19,6 +19,13 @@ function ConflictDiff({ entry, displaced }: { entry: ConflictView; displaced: bo
     {data?.target && <p className="text-xs break-all">Draft destination <code className="font-mono">{data.target}</code></p>}
     {data && <DiffView diff={data.diff} label="Conflict diff" />}</div>;
 }
+const STATE_LABEL: Record<RecoveryState, string> = { unchanged: 'Unchanged', changed: 'Changed', overwritten: 'Overwritten' };
+const STATE_BADGE = { unchanged: 'secondary', changed: 'warning', overwritten: 'info' } as const satisfies Record<RecoveryState, string>;
+const STATE_NOTE: Record<RecoveryState, string> = {
+  overwritten: 'Overwritten: your edit is kept here. Adopt it to bring it back into the Draft, or Discard it once you no longer need it.',
+  changed: 'It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.',
+  unchanged: 'Unchanged since sk1ll set it aside. A routine copy is removed on its own after a while.',
+};
 function Conflict({ entry, displaced, changed, adopted, expanded }: {
   entry: ConflictView; displaced: boolean; expanded: boolean; changed: () => void; adopted: (name: string) => void;
 }) {
@@ -26,24 +33,22 @@ function Conflict({ entry, displaced, changed, adopted, expanded }: {
   const target = { harness: entry.harness, name: entry.name };
   // Recovered content needs the user only while it holds a change they didn't choose to overwrite;
   // Adopt is offered only where it can tell where it goes.
-  const attention = !displaced || (!!entry.changed && !entry.overwritten);
+  // A Daemon older than `state` sends only the flags it is made from.
+  const state: RecoveryState = entry.state ?? (entry.overwritten ? 'overwritten' : entry.changed ? 'changed' : 'unchanged');
+  const attention = !displaced || state === 'changed';
   const canAdopt = !displaced || entry.adoptable;
   return <Card size="default" className="relative overflow-hidden pt-0">
     <span aria-hidden className={`absolute inset-y-3 left-0 w-1 rounded-r-full ${attention ? 'bg-warning' : 'bg-info'}`} />
     <CardHeader className="border-b border-border bg-muted/40 py-3">
       <CardTitle className="flex flex-wrap items-center gap-2"><span className="font-medium">{entry.name}</span>
         <Badge variant="outline">{entry.harness}</Badge>
-        {displaced && <Badge variant={entry.overwritten ? 'info' : entry.changed ? 'warning' : 'secondary'}>{entry.overwritten ? 'Overwritten' : entry.changed ? 'Changed' : 'Unchanged'}</Badge>}</CardTitle>
+        {displaced && <Badge variant={STATE_BADGE[state]}>{STATE_LABEL[state]}</Badge>}</CardTitle>
       <CardDescription className="font-mono text-xs break-all">{entry.dest}</CardDescription>
       {!displaced && typeof entry.detected_at === 'number' && <p className="text-xs text-muted-foreground">Edited <When seconds={entry.detected_at} /></p>}
     </CardHeader>
     <CardContent className="flex flex-col gap-2">
       {entry.reason && <p>{entry.reason}</p>}
-      {displaced && <p className="text-xs text-muted-foreground">{entry.overwritten
-        ? 'Overwritten: your edit is kept here. Adopt it to bring it back into the Draft, or Discard it once you no longer need it.'
-        : entry.changed
-          ? 'It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.'
-          : 'Unchanged since sk1ll set it aside. A routine copy is removed on its own after a while.'}</p>}
+      {displaced && <p className="text-xs text-muted-foreground">{STATE_NOTE[state]}</p>}
       {(entry.path || entry.displaced_at !== undefined) && <Details className="text-xs" rows={[
         ...entry.path ? [['Recovery path', <code className="font-mono break-all">{entry.path}</code>] as [string, ReactNode]] : [],
         ...entry.displaced_at !== undefined ? [['Recovered', <When seconds={entry.displaced_at} />] as [string, ReactNode]] : [],

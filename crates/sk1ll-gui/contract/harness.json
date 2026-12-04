@@ -14,7 +14,9 @@
       "kind": "displaced",
       "name": "notes",
       "path": "/home/dev/.local/share/sk1ll/recovered/d-1",
-      "reason": "Unmanaged directory replaced by an assigned Skill."
+      "reason": "Unmanaged directory replaced by an assigned Skill.",
+      "source": "harness",
+      "state": "unchanged"
     },
     "harness": {
       "adoptable": true,
@@ -40,7 +42,27 @@
       "name": "notes",
       "overwritten": true,
       "path": "/home/dev/.local/share/sk1ll/recovered/d-1",
-      "reason": "Unmanaged directory replaced by an assigned Skill."
+      "reason": "Unmanaged directory replaced by an assigned Skill.",
+      "source": "harness",
+      "state": "overwritten"
+    },
+    "pulled": {
+      "adoptable": true,
+      "changed": true,
+      "dest": "/home/dev/.local/share/sk1ll/repo/instructions/git.md",
+      "displaced_at": 1760000000,
+      "harness": "pull",
+      "id": "d-3",
+      "item": "rule:git",
+      "items": [
+        "rule:git"
+      ],
+      "kind": "displaced",
+      "name": "git.md",
+      "path": "/home/dev/.local/share/sk1ll/repo/.git/.sk1ll-tmp/displaced/d-3/content",
+      "reason": null,
+      "source": "pull",
+      "state": "changed"
     }
   },
   "harness_applied": {
@@ -451,7 +473,9 @@
           "name": "notes",
           "overwritten": true,
           "path": "/home/dev/.local/share/sk1ll/recovered/d-1",
-          "reason": "Unmanaged directory replaced by an assigned Skill."
+          "reason": "Unmanaged directory replaced by an assigned Skill.",
+          "source": "harness",
+          "state": "overwritten"
         }
       ]
     },

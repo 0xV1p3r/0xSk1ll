@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use sk1ll_core::failpoints::{self, Action, Point};
 use sk1ll_core::hash::{HashCache, hash_dir};
-use sk1ll_core::sync::{self, displaced};
+use sk1ll_core::recovery;
+use sk1ll_core::sync;
 use sk1ll_core::{ActionKind, Assignment, EngineLock, Harness, LinkMode, PlanOptions, Repo};
 use sk1ll_testkit::{Home, SkillsRepo, read, write};
 
@@ -188,7 +189,11 @@ fn recovery_keeps_payloads_changed_after_their_last_check() {
         sync();
         write(&source, "upstream\n");
         sync();
-        let entry = displaced::list().unwrap().into_iter().find(|e| e.dest == placement.path().join("pdf")).unwrap();
+        let entry = recovery::entries(repo.root())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.dest == placement.path().join("pdf"))
+            .unwrap();
         let old = entry.path.join("SKILL.md");
         // An attribute there beforehand keeps the entry anyway; this one
         // only comes after the last check.
@@ -203,7 +208,7 @@ fn recovery_keeps_payloads_changed_after_their_last_check() {
         let mut hit = false;
         let adopt = || {
             let lock = EngineLock::acquire(repo.root()).unwrap();
-            displaced::adopt(&repo, &entry.id, &lock).unwrap()
+            recovery::adopt(&repo, &entry.id, &lock).unwrap()
         };
         failpoints::scoped(
             |point, path| {
@@ -224,9 +229,9 @@ fn recovery_keeps_payloads_changed_after_their_last_check() {
         assert!(hit, "{case}");
         assert_eq!(read(&source), "original\n", "{case}");
         if case == "unchanged" {
-            assert!(displaced::get(&entry.id).is_err());
+            assert!(recovery::entry(repo.root(), &entry.id).is_err());
         } else {
-            assert!(displaced::get(&entry.id).unwrap().changed, "{case}");
+            assert!(recovery::entry(repo.root(), &entry.id).unwrap().changed, "{case}");
             let kept = if case == "addition" { PathBuf::from("new") } else { PathBuf::from("SKILL.md") };
             assert!(entry.path.join(kept).exists(), "{case}");
         }

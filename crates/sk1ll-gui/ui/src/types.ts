@@ -91,7 +91,14 @@ export interface ConflictView {
   changed?: boolean;
   // Recovered content only: the hand edit the user chose to overwrite, as it was. Kept (`changed`), but no Conflict.
   overwritten?: boolean;
+  // Recovered content only: what set it aside. `harness`: a sync or an Adopt (`harness` names where); `pull`: a pull,
+  // or a Restore that kept the version a pull is Blocked on, in the skills repo's working tree.
+  source?: 'harness' | 'pull';
+  // Recovered content only, what it is to the user: `changed` needs them (adopt or discard it); `overwritten` is an edit
+  // they chose to overwrite, kept but no Conflict; `unchanged` is a routine copy, removed on its own after a while.
+  state?: RecoveryState;
 }
+export type RecoveryState = 'unchanged' | 'changed' | 'overwritten';
 export interface ConflictTarget { harness: string; name: string }
 export interface HarnessView {
   name: string; origin: string;

@@ -19,6 +19,7 @@ use serde_json::{Map, Value, json};
 use sk1ll_core::draft::Unkept;
 use sk1ll_core::git::plumbing::Setup;
 use sk1ll_core::imports::{FileWarning, ImportCommit, WarningKind};
+use sk1ll_core::recovery::{Source as RecoverySource, State as RecoveryState};
 use sk1ll_core::sync::unmanaged::{Location, Variant};
 use sk1ll_core::{Change, Harness, HarnessAssignment, InstructionsFormat, ItemId, LinkMode};
 use sk1ll_daemon::Joined;
@@ -178,6 +179,8 @@ fn conflict() -> ConflictView {
         adoptable: true,
         changed: false,
         overwritten: false,
+        source: None,
+        state: None,
     }
 }
 
@@ -470,6 +473,8 @@ fn harness_golden() -> Value {
         adoptable: true,
         changed: false,
         overwritten: false,
+        source: Some(RecoverySource::Harness),
+        state: Some(RecoveryState::Unchanged),
     };
     // An overwritten hand edit: kept, but no Conflict; Adopt can't place a skill link.
     let kept = ConflictView {
@@ -477,10 +482,26 @@ fn harness_golden() -> Value {
         adoptable: false,
         changed: true,
         overwritten: true,
+        state: Some(RecoveryState::Overwritten),
+        ..displaced.clone()
+    };
+    // Someone's version a pull's Restore kept: it needs the user.
+    let pulled = ConflictView {
+        id: Some("d-3".into()),
+        item: Some(item("rule:git")),
+        items: vec![item("rule:git")],
+        name: "git.md".into(),
+        harness: "pull".into(),
+        dest: "/home/dev/.local/share/sk1ll/repo/instructions/git.md".into(),
+        path: Some("/home/dev/.local/share/sk1ll/repo/.git/.sk1ll-tmp/displaced/d-3/content".into()),
+        reason: None,
+        changed: true,
+        source: Some(RecoverySource::Pull),
+        state: Some(RecoveryState::Changed),
         ..displaced.clone()
     };
     json!({
-        "conflict_view": { "harness": sample(conflict()), "displaced": sample(displaced), "kept": sample(kept.clone()) },
+        "conflict_view": { "harness": sample(conflict()), "displaced": sample(displaced), "kept": sample(kept.clone()), "pulled": sample(pulled) },
         "conflict_target": sample(ConflictTarget { harness: "codex".into(), name: "code-review".into() }),
         "harness_view": sample(HarnessView { name: "claude".into(), harness: claude(), origin: "detected".into() }),
         "instructions_format": by_tag("instructions_format", [InstructionsFormat::Block, InstructionsFormat::Rules].map(|instructions_format| Harness { instructions_format, ..claude() })),

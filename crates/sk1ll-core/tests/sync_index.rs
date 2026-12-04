@@ -3,6 +3,7 @@ mod sync_common;
 use std::{fs, path::Path};
 
 use sk1ll_core::failpoints::Point;
+use sk1ll_core::recovery;
 use sk1ll_core::sync::*;
 use sk1ll_core::{Assignment, InstructionsFormat, LinkMode};
 use sk1ll_testkit::{Home, write};
@@ -32,7 +33,7 @@ fn stale_index_entries_refuse_skill_and_rule_updates() {
             assert_changed(result, &d.dest);
             assert_eq!(fs::read(&d.file).unwrap(), before);
             assert!(index_entry(&d.dest).is_none());
-            assert!(displaced::list().unwrap().is_empty());
+            assert!(recovery::entries(d.repo.root()).unwrap().is_empty());
         }
     }
 }

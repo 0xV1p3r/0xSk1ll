@@ -26,6 +26,7 @@ use std::time::SystemTime;
 
 use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_core::hash::{HashCache, Stamp};
+use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, ActionKind, PlanOptions};
 use sk1ll_core::{ItemRef, MachineConfig, PullOutcome, Repo};
 use sk1ll_proto::{ConflictRef, MachineReport};
@@ -93,7 +94,7 @@ impl Inputs {
                     Ok((name.clone(), settled(&format_args!("harness {name}"), sync::harness_fingerprint(harness)?)))
                 })
                 .collect::<sk1ll_core::Result<_>>()?,
-            displaced: settled(&"recovery area", sync::displaced::stamp()?),
+            displaced: settled(&"recovery area", recovery::stamp()?),
         };
         Ok((inputs, racy))
     }
@@ -395,10 +396,10 @@ impl Daemon {
         // A changed recovery entry needs the user too: the report (the
         // Machine's Conflict status, the Fleet's count) counts it, while
         // the Snapshot lists it with the rest of the recovery area only.
-        let displaced = sync::displaced::list()?;
+        let recovered = recovery::entries(&root)?;
         // An edit the user chose to overwrite is kept, but needs no one.
-        for entry in displaced.iter().filter(|entry| entry.changed && !entry.overwritten) {
-            let c = ConflictRef { item: displaced_item(entry, &root), harness: entry.harness.clone() };
+        for entry in recovered.iter().filter(|entry| entry.state.needs_user()) {
+            let c = ConflictRef { item: entry.item.clone(), harness: entry.harness.clone() };
             if !conflicts.contains(&c) {
                 conflicts.push(c);
             }
@@ -424,11 +425,7 @@ impl Daemon {
             draft: Ok(draft),
             items: Daemon::items(&root),
             conflicts: conflict_views,
-            recovered: Ok({
-                let repo = Repo::open_git_only(&root).ok();
-                let resolver = repo.as_ref().map(sync::displaced::Resolver::new);
-                displaced.into_iter().map(|entry| displaced_view(entry, &root, resolver.as_ref())).collect()
-            }),
+            recovered: Ok(recovered.into_iter().map(recovered_view).collect()),
         }));
         // A refused push stands until `HEAD` moves on (a fix committed, or
         // the commit turned back into Draft).
@@ -543,7 +540,11 @@ impl Daemon {
             if d.idle() {
                 return Ok(());
             }
-            sync::displaced::prune()?;
+            // Housekeeping, as everywhere: a failed prune never stops the
+            // reconcile, and the next one tries again.
+            if let Err(e) = recovery::prune(std::time::SystemTime::now()) {
+                tracing::warn!("pruning the recovery area: {e}");
+            }
             d.reconcile(eng).map(drop)
         })
         .await?;

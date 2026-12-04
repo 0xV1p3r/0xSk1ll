@@ -111,7 +111,8 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   ];
   const recovered: T.ConflictView[] = empty ? [] : [
     { kind: 'displaced', id: 'd-1', harness: 'claude', name: 'notes', items: [], dest: '/home/dev/.claude/skills/notes',
-      path: '/home/dev/.local/share/sk1ll/recovered/d-1', displaced_at: now - 3600 * 5, reason: 'Unmanaged directory replaced by an assigned Skill.', adoptable: true },
+      path: '/home/dev/.local/share/sk1ll/recovered/d-1', displaced_at: now - 3600 * 5, reason: 'Unmanaged directory replaced by an assigned Skill.', adoptable: true,
+      source: 'harness', state: 'unchanged' },
   ];
   const log: T.LogEntry[] = empty ? [] : Array.from({ length: 8 }, (_, i) => ({
     id: 120 - i, at: now - i * 2400, author: i % 3 ? 'dev@workstation' : 'ops@laptop', machine: ['workstation', 'laptop'][i % 2],

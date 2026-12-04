@@ -20,6 +20,8 @@
 
 An existing skill symlink enters the index only when its canonical target is the repo skill currently assigned to that harness. Sync locks each managed directory while it recovers or writes placements. It records a pending placement or removal and the recovery entry before moving the incumbent. It validates the object that moved and publishes the replacement only at a vacant name. Recovery checks which object is at the destination and keeps the backup if a different object took its place. A read-only plan resolves pending ownership in memory. The index stores a full placement fingerprint, including directories and modes, separately from the source content hash. Recovery keeps a backup whose payload differs from that fingerprint or has no recorded placement.
 
+`recovery` owns the recovery area. Sync and pull set content aside through one guard, whose policy (a routine copy, sk1ll's own content, a pull's copy, unique content, an overwritten edit) is chosen when it begins. Everything else goes through `recovery`: `entries` lists each entry already classified (what set it aside, what it is to the user, where Adopt puts it), then `diff`, `adopt`, `discard` and `prune`. `prune` takes the time, so tests step past the grace period without waiting; whoever runs it carries on if it fails.
+
 ## Isolated dev fleet
 
 `scripts/dev-fleet.sh` starts a real server and two daemons in a temporary directory, with sample skills, a rule and a local-only draft. It builds the binaries, gives each process its own `HOME`, XDG directories and git config, and uses a temporary admin token for join codes. It never reads or writes your real skills or harness directories.

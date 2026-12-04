@@ -6,15 +6,16 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::time::Duration;
 
 use sk1ll_core::failpoints::{self, Action as Fault, Hit, Point};
-use sk1ll_core::sync::{self, IndexEntry, PLACEMENT_MARKER, displaced};
+use sk1ll_core::recovery;
+use sk1ll_core::sync::{self, IndexEntry, PLACEMENT_MARKER};
 use sk1ll_core::{ActionKind, Assignment, EngineLock, InstructionsFormat, LinkMode, PlanOptions, Repo, Result};
 use sk1ll_testkit::{child, read, write};
 
 use sync_common::{
-    Placed, Target, assert_changed, inode, instructions_harness, read_index, reported, sk1ll_leftovers, with_hook,
+    Placed, Target, after_grace, assert_changed, inode, instructions_harness, read_index, reported, sk1ll_leftovers,
+    with_hook,
 };
 
 const HARNESS_EDIT: &str = "Hand edit in the harness.";
@@ -220,7 +221,7 @@ impl Scenario {
     }
 
     fn assert_preserved(&self, needle: &str, label: &str) {
-        let entries = displaced::list().unwrap();
+        let entries = recovery::entries(self.repo.root()).unwrap();
         let live = [&self.dest, &self.source].into_iter().any(|path| contains(&self.file(path), needle));
         let kept = entries.iter().any(|entry| contains(&self.file(&entry.path), needle));
         assert!(live || kept, "{label}: lost {needle:?}, recovery {entries:?}");
@@ -292,12 +293,12 @@ fn crash_sweep(shapes: &[Shape]) {
             if shape.is_adopt() && hit.point == Point::AfterRename {
                 // The repo version, moved aside for the adoption: owned by
                 // the repo, for its own path, and never pruned meanwhile.
-                let [entry] = &displaced::list().unwrap()[..] else { panic!("{label}: one entry") };
+                let [entry] = &recovery::entries(case.repo.root()).unwrap()[..] else { panic!("{label}: one entry") };
                 assert_eq!((entry.harness.as_str(), &entry.dest), ("repo", &case.source), "{label}");
-                assert!(!displaced::prune_with(Duration::ZERO).unwrap().contains(&entry.id), "{label}");
+                assert!(!recovery::prune(after_grace()).unwrap().contains(&entry.id), "{label}");
                 assert_eq!(fs::read(case.file(&entry.path)).ok(), repo_version, "{label}");
             }
-            let backups: Vec<_> = displaced::list()
+            let backups: Vec<_> = recovery::entries(case.repo.root())
                 .unwrap()
                 .into_iter()
                 .map(|entry| {
@@ -308,7 +309,7 @@ fn crash_sweep(shapes: &[Shape]) {
             case.restart(true, &label);
             case.assert_original_edits(&label);
             for (entry, payload) in backups {
-                assert_eq!(displaced::get(&entry.id).unwrap().path, entry.path, "{label}");
+                assert_eq!(recovery::entry(case.repo.root(), &entry.id).unwrap().path, entry.path, "{label}");
                 assert_eq!(fs::read(case.file(&entry.path)).ok(), payload, "{label}: recovery {}", entry.id);
             }
         }
@@ -407,11 +408,11 @@ fn an_atomic_save_or_newcomer_after_the_last_check_stays_live() {
         assert!(fs::symlink_metadata(&case.dest).unwrap().is_file(), "{label}");
         assert_eq!(read(&case.dest), "Editor save.\n", "{label}");
         if point == Point::AfterAside {
-            let entry = reported(result);
+            let entry = reported(&case.repo, result);
             assert_eq!((&entry.dest, fs::read(&entry.path).ok()), (&case.dest, before), "{label}");
         } else {
             assert_changed(result, &case.dest);
-            assert!(displaced::list().unwrap().is_empty(), "{label}");
+            assert!(recovery::entries(case.repo.root()).unwrap().is_empty(), "{label}");
         }
         let parent = case.dest.parent().unwrap();
         assert!(sk1ll_leftovers(parent).is_empty(), "{label}: {:?}", sk1ll_leftovers(parent));
@@ -445,12 +446,12 @@ fn process_death_after_detach_preserves_both_editor_saves() {
     let output = cmd.output().unwrap();
     assert_eq!(output.status.code(), Some(child::CRASHED), "{}", sk1ll_testkit::text(&output));
     assert!(!case.dest.exists());
-    let backup = displaced::list().unwrap().remove(0);
+    let backup = recovery::entries(case.repo.root()).unwrap().remove(0);
     write(&case.dest, "New live file.\n");
     write(&backup.path, "Edit to backup.\n");
 
     case.restart(false, "restart after process death");
     assert_eq!(read(&case.dest), "New live file.\n");
     assert_eq!(read(&backup.path), "Edit to backup.\n");
-    assert!(displaced::get(&backup.id).unwrap().changed);
+    assert!(recovery::entry(case.repo.root(), &backup.id).unwrap().changed);
 }

@@ -1,7 +1,7 @@
 use super::*;
-use std::path::Path;
 
 use sk1ll_core::ItemRef;
+use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, Action, ActionKind, Item};
 
 use crate::client::{ConflictTarget, ConflictView, PlacementView};
@@ -18,47 +18,25 @@ pub(super) fn conflict_items(a: &Action) -> Vec<ItemRef> {
     }
 }
 
-/// `resolver`: of the skills repo at `root`, which tells whether Adopt can
-/// place the entry (none: it can't).
-pub(super) fn displaced_view(
-    entry: sync::displaced::Entry,
-    root: &Path,
-    resolver: Option<&sync::displaced::Resolver>,
-) -> ConflictView {
-    let item = displaced_item(&entry, root);
-    let adoptable = resolver.is_some_and(|resolver| resolver.adoptable(&entry));
+/// A recovery entry, as the local API lists it.
+pub(super) fn recovered_view(entry: recovery::Entry) -> ConflictView {
     ConflictView {
         kind: Some("displaced".into()),
         id: Some(entry.id),
-        item: Some(item.clone()),
+        item: Some(entry.item.clone()),
         name: entry.dest.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-        items: vec![item],
+        items: vec![entry.item],
         harness: entry.harness,
         dest: entry.dest,
         path: Some(entry.path),
         displaced_at: Some(entry.displaced_at),
         detected_at: None,
         reason: None,
-        adoptable,
+        adoptable: entry.target.is_some(),
         changed: entry.changed,
         overwritten: entry.overwritten,
-    }
-}
-
-/// `root`: the skills repo, which a pull's entries are from.
-pub(super) fn displaced_item(entry: &sync::displaced::Entry, root: &Path) -> ItemRef {
-    let name = entry.dest.file_name().unwrap_or_default().to_string_lossy();
-    match entry.kind {
-        sync::displaced::Kind::Skill => ItemRef::Skill(name.into_owned()),
-        sync::displaced::Kind::Rule => ItemRef::Rule(name.strip_suffix(".md").unwrap_or(&name).to_string()),
-        sync::displaced::Kind::Instructions => ItemRef::Other(entry.dest.display().to_string()),
-        sync::displaced::Kind::Draft => {
-            let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-            match entry.dest.strip_prefix(&root) {
-                Ok(path) => ItemRef::for_path(path),
-                Err(_) => ItemRef::Other(entry.dest.display().to_string()),
-            }
-        }
+        source: Some(entry.source),
+        state: Some(entry.state),
     }
 }
 
@@ -105,6 +83,8 @@ pub(super) fn conflict_view(a: &Action) -> ConflictView {
         adoptable,
         changed: false,
         overwritten: false,
+        source: None,
+        state: None,
     }
 }
 

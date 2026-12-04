@@ -20,11 +20,16 @@ use crate::skill::{ID_FILE, Origin, Skill};
 use crate::{Error, IoExt, ItemId, Repo, Result};
 
 mod ownership;
+mod placed;
+use crate::recovery::{self, Aside, Keep, Kind, SetAside};
 use ownership::{
-    DirLock, FileId, INDEX_DIR, Intent, Ownership, Scratch, create_anchor, index_entry, load_index, mkdir_private,
-    prune_indexes, retire_anchors, same_anchor,
+    DirLock, INDEX_DIR, Intent, Ownership, Scratch, create_anchor, index_entry, load_index, prune_indexes,
+    retire_anchors, same_anchor,
 };
+pub(crate) use ownership::{FileId, intent_holds_recovery, mkdir_private};
 pub use ownership::{INDEX_PATH, IndexEntry, PLACEMENT_MARKER};
+pub use placed::skill_placement_origin;
+pub(crate) use placed::{placement, remove_if_there};
 
 /// Names excluded from skill content at every depth.
 pub const SKILL_CONTENT_EXCLUSIONS: &[&str] = &[".git"];
@@ -477,9 +482,9 @@ fn plan_skills(
         };
         if let Some((kind, reason)) = kind {
             actions.push(action(&skill.name, kind, Some(skill), seen, reason));
-        } else if displaced::placement_needs_id(
+        } else if placed::placement_needs_id(
             repo,
-            displaced::Kind::Skill,
+            Kind::Skill,
             &dest,
             &skill.path,
             skill.id.as_ref(),
@@ -622,9 +627,9 @@ fn plan_rules(
                     (ActionKind::Conflict, Some(format!("rule {EDITED}")))
                 }
                 Some(IndexEntry::Rule { hash, payload: recorded, .. }) if payload == recorded && hash == &want => {
-                    if displaced::placement_needs_id(
+                    if placed::placement_needs_id(
                         repo,
-                        displaced::Kind::Rule,
+                        Kind::Rule,
                         &dir.join(&file),
                         &rule.path,
                         rule.id.as_ref(),
@@ -683,13 +688,13 @@ fn record_placed(result: Result<()>, record: impl FnOnce() -> Result<()>) -> Res
 }
 
 /// `result` of a change through [`swap_in`] to the placement `name` at
-/// `dest`, with the record [`displaced::prepare_placement`] prepared for it
+/// `dest`, with the record [`placed::prepare_placement`] prepared for it
 /// settled by what the index says now: made if its entry is no longer
 /// `before`. While the index still has the change's intent, the recovery
 /// that settles the intent settles the record too.
 fn settle_placed(
     lock: &DirLock,
-    kind: displaced::Kind,
+    kind: Kind,
     name: &str,
     dest: &Path,
     before: Option<&IndexEntry>,
@@ -700,7 +705,7 @@ fn settle_placed(
         if index.pending.contains_key(name) {
             return Ok(());
         }
-        displaced::settle_placement(kind, dest, index.entries.get(name) != before)
+        placed::settle_placement(kind, dest, index.entries.get(name) != before)
     })();
     result.and(settled)
 }
@@ -748,19 +753,19 @@ fn apply_rule(repo: &Repo, action: &Action) -> Result<()> {
         if current.is_none() {
             return Err(changed_since_plan(dest));
         }
-        return displaced::record_placement(repo, displaced::Kind::Rule, dest, Some(&source), item_id.as_ref());
+        return placed::record_placement(repo, Kind::Rule, dest, Some(&source), item_id.as_ref());
     }
     let record = |placed: bool| {
         let source = placed.then_some(source.as_path());
-        displaced::record_placement(repo, displaced::Kind::Rule, dest, source, item_id.as_ref())
+        placed::record_placement(repo, Kind::Rule, dest, source, item_id.as_ref())
     };
     let prepare = |placed: bool| {
         let source = placed.then_some(source.as_path());
-        displaced::prepare_placement(repo, displaced::Kind::Rule, dest, source, item_id.as_ref())
+        placed::prepare_placement(repo, Kind::Rule, dest, source, item_id.as_ref())
     };
     let displace = Displace {
         repo,
-        kind: displaced::Kind::Rule,
+        kind: Kind::Rule,
         harness: &action.harness,
         expected,
         ownership: Some(&ownership),
@@ -793,7 +798,7 @@ fn apply_rule(repo: &Repo, action: &Action) -> Result<()> {
         None => return record_placed(ownership.record(None), || record(false)),
     };
     let finished = ownership.finish(outcome);
-    let result = settle_placed(&lock, displaced::Kind::Rule, file, dest, expected_index, finished);
+    let result = settle_placed(&lock, Kind::Rule, file, dest, expected_index, finished);
     retire_anchors(&lock)?;
     result
 }
@@ -819,7 +824,7 @@ fn apply_instructions(repo: &Repo, action: &Action, content: Option<&str>, expec
     let whole = hash_str(&text);
     let displace = Displace {
         repo,
-        kind: displaced::Kind::Instructions,
+        kind: Kind::Instructions,
         harness: &action.harness,
         expected: Some(&whole),
         ownership: None,
@@ -834,7 +839,7 @@ fn apply_instructions(repo: &Repo, action: &Action, content: Option<&str>, expec
     // makes it the user's for good, and it is never removed. The one
     // exception is a forced write over an edit made only inside the block
     // (`block_edited` below).
-    let created = displaced::created_block(dest)?;
+    let created = placed::created_block(dest)?;
     let owned = match &created {
         Some(created) => existing.is_some() && !is_symlink(dest) && created.is(dest)?,
         None => false,
@@ -862,15 +867,15 @@ fn apply_instructions(repo: &Repo, action: &Action, content: Option<&str>, expec
         }
     }
     if created.is_some() && !owned {
-        displaced::record_created_block(dest, None)?;
+        placed::record_created_block(dest, None)?;
     }
     // Splicing keeps every byte outside the block. A block that is still
     // what sk1ll wrote (or none) is sk1ll's own, so the rewrite displaces
     // nothing anyone wrote and leaves no recovery entry; a forced rewrite
     // of a hand-edited block keeps the old file there for good.
     let old = match block.as_ref().is_some_and(instructions::Block::edited) {
-        false => OldCopy::DropIfIntact,
-        true => OldCopy::KeepMarked,
+        false => Keep::Owned,
+        true => Keep::Overwritten,
     };
     let (displaced, published, replaced) = replace_file_published(dest, &spliced, unchanged, displace, old)?;
     // Sync's file stays sync's only if the file the write replaced was
@@ -881,10 +886,10 @@ fn apply_instructions(repo: &Repo, action: &Action, content: Option<&str>, expec
     // the file stays, as one that sync didn't create would.
     if (existing.is_none() || carried) && !is_symlink(dest) {
         let created =
-            published.map(|(file, payload)| displaced::CreatedBlock { written: hash_str(&spliced), file, payload });
-        displaced::record_created_block(dest, created.as_ref())?;
+            published.map(|(file, payload)| placed::CreatedBlock { written: hash_str(&spliced), file, payload });
+        placed::record_created_block(dest, created.as_ref())?;
     } else if created.is_some() {
-        displaced::record_created_block(dest, None)?;
+        placed::record_created_block(dest, None)?;
     }
     displaced.map_or(Ok(()), Err)
 }
@@ -908,17 +913,17 @@ fn remove_created_block(
     repo: &Repo,
     harness: &str,
     dest: &Path,
-    created: &displaced::CreatedBlock,
+    created: &placed::CreatedBlock,
     edited: Option<&str>,
     unchanged: impl FnOnce() -> Result<()>,
 ) -> Result<()> {
     let holder = dest.parent().ok_or_else(|| Error::Invalid(format!("{} has no parent", dest.display())))?;
     let _lock = DirLock::acquire(holder)?;
     unchanged()?;
-    let kind = displaced::Kind::Instructions;
+    let kind = Kind::Instructions;
     let ours = |path: &Path| match edited {
         None => created.is(path),
-        Some(whole) => Ok(created.same_file(path)? && displaced::fingerprint(kind, path)?.as_deref() == Some(whole)),
+        Some(whole) => Ok(created.same_file(path)? && recovery::fingerprint(kind, path)?.as_deref() == Some(whole)),
     };
     if !ours(dest)? {
         return Err(changed_since_plan(dest));
@@ -928,7 +933,9 @@ fn remove_created_block(
         None => (created.written.as_str(), Some(created.payload.as_str())),
         Some(whole) => (whole, None),
     };
-    let mut held = displaced::Displacing::begin(Some(repo), kind, harness, dest, Some(expected), payload, holder)?;
+    let keep = if edited.is_some() { Keep::Overwritten } else { Keep::Routine };
+    let aside = Aside::new(kind, harness, dest, holder).of_repo(repo).expecting(Some(expected)).payload(payload);
+    let mut held = SetAside::begin(aside.keep(keep))?;
     crate::failpoint!(BeforeSwap, dest);
     if let Err(e) = held.take(dest) {
         held.abandon();
@@ -939,25 +946,9 @@ fn remove_created_block(
         held.put_back()?;
         return Err(changed_since_plan(dest));
     }
-    let displaced = match edited {
-        None => held.finish(false)?,
-        Some(_) => held.finish_kept().map(|()| None)?,
-    };
-    displaced::record_created_block(dest, None)?;
+    let displaced = held.finish()?;
+    placed::record_created_block(dest, None)?;
     displaced.map_or(Ok(()), Err)
-}
-
-/// What [`replace_file`] does with the recovery entry of the file it replaced.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OldCopy {
-    /// Keep it, pruned like any other once unchanged (if it can be).
-    Keep,
-    /// It held only content sk1ll owns: drop it at once if nothing wrote to
-    /// it during the swap.
-    DropIfIntact,
-    /// It held a hand edit sk1ll was told to overwrite: keep it, marked
-    /// changed, until it is adopted or discarded.
-    KeepMarked,
 }
 
 fn apply_skill(repo: &Repo, action: &Action, adopted: bool, reviewed_digest: Option<&str>) -> Result<()> {
@@ -995,20 +986,20 @@ fn apply_skill(repo: &Repo, action: &Action, adopted: bool, reviewed_digest: Opt
         if !managed || expected_index.is_none() {
             return Err(changed_since_plan(dest));
         }
-        return displaced::record_placement(repo, displaced::Kind::Skill, dest, source, item_id.as_ref());
+        return placed::record_placement(repo, Kind::Skill, dest, source, item_id.as_ref());
     }
     let record = |placed: bool| {
         let source = if placed { source } else { None };
-        displaced::record_placement(repo, displaced::Kind::Skill, dest, source, item_id.as_ref())
+        placed::record_placement(repo, Kind::Skill, dest, source, item_id.as_ref())
     };
     let prepare = |placed: bool| {
         let source = if placed { source } else { None };
-        displaced::prepare_placement(repo, displaced::Kind::Skill, dest, source, item_id.as_ref())
+        placed::prepare_placement(repo, Kind::Skill, dest, source, item_id.as_ref())
     };
-    let settle = |result| settle_placed(&lock, displaced::Kind::Skill, name, dest, expected_index.as_ref(), result);
+    let settle = |result| settle_placed(&lock, Kind::Skill, name, dest, expected_index.as_ref(), result);
     let displace = Displace {
         repo,
-        kind: displaced::Kind::Skill,
+        kind: Kind::Skill,
         harness: &action.harness,
         expected,
         ownership: Some(&ownership),
@@ -1152,7 +1143,7 @@ fn rule_seen(path: &Path) -> Result<Option<RuleSeen>> {
 /// A rule file's [`RuleSeen::state`]; `None`: absent. Whatever isn't a
 /// plain file never matches a state sk1ll recorded, so it is never
 /// replaced or removed.
-fn rule_state(path: &Path) -> Result<Option<String>> {
+pub(crate) fn rule_state(path: &Path) -> Result<Option<String>> {
     Ok(rule_seen(path)?.as_ref().map(RuleSeen::state))
 }
 
@@ -1172,6 +1163,11 @@ impl Observed {
 }
 
 /// Snapshot the entry itself, never following a skill symlink into the repo.
+/// What sync compares a skill at `dest` by (see [`recovery::fingerprint`]).
+pub(crate) fn skill_state(dest: &Path) -> Result<Option<String>> {
+    Ok(observe_skill(dest)?.state)
+}
+
 fn observe_skill(dest: &Path) -> Result<Observed> {
     observe_skill_with(dest, None)
 }
@@ -1225,16 +1221,16 @@ fn new_token() -> Result<String> {
 /// skills dir, replacements are staged in it (on the destination's
 /// filesystem, so they can be renamed in), and everywhere it holds the
 /// recovery entries of what sync displaced from that directory (see
-/// [`displaced`]). Planning ignores it (as every `.sk1ll-*` entry), and with
+/// [`recovery`]). Planning ignores it (as every `.sk1ll-*` entry), and with
 /// no `SKILL.md` directly inside, no harness takes it for a skill.
-const TMP_DIR: &str = ".sk1ll-tmp";
+pub(crate) const TMP_DIR: &str = ".sk1ll-tmp";
 
 /// Names older versions staged and set aside skills under, next to the
 /// skills themselves; recovered like the contents of [`TMP_DIR`].
 const LEGACY_STAGE_PREFIX: &str = ".sk1ll-stage-";
 const LEGACY_OLD_PREFIX: &str = ".sk1ll-old-";
 
-fn changed_since_plan(dest: &Path) -> Error {
+pub(crate) fn changed_since_plan(dest: &Path) -> Error {
     Error::Invalid(format!("{} changed since the plan was made; re-run sync", dest.display()))
 }
 
@@ -1250,7 +1246,7 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 ///
 /// The old entry is never deleted: a writer with a file already open can
 /// still change it after any check, so it stays in the recovery area (see
-/// [`displaced`]), checked once more after the swap. If that last check finds
+/// [`recovery`]), checked once more after the swap. If that last check finds
 /// it changed, the swap still stands, and the result is the
 /// [`Error::Displaced`] that reports it. The replacement only ever goes in
 /// where nothing is (see [`place`]): whatever appears at `dest` meanwhile
@@ -1258,44 +1254,34 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// caller to remove.
 fn swap_in(stage: Option<&Path>, dest: &Path, displace: Displace, intent: Option<Intent>) -> Result<Option<Error>> {
     let holder = dest.parent().unwrap_or(dest);
-    let mut held = if displace.expected.is_some() {
-        let placed = displace.ownership.map(Ownership::placed_payload).transpose()?.flatten();
-        let payload = placed.or(displace.baseline);
-        Some(displaced::Displacing::begin(
-            Some(displace.repo),
-            displace.kind,
-            displace.harness,
-            dest,
-            displace.expected,
-            payload,
-            holder,
-        )?)
-    } else {
-        None
+    let mut held = match displace.expected {
+        Some(_) => {
+            let placed = displace.ownership.map(Ownership::placed_payload).transpose()?.flatten();
+            let mut aside = Aside::new(displace.kind, displace.harness, dest, holder)
+                .of_repo(displace.repo)
+                .expecting(displace.expected)
+                .payload(placed.or(displace.baseline))
+                .settled_by_intent(displace.ownership.is_some());
+            if let Some((source, id, uncopied)) = displace.adopting {
+                aside = aside.item(displace.repo, source, id, uncopied);
+            }
+            // Only Adopt keeps what it replaces; only a forced sync overwrites.
+            debug_assert!(!(displace.overwritten && displace.keep));
+            aside = aside.keep(match (displace.overwritten, displace.keep) {
+                (true, _) => Keep::Overwritten,
+                (false, true) => Keep::Unique,
+                (false, false) => Keep::Routine,
+            });
+            Some(SetAside::begin(aside)?)
+        }
+        None => None,
     };
-    let recorded = match (&held, displace.adopting) {
-        (Some(entry), Some((source, id, uncopied))) => {
-            entry.record_source(displace.repo, source, id, uncopied || displace.keep)
-        }
-        (Some(entry), None) if displace.keep => entry.mark_kept(),
-        _ => Ok(()),
-    }
-    .and_then(|()| match &held {
-        Some(entry) if displace.overwritten => entry.mark_overwritten(),
-        _ => Ok(()),
-    });
-    if let Err(e) = recorded {
-        if let Some(held) = held {
-            held.abandon();
-        }
-        return Err(e);
-    }
     let setup = || -> Result<()> {
         if let (Some(ownership), Some(intent)) = (displace.ownership, intent) {
             ownership.begin(intent.with_recovery(held.as_ref().map(|entry| entry.id().to_owned())))?;
         }
         crate::failpoint!(BeforeSwap, dest);
-        if stage.is_some() && displaced::fingerprint(displace.kind, dest)?.as_deref() != displace.expected {
+        if stage.is_some() && recovery::fingerprint(displace.kind, dest)?.as_deref() != displace.expected {
             return Err(changed_since_plan(dest));
         }
         crate::failpoint!(AfterCheck, dest);
@@ -1307,7 +1293,7 @@ fn swap_in(stage: Option<&Path>, dest: &Path, displace: Displace, intent: Option
         }
         return Err(e);
     }
-    let backup = held.as_ref().map(displaced::Displacing::content);
+    let backup = held.as_ref().map(SetAside::content);
     if let Some(error) = backup.as_deref().and_then(|backup| crate::failpoint_error!(RecoveryRename, backup)) {
         if let Some(held) = held {
             held.abandon();
@@ -1317,7 +1303,7 @@ fn swap_in(stage: Option<&Path>, dest: &Path, displace: Displace, intent: Option
     let swapped = crate::placement::swap_managed(stage, dest, backup.as_deref(), || {
         if let Some(held) = &mut held {
             crate::failpoint!(AfterRename, dest);
-            held.mark_moved(dest)?;
+            held.moved(dest)?;
             let intact = held.intact();
             crate::failpoint!(AfterAside, dest);
             if !intact? {
@@ -1332,18 +1318,14 @@ fn swap_in(stage: Option<&Path>, dest: &Path, displace: Displace, intent: Option
         Err(e) => Err(e).at(dest),
     };
     if let Err(e) = outcome {
-        if let Some(mut held) = held {
-            if held.content().symlink_metadata().is_ok() {
-                held.mark_moved(dest)?;
-                held.put_back()?;
-            } else {
-                held.abandon();
-            }
+        // Whatever the swap moved aside goes back where nothing is.
+        if let Some(held) = held {
+            held.put_back()?;
         }
         return Err(e);
     }
     crate::failpoint!(AfterSwap, dest);
-    held.map_or(Ok(None), |held| held.finish(displace.ownership.is_some()))
+    held.map_or(Ok(None), SetAside::finish)
 }
 
 fn remove_displacing(dest: &Path, displace: Displace) -> Result<Option<Error>> {
@@ -1354,7 +1336,7 @@ fn remove_displacing(dest: &Path, displace: Displace) -> Result<Option<Error>> {
 struct Displace<'a> {
     /// The repo whose content is placed: recovery entries record where it came from.
     repo: &'a Repo,
-    kind: displaced::Kind,
+    kind: Kind,
     harness: &'a str,
     /// The fingerprint the replaced content should have (`None`: there
     /// should be none, so any content found is someone else's).
@@ -1378,7 +1360,7 @@ struct Displace<'a> {
     keep: bool,
     /// The replaced content is a hand edit the user chose to overwrite (a
     /// forced sync): its entry is kept, changed, but needs no one (see
-    /// [`displaced::Entry::overwritten`]).
+    /// [`recovery::State::Overwritten`]).
     overwritten: bool,
 }
 
@@ -1454,7 +1436,7 @@ fn committed_exactly(repo: &Repo, path: &Path) -> bool {
 /// attributes, which the copy doesn't take (see
 /// [`crate::hash::has_local_xattrs`]). An Item ID sidecar only names an
 /// item. A link holds nothing: what it points to stays.
-fn holds_uncopied(path: &Path) -> bool {
+pub(crate) fn holds_uncopied(path: &Path) -> bool {
     if fs::symlink_metadata(path).map_or(true, |m| m.file_type().is_symlink()) {
         return false;
     }
@@ -1489,7 +1471,7 @@ fn replace_file(
     text: &str,
     unchanged: impl FnOnce() -> Result<()>,
     displace: Displace,
-    old: OldCopy,
+    old: Keep,
 ) -> Result<Option<Error>> {
     replace_file_published(path, text, unchanged, displace, old).map(|(displaced, ..)| displaced)
 }
@@ -1507,7 +1489,7 @@ fn replace_file_published(
     text: &str,
     unchanged: impl FnOnce() -> Result<()>,
     displace: Displace,
-    old: OldCopy,
+    old: Keep,
 ) -> Result<(Option<Error>, Option<Published>, Option<FileId>)> {
     let real = match fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_symlink() => fs::canonicalize(path).at(path)?,
@@ -1535,13 +1517,14 @@ fn replace_file_published(
     }
     crate::failpoint!(AfterCheck, path);
     let Displace { repo, kind, harness, expected, .. } = displace;
-    let mut held = match displaced::Displacing::begin(Some(repo), kind, harness, path, expected, None, holder) {
+    let aside = Aside::new(kind, harness, path, holder).of_repo(repo).expecting(expected).keep(old);
+    let mut held = match SetAside::begin(aside) {
         Ok(held) => held,
         Err(e) => return fail(e),
     };
     let verdict = match held.link(&real) {
         Ok(true) => held.intact().map(Some),
-        Ok(false) if kind == displaced::Kind::Rule && expected.is_some() => Ok(Some(false)),
+        Ok(false) if kind == Kind::Rule && expected.is_some() => Ok(Some(false)),
         Ok(false) => Ok(None),
         Err(e) => Err(e),
     };
@@ -1578,12 +1561,7 @@ fn replace_file_published(
     }
     crate::failpoint!(AfterSwap, path);
     let Some(held) = held else { return Ok((None, published, None)) };
-    let displaced = match old {
-        OldCopy::Keep => held.finish(false),
-        OldCopy::DropIfIntact => held.finish_owned(),
-        OldCopy::KeepMarked => held.finish_kept().map(|()| None),
-    }?;
-    Ok((displaced, published, replaced))
+    Ok((held.finish()?, published, replaced))
 }
 
 /// [`place`], with something at `to` reported as a change since the plan.
@@ -1609,7 +1587,7 @@ fn place_at(from: &Path, to: &Path) -> Result<()> {
 ///   free and renamed: a directory can only ever be renamed over an empty
 ///   directory (rename fails on anything else), so that fallback can't lose
 ///   content either.
-fn place(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn place(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = fs::symlink_metadata(from)?;
     if meta.file_type().is_symlink() {
         let target = fs::read_link(from)?;
@@ -1676,18 +1654,15 @@ pub(crate) fn rename_noreplace(from: &Path, to: &Path) -> std::io::Result<()> {
 /// that was set aside (by older versions, next to the destination) is moved
 /// into the recovery area. Recovery entries in the harnesses' own
 /// directories that the state directory's index lost are listed again.
-/// Returns the entries that rescued; those that differ from what sk1ll last
-/// wrote are also in [`displaced::changed`]. Planning never needs this (it
+/// Returns the ids of the recovery entries it rescued into (see
+/// [`crate::recovery`]). Planning never needs this (it
 /// ignores such leftovers and reads pending changes as recovery will settle
 /// them); [`apply`] does it for the directory it works in.
 ///
 /// A managed directory's lock protects its stages from another sync's
 /// recovery. A block's file siblings are recovered only with a repo lock.
 /// Read-only paths (`sync --dry-run`, status, conflicts) must never call it.
-pub fn recover(
-    lock: Option<&crate::EngineLock>,
-    harnesses: &BTreeMap<String, Harness>,
-) -> Result<Vec<displaced::Entry>> {
+pub fn recover(lock: Option<&crate::EngineLock>, harnesses: &BTreeMap<String, Harness>) -> Result<Vec<String>> {
     let mut rescued = Vec::new();
     for (hname, harness) in harnesses {
         if let Some(dir) = harness.skills_dir() {
@@ -1698,7 +1673,7 @@ pub fn recover(
                 InstructionsFormat::Block if lock.is_some() => {
                     rescued.extend(recover_file_siblings(hname, &path)?);
                     if let Some(holder) = real_file(&path).as_deref().and_then(Path::parent) {
-                        displaced::reindex(holder)?;
+                        recovery::reindex(holder)?;
                     }
                 }
                 InstructionsFormat::Block => {}
@@ -1718,7 +1693,7 @@ fn real_file(path: &Path) -> Option<PathBuf> {
     }
 }
 
-fn read_dir_names(dir: &Path) -> Result<Vec<String>> {
+pub(crate) fn read_dir_names(dir: &Path) -> Result<Vec<String>> {
     use std::io::ErrorKind;
     match fs::read_dir(dir) {
         Ok(entries) => {
@@ -1742,23 +1717,23 @@ enum DirectoryKind {
 /// [`recover_dir`] under the directory's lock, for a directory sync has
 /// worked in: one without its state directory has nothing of sk1ll's to
 /// recover, and gets none.
-fn recover_managed(harness: &str, dir: &Path, directory: DirectoryKind) -> Result<Vec<displaced::Entry>> {
+fn recover_managed(harness: &str, dir: &Path, directory: DirectoryKind) -> Result<Vec<String>> {
     if !dir.join(INDEX_DIR).is_dir() {
         return Ok(Vec::new());
     }
     let lock = DirLock::acquire(dir)?;
     let rescued = recover_dir(&lock, harness, directory)?;
-    displaced::reindex(dir)?;
+    recovery::reindex(dir)?;
     Ok(rescued)
 }
 
 /// Settle the changes an interrupted sync began, discard staged
 /// replacements and preserve any content left aside. The index records the
 /// fingerprint of the last placement at its original name.
-fn recover_dir(lock: &DirLock, harness: &str, directory: DirectoryKind) -> Result<Vec<displaced::Entry>> {
+fn recover_dir(lock: &DirLock, harness: &str, directory: DirectoryKind) -> Result<Vec<String>> {
     settle_pending(lock, directory)?;
     retire_anchors(lock)?;
-    prune_indexes(lock, displaced::GRACE)?;
+    prune_indexes(lock, std::time::SystemTime::now())?;
     let dir = lock.dir;
     let scratch = Scratch::open(dir)?;
     for name in read_dir_names(scratch.path())? {
@@ -1801,13 +1776,10 @@ fn recover_dir(lock: &DirLock, harness: &str, directory: DirectoryKind) -> Resul
         }
     }
     let kind = match directory {
-        DirectoryKind::Skills => displaced::Kind::Skill,
-        DirectoryKind::Rules => displaced::Kind::Rule,
+        DirectoryKind::Skills => Kind::Skill,
+        DirectoryKind::Rules => Kind::Rule,
     };
-    leftovers
-        .into_iter()
-        .map(|(aside, name)| displaced::rescue(kind, harness, &dir.join(name), &aside, None, dir))
-        .collect()
+    leftovers.into_iter().map(|(aside, name)| recovery::rescue(kind, harness, &dir.join(name), &aside, dir)).collect()
 }
 
 /// Records the outcome of each interrupted sync before cleaning its scratch.
@@ -1816,12 +1788,12 @@ fn settle_pending(lock: &DirLock, directory: DirectoryKind) -> Result<()> {
     if before.pending.is_empty() {
         return Ok(());
     }
-    displaced::reindex(lock.dir)?;
+    recovery::reindex(lock.dir)?;
     let after = before.clone().settle(lock.dir)?;
     for (name, intent) in &before.pending {
         if let Some(id) = intent.recovery() {
             let dest = lock.dir.join(name);
-            displaced::settle(id, &dest, intent.keeps_backup(after.entries.contains_key(name), &dest))?;
+            recovery::settle(id, &dest, intent.keeps_backup(after.entries.contains_key(name), &dest))?;
         }
     }
     let dest = lock.dir.join(INDEX_PATH);
@@ -1830,18 +1802,18 @@ fn settle_pending(lock: &DirLock, directory: DirectoryKind) -> Result<()> {
     lock.save(&before, &after, &dest)?;
     // Each change's placement record follows its settled outcome.
     let kind = match directory {
-        DirectoryKind::Skills => displaced::Kind::Skill,
-        DirectoryKind::Rules => displaced::Kind::Rule,
+        DirectoryKind::Skills => Kind::Skill,
+        DirectoryKind::Rules => Kind::Rule,
     };
     for name in before.pending.keys() {
         let made = after.entries.get(name) != before.entries.get(name);
-        displaced::settle_placement(kind, &lock.dir.join(name), made)?;
+        placed::settle_placement(kind, &lock.dir.join(name), made)?;
     }
     Ok(())
 }
 
 /// Leftovers next to a block instructions file (its target, if linked).
-fn recover_file_siblings(harness: &str, path: &Path) -> Result<Vec<displaced::Entry>> {
+fn recover_file_siblings(harness: &str, path: &Path) -> Result<Vec<String>> {
     let Some(real) = real_file(path) else {
         return Ok(Vec::new());
     };
@@ -1849,18 +1821,18 @@ fn recover_file_siblings(harness: &str, path: &Path) -> Result<Vec<displaced::En
     let mut rescued = Vec::new();
     let tmp = sibling(&real, "sk1ll-tmp");
     if fs::symlink_metadata(&tmp).is_ok() {
-        rescued.push(displaced::rescue(displaced::Kind::Instructions, harness, path, &tmp, None, holder)?);
+        rescued.push(recovery::rescue(Kind::Instructions, harness, path, &tmp, holder)?);
     }
     let old = sibling(&real, "sk1ll-old");
     if fs::symlink_metadata(&old).is_err() {
         return Ok(rescued);
     }
-    if displaced::same_file(&old, &real) {
+    if recovery::same_file(&old, &real) {
         // Killed before the replacement went in: it is the live file.
         fs::remove_file(&old).at(&old)?;
         return Ok(rescued);
     }
-    rescued.push(displaced::rescue(displaced::Kind::Instructions, harness, path, &old, None, holder)?);
+    rescued.push(recovery::rescue(Kind::Instructions, harness, path, &old, holder)?);
     Ok(rescued)
 }
 
@@ -1899,8 +1871,8 @@ fn adopt_skill(repo: &Repo, harness: &str, src: &Path, name: &str) -> Result<()>
         }
     };
     let ownership = Ownership::new(&lock, src, name, recorded.as_ref());
-    let target = placed_target(repo, displaced::Kind::Skill, src, name)?;
-    let placed_origin = displaced::skill_placement_origin(src)?.or(target.origin);
+    let target = placed_target(repo, Kind::Skill, src, name)?;
+    let placed_origin = placed::skill_placement_origin(src)?.or(target.origin);
     let (hash, payload, displaced) = copy_into_repo(repo, src, &target, None, placed_origin)?;
     // Only what was copied is owned: content the copy left out (`.git`),
     // or an edit made since, keeps the copy from matching, so sync never
@@ -1914,14 +1886,14 @@ pub struct AdoptTarget {
     pub path: PathBuf,
     pub origin: Option<Origin>,
     pub placed_origin: Option<Origin>,
-    existing: bool,
+    pub(crate) existing: bool,
     skill_id: Option<ItemId>,
     rule: Option<Rule>,
 }
 
 impl AdoptTarget {
     /// Back where it was: a block instructions file, or a working-tree file pull displaced.
-    fn at(dest: &Path) -> Self {
+    pub(crate) fn at(dest: &Path) -> Self {
         Self {
             path: dest.to_path_buf(),
             origin: None,
@@ -1934,31 +1906,31 @@ impl AdoptTarget {
 }
 
 /// The repo's skills and rules ([`Repo::content`]).
-type Inventory = (Vec<crate::Skill>, Vec<Rule>);
+pub(crate) type Inventory = (Vec<crate::Skill>, Vec<Rule>);
 
-fn adopt_target(repo: &Repo, kind: displaced::Kind, dest: &Path, item_id: Option<&ItemId>) -> Result<AdoptTarget> {
+fn adopt_target(repo: &Repo, kind: Kind, dest: &Path, item_id: Option<&ItemId>) -> Result<AdoptTarget> {
     match kind {
-        displaced::Kind::Instructions | displaced::Kind::Draft => Ok(AdoptTarget::at(dest)),
+        Kind::Instructions | Kind::Draft => Ok(AdoptTarget::at(dest)),
         _ => adopt_target_in(repo, &repo.content()?, kind, dest, item_id),
     }
 }
 
 /// [`adopt_target`] of a skill or rule file, against the repo's `inventory`.
-fn adopt_target_in(
+pub(crate) fn adopt_target_in(
     repo: &Repo,
     (skills, rules): &Inventory,
-    kind: displaced::Kind,
+    kind: Kind,
     dest: &Path,
     item_id: Option<&ItemId>,
 ) -> Result<AdoptTarget> {
     let leaf = dest.file_name().unwrap_or_default().to_string_lossy();
     let mut target = AdoptTarget::at(dest);
-    let name = if kind == displaced::Kind::Rule { leaf.strip_suffix(".md").unwrap_or(&leaf) } else { &leaf };
+    let name = if kind == Kind::Rule { leaf.strip_suffix(".md").unwrap_or(&leaf) } else { &leaf };
     let named = |candidate: &str, id: Option<&ItemId>| match item_id {
         Some(item_id) => id == Some(item_id),
         None => candidate == name,
     };
-    if kind == displaced::Kind::Skill {
+    if kind == Kind::Skill {
         if let Some(skill) = skills.iter().find(|s| named(&s.name, s.id.as_ref())) {
             target.path = skill.path.clone();
             target.origin = Some(skill.origin);
@@ -1989,7 +1961,7 @@ fn adopt_target_in(
     if !target.existing && target.path.symlink_metadata().is_ok() {
         return Err(recovery_target_changed(item_id));
     }
-    let name = if kind == displaced::Kind::Rule {
+    let name = if kind == Kind::Rule {
         target.path.file_stem().unwrap_or_default()
     } else {
         target.path.file_name().unwrap_or_default()
@@ -2004,10 +1976,10 @@ fn adopt_target_in(
 /// (it may have been renamed). Refused, naming what it found, when that ID
 /// leads to no item now (deleted, or given a new ID) or to more than one.
 /// Only a placement recorded without an Item ID is found by its name.
-fn placed_target(repo: &Repo, kind: displaced::Kind, src: &Path, leaf: &str) -> Result<AdoptTarget> {
-    let what = if kind == displaced::Kind::Rule { "rule" } else { "skill" };
-    let name = if kind == displaced::Kind::Rule { leaf.strip_suffix(".md").unwrap_or(leaf) } else { leaf };
-    let Some(Some(id)) = displaced::placed_id(kind, src)? else {
+fn placed_target(repo: &Repo, kind: Kind, src: &Path, leaf: &str) -> Result<AdoptTarget> {
+    let what = if kind == Kind::Rule { "rule" } else { "skill" };
+    let name = if kind == Kind::Rule { leaf.strip_suffix(".md").unwrap_or(leaf) } else { leaf };
+    let Some(Some(id)) = placed::placed_id(kind, src)? else {
         return adopt_target(repo, kind, Path::new(leaf), None);
     };
     let (skills, rules) = match repo.content() {
@@ -2022,7 +1994,7 @@ fn placed_target(repo: &Repo, kind: displaced::Kind, src: &Path, leaf: &str) -> 
         content => content?,
     };
     let holders: Vec<(String, PathBuf)> = match kind {
-        displaced::Kind::Rule => {
+        Kind::Rule => {
             rules.iter().filter(|r| r.id.as_ref() == Some(&id)).map(|r| (r.name.clone(), r.path.clone())).collect()
         }
         _ => skills.iter().filter(|s| s.id.as_ref() == Some(&id)).map(|s| (s.name.clone(), s.path.clone())).collect(),
@@ -2037,7 +2009,7 @@ fn placed_target(repo: &Repo, kind: displaced::Kind, src: &Path, leaf: &str) -> 
         }
         [] => {
             let same_name = match kind {
-                displaced::Kind::Rule => rules.iter().any(|r| r.name == name),
+                Kind::Rule => rules.iter().any(|r| r.name == name),
                 _ => skills.iter().any(|s| s.name == name),
             };
             let hint = match same_name {
@@ -2064,8 +2036,8 @@ fn placed_target(repo: &Repo, kind: displaced::Kind, src: &Path, leaf: &str) -> 
 /// The path of the repo item with Item ID `id` an Adopt moved into
 /// recovery and didn't put a copy in place of: the entry is there, and
 /// nothing is at its path.
-fn interrupted_adopt(repo: &Repo, kind: displaced::Kind, id: &ItemId) -> Result<Option<PathBuf>> {
-    for entry in displaced::list()? {
+fn interrupted_adopt(repo: &Repo, kind: Kind, id: &ItemId) -> Result<Option<PathBuf>> {
+    for entry in recovery::records()? {
         if entry.harness != REPO_HOLDER || entry.kind != kind || !entry.dest.starts_with(repo.root()) {
             continue;
         }
@@ -2073,7 +2045,7 @@ fn interrupted_adopt(repo: &Repo, kind: displaced::Kind, id: &ItemId) -> Result<
             continue;
         }
         let held = match kind {
-            displaced::Kind::Rule => {
+            Kind::Rule => {
                 let Ok(file) = fs::File::open(&entry.path) else { continue };
                 instructions::read_explicit_id(file, &entry.path).ok().flatten()
             }
@@ -2086,7 +2058,7 @@ fn interrupted_adopt(repo: &Repo, kind: displaced::Kind, id: &ItemId) -> Result<
     Ok(None)
 }
 
-fn recovery_target_changed(id: Option<&ItemId>) -> Error {
+pub(crate) fn recovery_target_changed(id: Option<&ItemId>) -> Error {
     let id = id.map_or_else(|| "unassigned".into(), ToString::to_string);
     Error::Invalid(format!(
         "Recovery cannot identify a safe destination for Item ID `{id}`. Pick a target for the recovered content"
@@ -2109,7 +2081,7 @@ fn origin_exclusion(origin: Origin) -> Exclusion {
 /// Returns the copy's content hash, the payload fingerprint of what was
 /// copied from `src` (see [`crate::hash::read_payload`]), and the
 /// [`Error::Displaced`] for a repo version written to during the swap.
-fn copy_into_repo(
+pub(crate) fn copy_into_repo(
     repo: &Repo,
     src: &Path,
     target: &AdoptTarget,
@@ -2184,7 +2156,7 @@ fn copy_into_repo(
         unmanaged::durable_tree(&stage)?;
         let displace = Displace {
             repo,
-            kind: displaced::Kind::Skill,
+            kind: Kind::Skill,
             harness: REPO_HOLDER,
             expected: expected.as_deref(),
             ownership: None,
@@ -2277,7 +2249,7 @@ fn adopt_rule(repo: &Repo, harness: &str, src: &Path, file: &str) -> Result<()> 
     };
     let recorded = index_entry(src)?;
     let ownership = Ownership::new(&lock, src, file, recorded.as_ref());
-    let target = placed_target(repo, displaced::Kind::Rule, src, file)?;
+    let target = placed_target(repo, Kind::Rule, src, file)?;
     let displaced = rule_into_repo(repo, &target, &text, None)?;
     // The file read, whichever it is: from now on sync manages it.
     let next = IndexEntry::Rule { file: id, hash: hash_str(&text), payload };
@@ -2312,7 +2284,7 @@ fn read_rule(path: &Path) -> Result<Option<(String, FileId)>> {
 /// Writes the rule file `file`'s `text` into the repo's rule, keeping
 /// the rule's `harnesses:` key, through the same swap as sync (see
 /// [`copy_into_repo`]).
-fn rule_into_repo(
+pub(crate) fn rule_into_repo(
     repo: &Repo,
     target: &AdoptTarget,
     text: &str,
@@ -2351,7 +2323,7 @@ fn rule_into_repo(
         }
         let displace = Displace {
             repo,
-            kind: displaced::Kind::Rule,
+            kind: Kind::Rule,
             harness: REPO_HOLDER,
             expected: expected.as_deref(),
             ownership: None,
@@ -2371,1674 +2343,51 @@ fn rule_into_repo(
     result
 }
 
-pub mod displaced {
-    //! The recovery area: where sync puts content it displaces, instead of
-    //! deleting or overwriting it.
-    //!
-    //! Every entry sync replaces or removes in a harness (a copied skill or
-    //! skill link, a rule file, a block instructions file) is first moved,
-    //! or for files hard-linked, into an entry of its own, next to the
-    //! fingerprint sync expected it to have. The entry is always on the
-    //! destination's own filesystem, in the directory that holds it:
-    //! `<holder>/.sk1ll-tmp/displaced/<timestamp>-<harness>-<name>/`, where
-    //! the holder is the skills dir for a skill, and the directory of the
-    //! file for a rule or a block instructions file (of its target, if it is
-    //! a symlink). So displacing is one rename or link, never a copy, and
-    //! the entry *is* the displaced original: a writer that holds it open
-    //! writes into the entry, however late.
-    //!
-    //! No harness reads it: the `.sk1ll-tmp` directory is hidden (Codex skips
-    //! those) and has no `SKILL.md` of its own, and skills sit two levels
-    //! below it, where harnesses only look one level down a skills dir. A
-    //! rules directory's harness may load every `.md` file below it, so no
-    //! entry holds one there: a rule entry's file is `content` (no
-    //! extension), next to `entry.json`. A `.gitignore` keeps the area out of
-    //! any git repo the holder is in (dotfiles).
-    //!
-    //! Pull keeps what it replaces in the skills repo's working tree the same
-    //! way, as [`Kind::Draft`] entries whose holder is the repo's git directory.
-    //! One that holds just the committed version of a path the pull replaced
-    //! or removed is pruned as a routine copy is, once the pull is finished
-    //! (see [`Displacing::finish_committed`]). Every other one (someone's
-    //! version, which a Restore or a keep set aside, or a save during the
-    //! swap) stays until adopted or discarded.
-    //!
-    //! The state directory ([`root`]) holds an index of where each entry is,
-    //! so [`list`] finds them all; [`super::recover`] lists again any entry
-    //! of a harness the index lost. Entries older versions kept in the state
-    //! directory itself are still listed, adopted, discarded and pruned.
-    //!
-    //! A rename or a final check can't stop a writer that edits the old
-    //! content right after the check, or one that holds it open, so nothing
-    //! displaced is deleted on the spot:
-    //!
-    //! - Once the swap is done the entry is checked again. If it still
-    //!   matches, it is only kept for [`GRACE`] (so writers with open files
-    //!   are done with it) and then pruned, by a later sync (see [`prune`]).
-    //! - If it differs, someone wrote to it during the swap. The swap stands,
-    //!   the operation reports [`Error::Displaced`], and the entry stays
-    //!   (never pruned) and is listed by [`changed`], until it is adopted
-    //!   ([`adopt`]) or discarded ([`discard`]). A later write that makes an
-    //!   entry differ keeps it the same way, since pruning checks again.
-    //! - If a swap is called off but the content can't go back (something
-    //!   new is at the destination), it stays in its entry, marked changed.
-    //!
-    //! The grace period runs from when the displacement was completed, and
-    //! no entry goes before it is over, whatever all entries take. Pruning
-    //! never deletes recursively: see [`crate::hash::remove_payload`].
-
-    use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-    use serde::Deserialize;
-
-    use super::*;
-
-    /// How long an unchanged entry is kept before [`prune`] removes it.
-    pub const GRACE: Duration = Duration::from_secs(10 * 60);
-
-    const META: &str = "entry.json";
-    const CONTENT: &str = "content";
-    const VERSION: u32 = 3;
-    /// The recovery area's directory within [`TMP_DIR`].
-    const AREA: &str = "displaced";
-    /// Where in [`root`] the index is: one file per entry, holding its directory.
-    const INDEX: &str = ".index";
-
-    /// What kind of harness content an entry holds.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-    #[serde(rename_all = "lowercase")]
-    pub enum Kind {
-        /// A copied skill directory or a skill link.
-        Skill,
-        /// One file of a rules directory.
-        Rule,
-        /// A whole block instructions file (the target's content, if it is linked).
-        Instructions,
-        /// A file or symlink in the skills repo's working tree that pull
-        /// replaced or removed (see [`crate::Repo::pull`]). Its entry is in
-        /// the repo's git directory, and its harness is [`PULL`].
-        Draft,
-    }
-
-    /// The harness [`Kind::Draft`] entries are recorded under.
-    pub const PULL: &str = "pull";
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    struct RepoIdentity {
-        #[serde(with = "stored_path")]
-        root: PathBuf,
-        #[cfg(unix)]
-        device: u64,
-        #[cfg(unix)]
-        inode: u64,
-    }
-
-    impl RepoIdentity {
-        fn of(repo: &Repo) -> Result<Self> {
-            let root = repo.root().to_path_buf();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::MetadataExt;
-                let meta = root.metadata().at(&root)?;
-                Ok(Self { root, device: meta.dev(), inode: meta.ino() })
-            }
-            #[cfg(not(unix))]
-            Ok(Self { root })
-        }
-    }
-
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    struct Provenance {
-        repo: RepoIdentity,
-        head: Option<String>,
-        #[serde(default, with = "stored_path::optional")]
-        source: Option<PathBuf>,
-    }
-
-    impl Provenance {
-        fn current(repo: &Repo, source: Option<&Path>) -> Result<Self> {
-            let repo_git = crate::git::RepoGit::with_env(repo.root(), &[("GIT_OPTIONAL_LOCKS".into(), "0".into())])?;
-            let git = || repo_git.git();
-            let head = if git().args(["rev-parse", "--verify", "--quiet", "HEAD"]).succeeds()? {
-                Some(git().args(["rev-parse", "HEAD"]).text()?)
-            } else {
-                None
-            };
-            Ok(Self {
-                repo: RepoIdentity::of(repo)?,
-                head,
-                source: source.map(|path| path.strip_prefix(repo.root()).unwrap_or(path).into()),
-            })
-        }
-
-        fn origin(&self) -> Option<Origin> {
-            self.source.as_ref().and_then(|path| {
-                if path.starts_with(crate::skill::IMPORTED_DIR) {
-                    Some(Origin::Imported)
-                } else if path.starts_with(crate::skill::PERSONAL_DIR) {
-                    Some(Origin::Personal)
-                } else {
-                    None
-                }
-            })
-        }
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct PlacementId {
-        id: Option<ItemId>,
-        provenance: Provenance,
-    }
-
-    #[derive(Debug, Serialize, Deserialize)]
-    struct Meta {
-        version: u32,
-        harness: String,
-        kind: Kind,
-        #[serde(with = "stored_path")]
-        dest: PathBuf,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        item_id: Option<ItemId>,
-        provenance: Option<Provenance>,
-        /// The fingerprint sync expected the content to have; empty if it
-        /// expected none (so any content is someone else's).
-        expected: String,
-        /// Unix seconds.
-        displaced_at: u64,
-        /// Sync couldn't put the content back where it came from: it is
-        /// kept, as changed, whatever its fingerprint.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        kept: bool,
-        #[serde(default)]
-        active: bool,
-        #[serde(default)]
-        payload: Option<String>,
-        /// A [`Kind::Draft`] entry for a path a pull replaced or removed
-        /// while it held exactly what checking out the old commit writes. Once the
-        /// displacement completed intact, `payload` is what it held, and it
-        /// is pruned as a routine copy is, once the pull is finished.
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        committed: bool,
-        /// The process an Adopt of this entry runs in: never pruned while
-        /// it runs. A mark a crashed Adopt left counts for nothing once that
-        /// process is gone.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        held_by: Option<u32>,
-        /// A hand edit the user chose to overwrite (see [`Entry::overwritten`]).
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        overwritten: bool,
-    }
-
-    mod stored_path {
-        use std::path::{Path, PathBuf};
-
-        use serde::{Deserialize, Serialize};
-
-        #[derive(Serialize, Deserialize)]
-        #[serde(untagged)]
-        enum Stored<'a> {
-            Text(std::borrow::Cow<'a, str>),
-            Bytes { git_quoted: std::borrow::Cow<'a, str> },
-        }
-
-        pub(super) fn serialize<S: serde::Serializer>(path: &Path, serializer: S) -> Result<S::Ok, S::Error> {
-            match path.to_str() {
-                Some(text) => Stored::Text(text.into()),
-                None => Stored::Bytes { git_quoted: crate::draft::quote_path(&crate::git::path_bytes(path)).into() },
-            }
-            .serialize(serializer)
-        }
-
-        pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<PathBuf, D::Error> {
-            match Stored::deserialize(deserializer)? {
-                Stored::Text(text) => Ok(PathBuf::from(text.as_ref())),
-                Stored::Bytes { git_quoted } => crate::draft::unquote_path(&git_quoted)
-                    .map(|raw| crate::git::path_from_bytes(&raw))
-                    .ok_or_else(|| serde::de::Error::custom("invalid quoted path")),
-            }
-        }
-
-        pub(super) mod optional {
-            use std::path::PathBuf;
-
-            use serde::{Deserialize, Serialize};
-
-            #[derive(Serialize, Deserialize)]
-            struct Stored(#[serde(with = "super")] PathBuf);
-
-            pub(in super::super) fn serialize<S: serde::Serializer>(
-                path: &Option<PathBuf>,
-                serializer: S,
-            ) -> Result<S::Ok, S::Error> {
-                path.clone().map(Stored).serialize(serializer)
-            }
-
-            pub(in super::super) fn deserialize<'de, D: serde::Deserializer<'de>>(
-                deserializer: D,
-            ) -> Result<Option<PathBuf>, D::Error> {
-                Ok(Option::<Stored>::deserialize(deserializer)?.map(|Stored(path)| path))
-            }
-        }
-    }
-
-    #[derive(Serialize, Deserialize)]
-    struct IndexPath(#[serde(with = "stored_path")] PathBuf);
-
-    /// One displaced item.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-    pub struct Entry {
-        /// The entry's directory name; sorts by time.
-        pub id: String,
-        pub harness: String,
-        pub kind: Kind,
-        /// Identity of the item when it was placed.
-        pub item_id: Option<ItemId>,
-        #[serde(skip)]
-        provenance: Option<Provenance>,
-        /// Where in the harness the content was displaced from.
-        #[serde(with = "stored_path")]
-        pub dest: PathBuf,
-        /// The displaced content itself (a file, directory or symlink).
-        #[serde(with = "stored_path")]
-        pub path: PathBuf,
-        /// Unix seconds.
-        pub displaced_at: u64,
-        /// It differs from what sync expected to displace: someone wrote to
-        /// it during (or after) the swap. Never pruned.
-        pub changed: bool,
-        /// It is a hand edit the user chose to overwrite (a forced sync),
-        /// just as it was: kept, changed, until adopted or discarded, but it
-        /// needs no one, so it is no Conflict. A write to it since makes it
-        /// one again.
-        pub overwritten: bool,
-    }
-
-    /// `displaced` in sk1ll's state directory ([`crate::paths::state_dir`],
-    /// `$XDG_STATE_HOME/sk1ll` by default): the index of all entries, and
-    /// entries older versions kept here.
-    pub fn root() -> Result<PathBuf> {
-        Ok(crate::paths::state_dir()?.join("displaced"))
-    }
-
-    fn placement_path(kind: Kind, dest: &Path) -> Result<PathBuf> {
-        use sha2::{Digest, Sha256};
-        let absolute = std::path::absolute(dest).at(dest)?;
-        let digest = Sha256::digest(crate::git::path_bytes(&absolute));
-        Ok(root()?.join(".placements").join(format!("{kind:?}-{}", crate::hash::hex(&digest))))
-    }
-
-    /// Where the record a change in progress gives `dest` waits (see
-    /// [`prepare_placement`]).
-    fn pending_placement_path(kind: Kind, dest: &Path) -> Result<PathBuf> {
-        let mut path = placement_path(kind, dest)?.into_os_string();
-        path.push(".pending");
-        Ok(path.into())
-    }
-
-    fn placement_record(repo: &Repo, source: Option<&Path>, id: Option<&ItemId>) -> Result<Option<PlacementId>> {
-        source
-            .map(|source| Ok(PlacementId { id: id.cloned(), provenance: Provenance::current(repo, Some(source))? }))
-            .transpose()
-    }
-
-    fn write_placement(path: &Path, record: &Option<PlacementId>) -> Result<()> {
-        make_dirs(path.parent().unwrap())?;
-        let bytes = serde_json::to_vec(record).map_err(|e| Error::Invalid(e.to_string()))?;
-        crate::config_file::replace_private(path, &bytes)
-    }
-
-    /// Records the Item ID and provenance of what sync placed at `dest`
-    /// from `source` (`None`: nothing of the repo's is there any more).
-    pub(super) fn record_placement(
-        repo: &Repo,
-        kind: Kind,
-        dest: &Path,
-        source: Option<&Path>,
-        id: Option<&ItemId>,
-    ) -> Result<()> {
-        let path = placement_path(kind, dest)?;
-        match placement_record(repo, source, id)? {
-            Some(record) => write_placement(&path, &Some(record))?,
-            None => remove_if_there(&path)?,
-        }
-        remove_if_there(&pending_placement_path(kind, dest)?)
-    }
-
-    /// The write-ahead half of [`record_placement`], for a change the
-    /// ownership index records as an intent: the record takes effect when
-    /// [`settle_placement`] finds the change made, by the same operation or
-    /// by the recovery that settles its intent.
-    pub(super) fn prepare_placement(
-        repo: &Repo,
-        kind: Kind,
-        dest: &Path,
-        source: Option<&Path>,
-        id: Option<&ItemId>,
-    ) -> Result<()> {
-        write_placement(&pending_placement_path(kind, dest)?, &placement_record(repo, source, id)?)
-    }
-
-    /// Settles the record [`prepare_placement`] left for `dest`: it takes
-    /// effect if the change was `made`, and is dropped otherwise.
-    pub(super) fn settle_placement(kind: Kind, dest: &Path, made: bool) -> Result<()> {
-        let pending = pending_placement_path(kind, dest)?;
-        let Some(record) = read_placement::<Option<PlacementId>>(&pending)? else { return Ok(()) };
-        if made {
-            let path = placement_path(kind, dest)?;
-            match record {
-                Some(_) => fs::rename(&pending, &path).at(&path)?,
-                None => remove_if_there(&path)?,
-            }
-        }
-        remove_if_there(&pending)
-    }
-
-    /// What sync last wrote to a block instructions file it created: the
-    /// hash of the whole text, and the file it published: its identity and
-    /// payload fingerprint (bytes and mode).
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    pub(crate) struct CreatedBlock {
-        pub(crate) written: String,
-        pub(crate) file: FileId,
-        pub(crate) payload: String,
-    }
-
-    impl CreatedBlock {
-        /// Whether `path` is still the very file sync published (its
-        /// identity), whatever it holds now.
-        pub(super) fn same_file(&self, path: &Path) -> Result<bool> {
-            Ok(rule_identity(path)? == Some(self.file))
-        }
-
-        /// Whether `path` is still the very file sync published, unchanged.
-        pub(super) fn is(&self, path: &Path) -> Result<bool> {
-            Ok(rule_identity(path)? == Some(self.file)
-                && fingerprint(Kind::Instructions, path)?.as_deref() == Some(self.written.as_str())
-                && hash_payload(path)? == self.payload)
-        }
-    }
-
-    /// What sync last wrote to the block instructions file at `dest`, if
-    /// sync created it (see [`record_created_block`]).
-    pub(super) fn created_block(dest: &Path) -> Result<Option<CreatedBlock>> {
-        read_placement::<CreatedBlock>(&placement_path(Kind::Instructions, dest)?)
-    }
-
-    /// Records that sync created the block instructions file at `dest`
-    /// and last published `created` there; `None` forgets it, for good.
-    pub(super) fn record_created_block(dest: &Path, created: Option<&CreatedBlock>) -> Result<()> {
-        let path = placement_path(Kind::Instructions, dest)?;
-        match created {
-            Some(created) => {
-                make_dirs(path.parent().unwrap())?;
-                let bytes = serde_json::to_vec(created).map_err(|e| Error::Invalid(e.to_string()))?;
-                crate::config_file::replace_private(&path, &bytes)
-            }
-            None => remove_if_there(&path),
-        }
-    }
-
-    fn read_placement<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-        crate::config_file::read_text(path, false)?
-            .map(|text| {
-                serde_json::from_str::<T>(&text)
-                    .map_err(|error| Error::Parse { path: path.to_path_buf(), message: error.to_string() })
-            })
-            .transpose()
-    }
-
-    fn placed(kind: Kind, dest: &Path) -> Result<Option<PlacementId>> {
-        if matches!(kind, Kind::Instructions | Kind::Draft) {
-            return Ok(None);
-        }
-        read_placement(&placement_path(kind, dest)?)
-    }
-
-    /// Whether the placement at `dest` lacks the record of coming from
-    /// `source` with the Item ID `id`. `pending`: the ownership index has a
-    /// change in progress there that recovery will settle as made, so its
-    /// prepared record is the one that counts.
-    pub(super) fn placement_needs_id(
-        repo: &Repo,
-        kind: Kind,
-        dest: &Path,
-        source: &Path,
-        id: Option<&ItemId>,
-        pending: bool,
-    ) -> Result<bool> {
-        let prepared = match pending {
-            true => read_placement::<Option<PlacementId>>(&pending_placement_path(kind, dest)?)?,
-            false => None,
-        };
-        let placed = match prepared {
-            Some(record) => record,
-            None => placed(kind, dest)?,
-        };
-        let root = RepoIdentity::of(repo)?;
-        let source = source.strip_prefix(repo.root()).unwrap_or(source);
-        Ok(placed.is_none_or(|record| {
-            record.id.as_ref() != id
-                || record.provenance.repo != root
-                || record.provenance.source.as_deref() != Some(source)
-        }))
-    }
-
-    /// The Item ID sync recorded for what it placed at `dest`: `None` if it
-    /// recorded nothing there (placed before Item IDs, say), `Some(None)` if
-    /// the item had no Item ID then.
-    pub(super) fn placed_id(kind: Kind, dest: &Path) -> Result<Option<Option<ItemId>>> {
-        Ok(placed(kind, dest)?.map(|record| record.id))
-    }
-
-    pub fn skill_placement_origin(dest: &Path) -> Result<Option<Origin>> {
-        Ok(placed(Kind::Skill, dest)?.and_then(|record| record.provenance.origin()))
-    }
-
-    /// Where the entries of content displaced from the directory `holder` are.
-    pub fn area(holder: &Path) -> PathBuf {
-        holder.join(TMP_DIR).join(AREA)
-    }
-
-    /// A cheap fingerprint of what [`list`] reads, from `lstat` and the small
-    /// index files: the state directory (the index, placement records, older
-    /// entries kept there) and the whole payload of every entry the index
-    /// places elsewhere (beside a skills directory, an instructions file or a
-    /// repo's git directory).
-    pub fn stamp() -> Result<Stamp> {
-        let root = root()?;
-        let mut parts = vec![(String::new(), Stamp::of(&root, None, false)?)];
-        for id in ids(&root)? {
-            if let Some(dir) = indexed(&root, &id) {
-                parts.push((id, Stamp::of(&dir, None, false)?));
-            }
-        }
-        Ok(Stamp::combine("recovery", parts))
-    }
-
-    /// Every entry, oldest first.
-    pub fn list() -> Result<Vec<Entry>> {
-        let root = root()?;
-        let mut entries = Vec::new();
-        for id in ids(&root)? {
-            if let Some(dir) = locate(&root, &id)
-                && let Some((meta, path)) = load(&dir)?
-            {
-                entries.push(entry(id, meta, path)?);
-            }
-        }
-        Ok(entries)
-    }
-
-    /// The entries that were written to while (or after) sync displaced
-    /// them: what the user has to adopt or discard.
-    pub fn changed() -> Result<Vec<Entry>> {
-        Ok(list()?.into_iter().filter(|e| e.changed).collect())
-    }
-
-    pub fn get(id: &str) -> Result<Entry> {
-        find(id)?.ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))
-    }
-
-    /// [`get`], with `None` only for an entry confirmed gone (adopted or
-    /// discarded): no index record and no legacy directory, no directory
-    /// where the record points, or no content in it. Anything that can't
-    /// be read (the record, the directory, the content, the metadata) is
-    /// an error, so a caller never takes an unreadable entry for a gone one.
-    pub fn find(id: &str) -> Result<Option<Entry>> {
-        let root = root()?;
-        let Some(dir) = locate_checked(&root, id)? else { return Ok(None) };
-        let content = dir.join(CONTENT);
-        match fs::symlink_metadata(&content) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).at(&content),
-            Ok(_) => {}
-        }
-        let meta_path = dir.join(META);
-        let text = fs::read_to_string(&meta_path).at(&meta_path)?;
-        let meta: Meta = serde_json::from_str(&text)
-            .map_err(|e| Error::Parse { path: meta_path.clone(), message: e.to_string() })?;
-        if meta.version != VERSION {
-            return Err(Error::Invalid(format!("recovery entry `{id}` is of another version of sk1ll")));
-        }
-        entry(id.to_string(), meta, content).map(Some)
-    }
-
-    /// [`locate`] for [`find`]: `None` only where the entry is confirmed
-    /// gone; a record or directory that can't be read is an error.
-    fn locate_checked(root: &Path, id: &str) -> Result<Option<PathBuf>> {
-        if !valid_id(id) {
-            return Ok(None);
-        }
-        let record = root.join(INDEX).join(id);
-        let text = match fs::read_to_string(&record) {
-            Ok(text) => text,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let legacy = root.join(id);
-                return match fs::symlink_metadata(&legacy) {
-                    Ok(m) if m.is_dir() => Ok(Some(legacy)),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                    Ok(_) => Err(Error::Invalid(format!("{} is not a recovery entry", legacy.display()))),
-                    Err(e) => Err(e).at(&legacy),
-                };
-            }
-            Err(e) => return Err(e).at(&record),
-        };
-        let IndexPath(dir) =
-            serde_json::from_str(&text).map_err(|e| Error::Parse { path: record.clone(), message: e.to_string() })?;
-        match fs::symlink_metadata(&dir) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e).at(&dir),
-            Ok(_) => {}
-        }
-        indexed(root, id).map(Some).ok_or_else(|| {
-            Error::Invalid(format!("the recovery index record {} is not a recovery entry", record.display()))
-        })
-    }
-
-    /// Deletes an entry and its content for good, whatever it holds: the
-    /// one recursive deletion, on the user's explicit request.
-    pub fn discard(id: &str) -> Result<()> {
-        let root = root()?;
-        let entry = get(id)?;
-        if entry.kind == Kind::Draft
-            && let Some(git_dir) = entry.path.ancestors().nth(4)
-            && crate::draft::pull_journal_exists(git_dir)?
-        {
-            return Err(Error::Invalid(
-                "pull pending. Finish the pull before discarding Draft recovery content".into(),
-            ));
-        }
-        let dir = locate(&root, id).expect("an entry just loaded");
-        match fs::remove_dir_all(&dir) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(&dir),
-            _ => {}
-        }
-        release(&root, id, &dir).map(drop)
-    }
-
-    pub fn discard_from(repo: &Repo, id: &str) -> Result<()> {
-        let entry = get(id)?;
-        check_repo(repo, &entry)?;
-        discard(id)
-    }
-
-    fn check_repo(repo: &Repo, entry: &Entry) -> Result<()> {
-        Resolver::new(repo).check_repo(entry)
-    }
-
-    /// Where [`adopt`] puts an entry's content. Refused for an entry of
-    /// another repo, and when the Item ID it was placed with no longer leads
-    /// to the item it came from.
-    pub fn target(repo: &Repo, entry: &Entry) -> Result<AdoptTarget> {
-        Resolver::new(repo).resolve(entry, true)
-    }
-
-    /// [`Resolver::adoptable`], for one entry.
-    pub fn adoptable(repo: &Repo, entry: &Entry) -> bool {
-        Resolver::new(repo).adoptable(entry)
-    }
-
-    /// Resolves where [`adopt`] would put entries of `repo`, reading the
-    /// repo's git directory and its skills and rules at most once, however
-    /// many entries it is asked about.
-    pub struct Resolver<'a> {
-        repo: &'a Repo,
-        git_dir: std::cell::OnceCell<Option<PathBuf>>,
-        inventory: std::cell::OnceCell<Inventory>,
-    }
-
-    impl<'a> Resolver<'a> {
-        pub fn new(repo: &'a Repo) -> Self {
-            Self { repo, git_dir: Default::default(), inventory: Default::default() }
-        }
-
-        /// Whether [`adopt`] can tell where `entry`'s content goes: [`target`]
-        /// finds a destination for it, and it is not a skill link (which
-        /// holds no content of its own). Only the walk through the history
-        /// since its placement is left to Adopt, which refuses an Item ID
-        /// the history lost in between.
-        pub fn adoptable(&self, entry: &Entry) -> bool {
-            let link = || fs::symlink_metadata(&entry.path).is_ok_and(|m| m.file_type().is_symlink());
-            !(entry.kind == Kind::Skill && link()) && self.resolve(entry, false).is_ok()
-        }
-
-        /// The repo's canonical git directory; `None` if it can't be read.
-        fn git_dir(&self) -> Option<&Path> {
-            self.git_dir
-                .get_or_init(|| {
-                    let out = crate::git::Git::repo(self.repo.root())
-                        .ok()?
-                        .args(["rev-parse", "--absolute-git-dir"])
-                        .run()
-                        .ok()?;
-                    crate::git::path_from_bytes(out.strip_suffix(b"\n").unwrap_or(&out)).canonicalize().ok()
-                })
-                .as_deref()
-        }
-
-        fn inventory(&self) -> Result<&Inventory> {
-            if let Some(inventory) = self.inventory.get() {
-                return Ok(inventory);
-            }
-            let loaded = self.repo.content()?;
-            Ok(self.inventory.get_or_init(|| loaded))
-        }
-
-        fn check_repo(&self, entry: &Entry) -> Result<()> {
-            let other = match &entry.provenance {
-                Some(provenance) => {
-                    (RepoIdentity::of(self.repo)? != provenance.repo).then(|| provenance.repo.root.clone())
-                }
-                // Pull's entries are in the git directory of the repo they came from.
-                None if entry.kind == Kind::Draft => {
-                    let holder = entry.path.ancestors().nth(4).unwrap_or(&entry.path);
-                    let same = matches!((self.git_dir(), holder.canonicalize()), (Some(a), Ok(b)) if a == b);
-                    (!same).then(|| holder.to_path_buf())
-                }
-                None => None,
-            };
-            match other {
-                Some(root) => Err(Error::Invalid(format!(
-                    "recovery entry `{}` belongs to another repo ({})",
-                    entry.id,
-                    root.display()
-                ))),
-                None => Ok(()),
-            }
-        }
-
-        /// [`target`]; `history`: also check that the Item ID it was placed
-        /// with leads to the same item through every commit since.
-        fn resolve(&self, entry: &Entry, history: bool) -> Result<AdoptTarget> {
-            self.check_repo(entry)?;
-            if entry.kind == Kind::Draft {
-                return Ok(AdoptTarget::at(&entry.dest));
-            }
-            let provenance =
-                entry.provenance.as_ref().ok_or_else(|| recovery_target_changed(entry.item_id.as_ref()))?;
-            let mut target = match entry.kind {
-                Kind::Instructions => AdoptTarget::at(&entry.dest),
-                _ => adopt_target_in(self.repo, self.inventory()?, entry.kind, &entry.dest, entry.item_id.as_ref())?,
-            };
-            if target.existing {
-                let Some(id) = entry.item_id.as_ref() else { return Err(recovery_target_changed(None)) };
-                if history && !history_connects(self.repo, provenance, id)? {
-                    return Err(recovery_target_changed(Some(id)));
-                }
-            }
-            target.placed_origin = provenance.origin();
-            Ok(target)
-        }
-    }
-
-    fn history_connects(repo: &Repo, placed: &Provenance, id: &ItemId) -> Result<bool> {
-        let Some(start) = placed.head.as_deref() else { return Ok(true) };
-        let root = repo.root();
-        let repo_git = crate::git::RepoGit::with_env(root, &[("GIT_OPTIONAL_LOCKS".into(), "0".into())])?;
-        let git = || repo_git.git();
-        if !git().args(["merge-base", "--is-ancestor", start, "HEAD"]).succeeds()? {
-            return Ok(false);
-        }
-        let contains = |rev| {
-            crate::item_id::claims_at(root, rev, |_| true, true)
-                .map(|claims| claims.values().any(|claimed| claimed.as_ref() == Some(id)))
-        };
-        let mut seen = contains(start)?;
-        let history = git().args(["rev-list", "--ancestry-path", "--reverse", &format!("{start}..HEAD")]).text()?;
-        for rev in history.lines() {
-            let current = contains(rev)?;
-            if seen && !current {
-                return Ok(false);
-            }
-            seen |= current;
-        }
-        Ok(true)
-    }
-
-    /// Takes an entry's content back, then deletes the entry:
-    ///
-    /// - A copied skill becomes the repo's version of that skill, and a rule
-    ///   file its rule (as [`super::adopt`] does for a conflict): a draft
-    ///   change, which the next sync brings to the harness.
-    /// - A block instructions file goes back into the harness (one block
-    ///   mixes several rules, so it can't go into the repo), with the
-    ///   current managed block in place of its own unless its own was edited
-    ///   by hand; the next plan then shows that as a conflict. The file it
-    ///   replaces is displaced in turn. Refused while the current managed
-    ///   block is edited by hand: that conflict has to be resolved first, or
-    ///   the block would lose the marker that makes it one.
-    ///
-    /// - A file pull displaced from the repo's working tree goes back to its
-    ///   path as a Draft change (see [`crate::draft::adopt_displaced`]).
-    ///
-    /// The entry goes only if it holds nothing but what was taken back: a
-    /// skill's `.git` (which copies leave out), extended attributes (which no
-    /// copy takes), or a write since, keeps it, as changed. Returns where the
-    /// content went.
-    pub fn adopt(repo: &Repo, id: &str, lock: &crate::EngineLock) -> Result<PathBuf> {
-        let entry = get(id)?;
-        let target = target(repo, &entry)?;
-        let root = root()?;
-        let dir = locate(&root, id).ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))?;
-        // In use until Adopt is done, so no prune on the way (the one each
-        // displacement runs) takes it: Adopt's input, past its grace period.
-        hold(&dir, Some(std::process::id()))?;
-        let adopted = adopt_entry(repo, &entry, target, lock, &root, &dir);
-        if dir.join(META).exists() {
-            let _ = hold(&dir, None);
-        }
-        adopted
-    }
-
-    /// [`adopt`] of `entry`, held in use at `dir`.
-    fn adopt_entry(
-        repo: &Repo,
-        entry: &Entry,
-        target: AdoptTarget,
-        lock: &crate::EngineLock,
-        root: &Path,
-        dir: &Path,
-    ) -> Result<PathBuf> {
-        let id = &entry.id;
-        let (payload, displaced) = match entry.kind {
-            Kind::Skill if fs::symlink_metadata(&entry.path).at(&entry.path)?.file_type().is_symlink() => {
-                return Err(Error::Invalid(format!(
-                    "displaced entry `{id}` is a skill link, which holds no content of its own; discard it"
-                )));
-            }
-            Kind::Skill => {
-                let recovered = entry.item_id.as_ref();
-                let (_, payload, displaced) =
-                    copy_into_repo(repo, &entry.path, &target, recovered, target.placed_origin)?;
-                (payload, displaced)
-            }
-            Kind::Rule => {
-                let (payload, text) = crate::hash::read_payload(&entry.path, || read_text(&entry.path))?;
-                (payload, rule_into_repo(repo, &target, &text, entry.item_id.as_ref())?)
-            }
-            Kind::Instructions => {
-                let payload = hash_payload(&entry.path)?;
-                (payload, restore_instructions(repo, entry)?)
-            }
-            Kind::Draft => {
-                crate::draft::adopt_displaced(repo, entry, lock)?;
-                return Ok(target.path);
-            }
-        };
-        // What the copy couldn't take (a `.git`, extended attributes) is
-        // nowhere else: the entry stays, changed.
-        let uncopied = match entry.kind {
-            Kind::Skill => super::holds_uncopied(&entry.path),
-            _ => crate::hash::has_local_xattrs(&entry.path).unwrap_or(true),
-        };
-        if uncopied {
-            keep_entry(dir)?;
-        } else if crate::hash::remove_payload(&entry.path, &payload)? {
-            release(root, id, dir)?;
-        } else {
-            keep_entry(dir)?;
-        }
-        displaced.map_or(Ok(target.path), Err)
-    }
-
-    fn restore_instructions(repo: &Repo, entry: &Entry) -> Result<Option<Error>> {
-        let dest = &entry.dest;
-        let current = instructions::read_optional(dest)?.unwrap_or_default();
-        let managed = instructions::find_block(&current, dest)?;
-        if managed.as_ref().is_some_and(|b| b.edited()) {
-            return Err(Error::Invalid(format!(
-                "{}: the managed block is edited by hand (a conflict); move those edits into instructions/ or \
-                 overwrite them with `sk1ll sync --force` first, then adopt displaced entry `{}`",
-                dest.display(),
-                entry.id
-            )));
-        }
-        let mut text = read_text(&entry.path)?;
-        if let Some(own) = instructions::find_block(&text, &entry.path)?
-            && !own.edited()
-        {
-            text = instructions::splice(&text, Some(&own), managed.map(|b| b.inner).as_deref());
-        }
-        let unchanged = || match instructions::read_optional(dest)?.unwrap_or_default() == current {
-            true => Ok(()),
-            false => Err(changed_since_plan(dest)),
-        };
-        let expected = hash_str(&current);
-        let displace = Displace {
-            repo,
-            kind: Kind::Instructions,
-            harness: &entry.harness,
-            expected: Some(&expected),
-            ownership: None,
-            baseline: None,
-            adopting: None,
-            keep: false,
-            overwritten: false,
-        };
-        replace_file(dest, &text, unchanged, displace, OldCopy::Keep)
-    }
-
-    /// Removes the entries that still match what sync expected and were
-    /// displaced more than [`GRACE`] ago, and the remains of entries that
-    /// were never completed. Changed entries are never pruned, nor is any
-    /// entry before its grace period is over, however much they all take:
-    /// a writer with a file still open may be writing to it. Returns the
-    /// ids removed. Sync runs this whenever it displaces something new.
-    pub fn prune() -> Result<Vec<String>> {
-        prune_retaining(GRACE)
-    }
-
-    /// [`prune`] with its grace period overridden: entries are old enough
-    /// at `age`. Only for tests (the `failpoints` feature), which can't
-    /// wait out [`GRACE`].
-    #[cfg(any(test, feature = "failpoints"))]
-    pub fn prune_with(age: Duration) -> Result<Vec<String>> {
-        prune_retaining(age)
-    }
-
-    /// Prunes recovery entries with an explicit retention age. Entries with
-    /// user changes and entries still in use are always kept.
-    fn prune_retaining(age: Duration) -> Result<Vec<String>> {
-        let root = root()?;
-        let now = now();
-        let old = |since: u64| now.saturating_sub(since) >= age.as_secs();
-        let modified = |path: &Path| fs::symlink_metadata(path).and_then(|m| m.modified()).ok().map(secs);
-        let mut pruned = Vec::new();
-        for id in ids(&root)? {
-            let pointer = root.join(INDEX).join(&id);
-            let dir = locate(&root, &id);
-            let loaded = dir.as_deref().map(load).transpose()?.flatten();
-            match (dir, loaded) {
-                (Some(dir), Some((meta, path))) => {
-                    // Age first: what can't go yet is not read.
-                    if protected(&id, &meta, &dir) || !old(meta.displaced_at) || differs(&meta, &path)? {
-                        continue;
-                    }
-                    crate::failpoint!(BeforePrune, &path);
-                    let Some((meta, path)) = load(&dir)? else { continue };
-                    if protected(&id, &meta, &dir) || differs(&meta, &path)? || !retire(&root, &id, &dir, &meta)? {
-                        continue;
-                    }
-                    pruned.push(id);
-                }
-                // Begun but never filled (killed meanwhile), or not ours.
-                (dir, None) => {
-                    // A record an older or newer engine wrote may not load.
-                    // Never prune it as an abandoned stage if it has content.
-                    if dir.as_ref().is_some_and(|dir| dir.join(CONTENT).symlink_metadata().is_ok()) {
-                        continue;
-                    }
-                    // A writer may have reserved the recovery directory
-                    // and be about to move the incumbent into it.
-                    if dir.as_ref().is_some_and(|dir| dir.join(META).exists()) {
-                        continue;
-                    }
-                    let since = dir.as_deref().and_then(modified).or_else(|| modified(&pointer));
-                    if since.is_some_and(old) {
-                        let released = match dir {
-                            Some(dir) => release(&root, &id, &dir)?,
-                            None => remove_if_there(&pointer).map(|()| true)?,
-                        };
-                        if released {
-                            pruned.push(id);
-                        }
-                    }
-                }
-                (None, Some(_)) => unreachable!(),
-            }
-        }
-        Ok(pruned)
-    }
-
-    /// Lists in the index every entry in `holder`'s area it lacks (the state
-    /// directory was lost or moved, say).
-    pub(crate) fn reindex(holder: &Path) -> Result<()> {
-        let tmp = holder.join(TMP_DIR);
-        let area = area(holder);
-        for dir in [&tmp, &area] {
-            match dir.symlink_metadata() {
-                Ok(meta) if meta.is_dir() => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-                Err(e) => return Err(e).at(dir),
-                Ok(_) => return Err(Error::Invalid(format!("{} is not a plain recovery directory", dir.display()))),
-            }
-        }
-        let names = read_dir_names(&area)?;
-        if names.is_empty() {
-            return Ok(());
-        }
-        let root = root()?;
-        let area = std::path::absolute(&area).at(&area)?;
-        for id in names {
-            let dir = area.join(&id);
-            if valid_id(&id) && locate(&root, &id).is_none() && load(&dir)?.is_some() {
-                make_dirs(&root.join(INDEX))?;
-                claim(&root, &id, &dir)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Every id the index or the state directory itself has.
-    fn ids(root: &Path) -> Result<BTreeSet<String>> {
-        let mut ids: BTreeSet<_> = read_dir_names(root)?.into_iter().filter(|id| valid_id(id)).collect();
-        ids.extend(read_dir_names(&root.join(INDEX))?.into_iter().filter(|id| valid_id(id)));
-        Ok(ids)
-    }
-
-    /// An entry's directory: where the index says, else in the state directory itself.
-    fn locate(root: &Path, id: &str) -> Option<PathBuf> {
-        if !valid_id(id) {
-            return None;
-        }
-        if let Some(dir) = indexed(root, id) {
-            return Some(dir);
-        }
-        let legacy = root.join(id);
-        legacy.is_dir().then_some(legacy)
-    }
-
-    /// The directory the index records for `id`, if it is one an entry can
-    /// be in: nothing else is ever read from or deleted through the index.
-    fn indexed(root: &Path, id: &str) -> Option<PathBuf> {
-        let text = fs::read_to_string(root.join(INDEX).join(id)).ok()?;
-        let IndexPath(dir) = serde_json::from_str(&text).ok()?;
-        let area = dir.parent()?;
-        let ok = dir.is_absolute()
-            && dir.file_name()? == id
-            && area.file_name()? == AREA
-            && area.parent()?.file_name()? == TMP_DIR;
-        if ok
-            && [Some(&*dir), Some(area), area.parent()]
-                .into_iter()
-                .flatten()
-                .all(|ancestor| ancestor.symlink_metadata().is_ok_and(|m| m.is_dir()))
-        {
-            Some(dir)
-        } else {
-            None
-        }
-    }
-
-    /// Records `dir` as `id`'s entry in the index, unless `id` is taken
-    /// (`false`).
-    fn claim(root: &Path, id: &str, dir: &Path) -> Result<bool> {
-        use std::io::Write;
-        let path = root.join(INDEX).join(id);
-        let mut file = match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
-            Err(e) => return Err(e).at(&path),
-        };
-        let body = serde_json::to_string(&IndexPath(dir.to_path_buf())).map_err(|e| Error::Invalid(e.to_string()))?;
-        if let Err(e) = file.write_all(body.as_bytes()).and_then(|()| file.sync_all()) {
-            let _ = fs::remove_file(&path);
-            return Err(e).at(&path);
-        }
-        crate::config_file::sync_dir(&path)?;
-        Ok(true)
-    }
-
-    /// Prunes an unchanged entry: its content goes only file by file, each
-    /// while it still matches the fingerprint recorded for it (see
-    /// [`crate::hash::remove_payload`]). Whatever stays keeps the entry,
-    /// marked changed: `false`.
-    fn retire(root: &Path, id: &str, dir: &Path, meta: &Meta) -> Result<bool> {
-        let Some(payload) = &meta.payload else { return Ok(false) };
-        if crate::hash::remove_payload(&dir.join(CONTENT), payload)? {
-            return release(root, id, dir);
-        }
-        keep_entry(dir)?;
-        Ok(false)
-    }
-
-    /// Deletes what is left of the entry `id` at `dir` once its content is
-    /// gone, and its index record, and the area once it is empty. Never
-    /// recursive: an entry still holding content, or anything else, stays
-    /// (`false`).
-    fn release(root: &Path, id: &str, dir: &Path) -> Result<bool> {
-        if dir.join(CONTENT).symlink_metadata().is_ok() {
-            return Ok(false);
-        }
-        remove_if_there(&dir.join(META))?;
-        match fs::remove_dir(dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::DirectoryNotEmpty | std::io::ErrorKind::AlreadyExists) => {
-                return Ok(false);
-            }
-            Err(e) => return Err(e).at(dir),
-        }
-        remove_if_there(&root.join(INDEX).join(id))?;
-        // Never the state directory itself (older versions' entries).
-        let named = |p: Option<&Path>, name: &str| p.and_then(Path::file_name) == Some(name.as_ref());
-        let in_area = |a: &&Path| named(Some(a), AREA) && named(a.parent(), TMP_DIR);
-        if let Some(area) = dir.parent().filter(in_area) {
-            tidy(area);
-        }
-        Ok(true)
-    }
-
-    /// Marks the entry at `dir` in use by the process `pid` (`None`: by
-    /// none): never pruned while that process runs (see [`Meta::held_by`]).
-    fn hold(dir: &Path, pid: Option<u32>) -> Result<()> {
-        let mut meta =
-            read_meta(dir).ok_or_else(|| Error::Invalid(format!("cannot read recovery entry at {}", dir.display())))?;
-        meta.held_by = pid;
-        save_meta(dir, &meta)
-    }
-
-    /// Whether the process `pid` runs; `true` where that can't be told.
-    fn running(pid: u32) -> bool {
-        #[cfg(unix)]
-        {
-            let Ok(pid) = libc::pid_t::try_from(pid) else { return true };
-            // SAFETY: signal 0 only checks that the process exists.
-            let sent = unsafe { libc::kill(pid, 0) } == 0;
-            sent || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = pid;
-            true
-        }
-    }
-
-    /// Marks the entry at `dir` kept: changed, never pruned.
-    fn keep_entry(dir: &Path) -> Result<()> {
-        let path = dir.join(META);
-        let text = fs::read_to_string(&path).at(&path)?;
-        let parsed = serde_json::from_str::<Meta>(&text);
-        let mut meta = parsed.map_err(|e| Error::Parse { path, message: e.to_string() })?;
-        meta.kept = true;
-        meta.active = false;
-        save_meta(dir, &meta)
-    }
-
-    /// Removes an area left with no entries, and the scratch directory around it if that is empty too.
-    fn tidy(area: &Path) {
-        if read_dir_names(area).is_ok_and(|names| names.iter().all(|n| n == ".gitignore")) {
-            let _ = fs::remove_file(area.join(".gitignore"));
-            if fs::remove_dir(area).is_ok()
-                && let Some(tmp) = area.parent()
-            {
-                let _ = fs::remove_dir(tmp);
-            }
-        }
-    }
-
-    pub(super) fn remove_if_there(path: &Path) -> Result<()> {
-        match fs::remove_file(path) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e).at(path),
-            _ => Ok(()),
-        }
-    }
-
-    fn make_dirs(dir: &Path) -> Result<()> {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(dir).at(dir)
-    }
-
-    fn now() -> u64 {
-        secs(SystemTime::now())
-    }
-
-    fn secs(t: SystemTime) -> u64 {
-        t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-    }
-
-    fn valid_id(id: &str) -> bool {
-        !id.is_empty() && !id.starts_with('.') && !id.contains(['/', '\\'])
-    }
-
-    /// An entry's metadata, if it is one this version reads.
-    fn read_meta(dir: &Path) -> Option<Meta> {
-        let text = instructions::read_optional(&dir.join(META)).ok().flatten()?;
-        serde_json::from_str::<Meta>(&text).ok().filter(|meta| meta.version == VERSION)
-    }
-
-    /// An entry's metadata and content path; `None` unless both are there.
-    fn load(dir: &Path) -> Result<Option<(Meta, PathBuf)>> {
-        let path = dir.join(CONTENT);
-        Ok(read_meta(dir).filter(|_| fs::symlink_metadata(&path).is_ok()).map(|meta| (meta, path)))
-    }
-
-    fn entry(id: String, meta: Meta, path: PathBuf) -> Result<Entry> {
-        let changed = differs(&meta, &path)?;
-        let overwritten = meta.overwritten
-            && !meta.expected.is_empty()
-            && fingerprint(meta.kind, &path).ok().flatten().as_deref() == Some(meta.expected.as_str());
-        let Meta { harness, kind, item_id, provenance, dest, displaced_at, .. } = meta;
-        Ok(Entry { id, harness, kind, item_id, provenance, dest, path, displaced_at, changed, overwritten })
-    }
-
-    fn differs(meta: &Meta, path: &Path) -> Result<bool> {
-        if meta.kept
-            || meta.expected.is_empty()
-            || fingerprint(meta.kind, path).ok().flatten().as_deref() != Some(&meta.expected)
-        {
-            return Ok(true);
-        }
-        // Backups without a baseline are separately protected from pruning.
-        Ok(meta.payload.as_ref().is_some_and(|expected| hash_payload(path).ok().as_ref() != Some(expected)))
-    }
-
-    /// `dir`: the entry's directory.
-    fn protected(id: &str, meta: &Meta, dir: &Path) -> bool {
-        if meta.held_by.is_some_and(running) || meta.active || meta.payload.is_none() || meta.dest.parent().is_none() {
-            return true;
-        }
-        // A Draft entry holds someone's version, except a committed one a
-        // pull replaced: that one waits only for its pull to be finished,
-        // whose resume reads it. The holder is the repo's git directory.
-        if meta.kind == Kind::Draft {
-            return !meta.committed
-                || dir
-                    .ancestors()
-                    .nth(3)
-                    .is_none_or(|git_dir| crate::draft::pull_journal_exists(git_dir).unwrap_or(true));
-        }
-        let holder = meta.dest.parent().unwrap();
-        if meta.kind == Kind::Instructions {
-            return false;
-        }
-        load_index(holder).map_or(true, |index| index.pending.values().any(|op| op.recovery() == Some(id)))
-    }
-
-    pub(super) fn settle(id: &str, dest: &Path, keep: bool) -> Result<()> {
-        let root = root()?;
-        let Some(dir) = locate(&root, id) else { return Ok(()) };
-        let Some((mut meta, path)) = load(&dir)? else { return Ok(()) };
-        if meta.dest != dest {
-            return Err(changed_since_plan(dest));
-        }
-        // The grace period runs from here, when the displacement completed,
-        // not from when the entry was reserved (a pull may wait in between).
-        if meta.active {
-            meta.displaced_at = now();
-        }
-        meta.active = false;
-        meta.kept |= keep;
-        save_meta(&dir, &meta)?;
-        sync_recovery(&path, dest)
-    }
-
-    fn save_meta(dir: &Path, meta: &Meta) -> Result<()> {
-        let body = serde_json::to_vec_pretty(meta).map_err(|e| Error::Invalid(e.to_string()))?;
-        crate::config_file::replace_private(&dir.join(META), &body)
-    }
-
-    fn sync_recovery(path: &Path, dest: &Path) -> Result<()> {
-        for at in path.ancestors().take(3) {
-            crate::config_file::sync_dir(at)?;
-        }
-        // The directory the content left can be gone since (pull prunes the
-        // directories it empties): then there is nothing to make durable there.
-        match crate::config_file::sync_dir(dest) {
-            Err(Error::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            result => result,
-        }
-    }
-
-    /// The text of a recovered rule or instructions file, for Adopt: refused
-    /// if it isn't UTF-8, as writing it back as text would change its bytes.
-    fn read_text(path: &Path) -> Result<String> {
-        let bytes = crate::config_file::read_regular(path, false)?
-            .ok_or_else(|| Error::Invalid(format!("{} no longer exists", path.display())))?;
-        String::from_utf8(bytes).map_err(|_| {
-            Error::Invalid(format!(
-                "{} isn't UTF-8 text, so adopting it would change its bytes; it stays in recovery. Copy what you \
-                 need from it by hand, then discard it",
-                path.display()
-            ))
-        })
-    }
-
-    /// What sync compares content by: a skill as [`observe_skill`] sees it,
-    /// a file by the hash of its text.
-    pub(crate) fn fingerprint(kind: Kind, path: &Path) -> Result<Option<String>> {
-        match kind {
-            Kind::Skill => Ok(observe_skill(path)?.state),
-            Kind::Rule => super::rule_state(path),
-            Kind::Instructions => {
-                Ok(crate::config_file::read_regular(path, false)?
-                    .map(|bytes| hash_str(&String::from_utf8_lossy(&bytes))))
-            }
-            Kind::Draft => match fs::symlink_metadata(path) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(e) => Err(e).at(path),
-                Ok(m) if m.file_type().is_symlink() => {
-                    Ok(Some(leaf_fingerprint(None, &crate::git::path_bytes(&fs::read_link(path).at(path)?))))
-                }
-                Ok(m) if m.is_file() => {
-                    #[cfg(unix)]
-                    let mode = std::os::unix::fs::PermissionsExt::mode(&m.permissions()) & 0o7777;
-                    #[cfg(not(unix))]
-                    let mode = 0;
-                    Ok(crate::config_file::read_regular(path, false)?.map(|bytes| leaf_fingerprint(Some(mode), &bytes)))
-                }
-                Ok(_) => Ok(Some("not a file".into())),
-            },
-        }
-    }
-
-    /// What a [`Kind::Draft`] entry is compared by: whether it is a symlink,
-    /// and its exact bytes (a symlink's target).
-    pub(crate) fn leaf_fingerprint(mode: Option<u32>, bytes: &[u8]) -> String {
-        use sha2::{Digest, Sha256};
-        let kind = mode.map_or_else(|| "link".into(), |mode| format!("file:{mode:o}"));
-        format!("{kind}:{}", crate::hash::hex(&Sha256::digest(bytes)))
-    }
-
-    pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt;
-            match (fs::metadata(a), fs::metadata(b)) {
-                (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
-                _ => false,
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = (a, b);
-            false
-        }
-    }
-
-    /// File-name-safe `s`, without dots: an entry's directory never ends in
-    /// `.md` (a rules dir's harness may load every `.md` below it).
-    fn slug(s: &str) -> String {
-        let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
-        s.chars().map(|c| if safe(c) { c } else { '_' }).collect()
-    }
-
-    /// Moves `aside` (left behind by an interrupted sync, in `holder`) into
-    /// a new entry for `dest`, and returns it.
-    pub(crate) fn rescue(
-        kind: Kind,
-        harness: &str,
-        dest: &Path,
-        aside: &Path,
-        expected: Option<&str>,
-        holder: &Path,
-    ) -> Result<Entry> {
-        let mut held = Displacing::begin(None, kind, harness, dest, expected, None, holder)?;
-        if let Err(e) = held.take(aside) {
-            held.abandon();
-            return Err(e);
-        }
-        let id = held.id.clone();
-        held.finish(false)?;
-        get(&id)
-    }
-
-    /// How a [`Displacing`] holds the displaced content.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    enum Held {
-        /// Moved into the entry: the destination no longer has it.
-        Moved,
-        /// Hard-linked into the entry: still in place at the destination too.
-        Linked,
-    }
-
-    /// One displacement in progress (see the module docs).
-    pub(crate) struct Displacing {
-        id: String,
-        root: PathBuf,
-        /// The entry's directory.
-        dir: PathBuf,
-        kind: Kind,
-        dest: PathBuf,
-        expected: String,
-        held: Option<Held>,
-    }
-
-    impl Displacing {
-        /// Creates the entry in `holder`'s area (and prunes old ones).
-        /// Nothing is displaced yet.
-        ///
-        /// The entry records the Item ID and provenance the destination was
-        /// placed with, else (given `repo`) where the content is from now.
-        pub(crate) fn begin(
-            repo: Option<&Repo>,
-            kind: Kind,
-            harness: &str,
-            dest: &Path,
-            expected: Option<&str>,
-            payload: Option<&str>,
-            holder: &Path,
-        ) -> Result<Self> {
-            let recorded = placed(kind, dest)?;
-            let (item_id, provenance) = match recorded {
-                Some(record) => (record.id, Some(record.provenance)),
-                None => (None, repo.map(|repo| Provenance::current(repo, None)).transpose()?),
-            };
-            let root = root()?;
-            make_dirs(&root.join(INDEX))?;
-            // Best effort: a stale entry that can't be pruned is no reason not
-            // to sync. Pull prepares its entries before it changes anything.
-            if kind != Kind::Draft {
-                let _ = prune();
-            }
-            let area = area(holder);
-            mkdir_private(&holder.join(TMP_DIR))?;
-            mkdir_private(&area)?;
-            let ignore = area.join(".gitignore");
-            if fs::symlink_metadata(&ignore).is_err() {
-                fs::write(&ignore, "*\n").at(&ignore)?;
-            }
-            let area = std::path::absolute(&area).at(&area)?;
-            let millis = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis());
-            let name = dest.file_name().unwrap_or_default().to_string_lossy();
-            let bounded = |s: &str| slug(s).chars().take(64).collect::<String>();
-            let base = format!("{millis:013}-{}-{}", bounded(harness), bounded(&name));
-            let mut ids = (0..).map(|n| if n == 0 { base.clone() } else { format!("{base}-{n}") });
-            let (id, dir) = loop {
-                let id = ids.next().expect("an unused id");
-                let dir = area.join(&id);
-                // The index is what makes an id unique, across every area.
-                if root.join(&id).exists() || !claim(&root, &id, &dir)? {
-                    continue;
-                }
-                match fs::create_dir(&dir) {
-                    Ok(()) => break (id, dir),
-                    Err(e) => {
-                        let _ = fs::remove_file(root.join(INDEX).join(&id));
-                        if e.kind() != std::io::ErrorKind::AlreadyExists {
-                            return Err(e).at(&dir);
-                        }
-                    }
-                }
-            };
-            let meta = Meta {
-                version: VERSION,
-                harness: harness.to_string(),
-                kind,
-                dest: dest.to_path_buf(),
-                item_id,
-                provenance,
-                expected: expected.unwrap_or_default().to_string(),
-                displaced_at: now(),
-                kept: false,
-                active: true,
-                payload: payload.map(str::to_owned),
-                committed: false,
-                held_by: None,
-                overwritten: false,
-            };
-            let expected = meta.expected.clone();
-            let held = Self { id, root, dir, kind, dest: dest.to_path_buf(), expected, held: None };
-            if let Err(e) = held.write_meta(&meta) {
-                let _ = release(&held.root, &held.id, &held.dir);
-                return Err(e);
-            }
-            Ok(held)
-        }
-
-        fn write_meta(&self, meta: &Meta) -> Result<()> {
-            save_meta(&self.dir, meta)
-        }
-
-        /// Marks this entry, before anything is displaced, kept: changed,
-        /// never pruned (see [`super::Displace::keep`]).
-        pub(super) fn mark_kept(&self) -> Result<()> {
-            let mut meta = read_meta(&self.dir)
-                .ok_or_else(|| Error::Invalid(format!("cannot read recovery entry at {}", self.dir.display())))?;
-            meta.kept = true;
-            self.write_meta(&meta)
-        }
-
-        /// Records that what this entry is about to hold is the content of
-        /// the repo item at `source` (Item ID `id`), placed or not: what an
-        /// Adopt of an unmanaged skill copied into the repo. Before
-        /// anything is displaced. `uncopied`: it also holds what the copy
-        /// left out, so it is kept, changed, as the only full copy.
-        pub(super) fn record_source(
-            &self,
-            repo: &Repo,
-            source: &Path,
-            id: Option<&ItemId>,
-            uncopied: bool,
-        ) -> Result<()> {
-            let mut meta = read_meta(&self.dir)
-                .ok_or_else(|| Error::Invalid(format!("cannot read recovery entry at {}", self.dir.display())))?;
-            meta.item_id = id.cloned();
-            meta.provenance = Some(Provenance::current(repo, Some(source))?);
-            meta.kept |= uncopied;
-            self.write_meta(&meta)
-        }
-
-        /// Takes up again the [`Kind::Draft`] entry `id` an earlier pull
-        /// prepared in `holder`'s area.
-        #[cfg(unix)]
-        pub(crate) fn draft(holder: &Path, id: &str) -> Result<Self> {
-            let root = root()?;
-            if !valid_id(id) {
-                return Err(Error::Invalid("invalid pull recovery id".into()));
-            }
-            let dir = area(holder).join(id);
-            let meta = read_meta(&dir)
-                .filter(|meta| meta.kind == Kind::Draft)
-                .ok_or_else(|| Error::Invalid(format!("cannot read pull recovery entry at {}", dir.display())))?;
-            let held = fs::symlink_metadata(dir.join(CONTENT)).is_ok().then_some(Held::Moved);
-            Ok(Self { id: id.into(), root, dir, kind: Kind::Draft, dest: meta.dest, expected: meta.expected, held })
-        }
-
-        #[cfg(unix)]
-        pub(crate) fn expects(&self, fingerprint: &str) -> bool {
-            self.expected == fingerprint
-        }
-
-        pub(crate) fn id(&self) -> &str {
-            &self.id
-        }
-
-        #[cfg(unix)]
-        pub(crate) fn filled(&self) -> bool {
-            self.held.is_some()
-        }
-
-        /// Drops the entry `id` once its content has gone elsewhere.
-        pub(crate) fn forget_empty(id: &str) -> Result<()> {
-            let root = root()?;
-            let dir = locate(&root, id).ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))?;
-            if fs::symlink_metadata(dir.join(CONTENT)).is_ok() || !release(&root, id, &dir)? {
-                return Err(Error::Invalid(format!("displaced entry `{id}` still holds content")));
-            }
-            Ok(())
-        }
-
-        /// Where the displaced content is (or goes) in the entry.
-        pub(crate) fn content(&self) -> PathBuf {
-            self.dir.join(CONTENT)
-        }
-
-        /// [`take`](Self::take) for `name` in the directory `parent`,
-        /// never following a symlink to it; `false` if nothing is there.
-        #[cfg(unix)]
-        pub(crate) fn take_at(&mut self, parent: &std::os::fd::OwnedFd, name: &std::ffi::OsStr) -> Result<bool> {
-            let content = self.content();
-            match rustix::fs::renameat(parent, name, rustix::fs::CWD, &content) {
-                Ok(()) => {}
-                Err(rustix::io::Errno::NOENT) => return Ok(false),
-                Err(e) => return Err(std::io::Error::from(e)).at(&self.dest),
-            }
-            let dest = self.dest.clone();
-            self.mark_moved(&dest)?;
-            Ok(true)
-        }
-
-        /// Moves `src` (the destination, or a leftover aside) into the
-        /// entry. It is in the same directory tree, so this is one rename;
-        /// if that fails anyway (a mount point in between), nothing moved.
-        pub(crate) fn take(&mut self, src: &Path) -> Result<()> {
-            let content = self.content();
-            rename(src, &content).at(src)?;
-            self.mark_moved(src)
-        }
-
-        pub(super) fn mark_moved(&mut self, src: &Path) -> Result<()> {
-            self.held = Some(Held::Moved);
-            sync_recovery(&self.content(), src)
-        }
-
-        /// Hard-links the file `real` into the entry, leaving it in place;
-        /// `false` if there is no such file.
-        pub(super) fn link(&mut self, real: &Path) -> Result<bool> {
-            match hard_link(real, &self.content()) {
-                Ok(()) => self.held = Some(Held::Linked),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                Err(e) => return Err(e).at(real),
-            }
-            crate::config_file::sync_dir(&self.content())?;
-            Ok(true)
-        }
-
-        /// Whether the displaced content still matches what was expected.
-        pub(crate) fn intact(&self) -> Result<bool> {
-            let at = if self.held.is_some() { self.content() } else { self.dest.clone() };
-            Ok(!self.expected.is_empty() && fingerprint(self.kind, &at)?.unwrap_or_default() == self.expected)
-        }
-
-        /// Puts the content back at the destination (nothing was replaced
-        /// yet) and drops the entry; only ever where nothing is (see
-        /// [`place`]). If something new is there, it stays, and so does the
-        /// content, in its entry, marked changed: [`Error::Displaced`].
-        pub(super) fn put_back(self) -> Result<()> {
-            if self.held != Some(Held::Moved) {
-                self.abandon();
-                return Ok(());
-            }
-            if place(&self.content(), &self.dest).is_ok() {
-                self.abandon();
-                return Ok(());
-            }
-            keep_entry(&self.dir)?;
-            Err(self.displaced_error())
-        }
-
-        /// Drops the entry, unless it holds content that was moved here: a
-        /// hard link can go (the original is still in place), that can't, so
-        /// it is kept instead.
-        pub(crate) fn abandon(self) {
-            if self.held == Some(Held::Moved) && fs::symlink_metadata(self.content()).is_ok() {
-                let _ = keep_entry(&self.dir);
-                return;
-            }
-            if self.held == Some(Held::Linked) {
-                let _ = fs::remove_file(self.content());
-            }
-            let _ = release(&self.root, &self.id, &self.dir);
-        }
-
-        /// After the swap: checks the content one last time.
-        /// `Some(Error::Displaced)` if it changed; otherwise the entry is
-        /// left for [`prune`].
-        pub(crate) fn finish(self, pending: bool) -> Result<Option<Error>> {
-            // Report writes during the swap. A previously edited payload
-            // is retained but a requested forced replacement still succeeds.
-            let changed = !self.intact().unwrap_or(false);
-            // The intent owns this recovery entry until it settles. Keep
-            // the active flag set even if an external editor removed the index.
-            if !pending {
-                settle(&self.id, &self.dest, false)?;
-            }
-            Ok(changed.then(|| self.displaced_error()))
-        }
-
-        /// [`finish`](Self::finish) for content sk1ll owned: an entry that
-        /// still matches is dropped right away instead of kept for
-        /// [`GRACE`]; one written to during the swap is kept, changed.
-        pub(super) fn finish_owned(self) -> Result<Option<Error>> {
-            if !self.intact().unwrap_or(false) {
-                return self.finish(false);
-            }
-            if self.held == Some(Held::Linked) {
-                remove_if_there(&self.content())?;
-            }
-            if !release(&self.root, &self.id, &self.dir)? {
-                return self.finish(false);
-            }
-            Ok(None)
-        }
-
-        /// [`finish`](Self::finish) for what a pull replaced or removed. An
-        /// entry [`expect_committed`](Self::expect_committed) marked records
-        /// what it holds, and is pruned like any routine copy once its pull
-        /// is finished and it is old enough, while it still holds just that
-        /// (a write through a descriptor opened before the pull keeps it,
-        /// changed). Any other one, or one with extended attributes Git
-        /// can't restore (see [`crate::hash::has_local_xattrs`]), holds what
-        /// the old commit can't give back: it is kept, changed. Run again by
-        /// a resumed pull.
-        #[cfg(unix)]
-        pub(crate) fn finish_committed(self) -> Result<Option<Error>> {
-            let content = self.content();
-            // Fingerprinted before the check, so a write in between fails the check.
-            let payload = hash_payload(&content);
-            // Written to during the swap: `finish` reports it changed.
-            if self.intact().unwrap_or(false)
-                && let Some(mut meta) = read_meta(&self.dir)
-            {
-                match (meta.committed, payload, crate::hash::has_local_xattrs(&content)) {
-                    (true, Ok(payload), Ok(false)) => meta.payload = Some(payload),
-                    _ => meta.kept = true,
-                }
-                self.write_meta(&meta)?;
-            }
-            self.finish(false)
-        }
-
-        /// Marks this [`Kind::Draft`] entry, before anything is displaced,
-        /// as one for a path that holds exactly what checking out the old
-        /// commit writes there: [`finish_committed`](Self::finish_committed)
-        /// then lets it be pruned.
-        #[cfg(unix)]
-        pub(crate) fn expect_committed(&self) -> Result<()> {
-            let mut meta = read_meta(&self.dir)
-                .ok_or_else(|| Error::Invalid(format!("cannot read recovery entry at {}", self.dir.display())))?;
-            meta.committed = true;
-            self.write_meta(&meta)
-        }
-
-        /// [`finish`](Self::finish) for a hand edit sk1ll was told to
-        /// overwrite: the entry is kept, marked changed, until adopted or
-        /// discarded; it is no Conflict (see [`Entry::overwritten`]).
-        pub(super) fn finish_kept(self) -> Result<()> {
-            self.mark_overwritten()?;
-            settle(&self.id, &self.dest, true)
-        }
-
-        /// Marks this entry as the hand edit the user chose to overwrite.
-        pub(super) fn mark_overwritten(&self) -> Result<()> {
-            let mut meta = read_meta(&self.dir)
-                .ok_or_else(|| Error::Invalid(format!("cannot read recovery entry at {}", self.dir.display())))?;
-            meta.overwritten = true;
-            self.write_meta(&meta)
-        }
-
-        fn displaced_error(&self) -> Error {
-            Error::Displaced { dest: self.dest.clone(), kept: self.content(), id: self.id.clone() }
-        }
-    }
-
-    fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
-        if let Some(e) = crate::failpoint_error!(RecoveryRename, to) {
-            return Err(e);
-        }
-        fs::rename(from, to)
-    }
-
-    fn hard_link(from: &Path, to: &Path) -> std::io::Result<()> {
-        if let Some(e) = crate::failpoint_error!(RecoveryLink, to) {
-            return Err(e);
-        }
-        fs::hard_link(from, to)
-    }
+/// Puts a recovered block instructions file (the recovery entry `id`, of
+/// the text `read` returns) back at `dest` in `harness`, with the current
+/// managed block in place of its own unless its own was edited by hand.
+/// Refused while the current managed block is edited by hand. The file it
+/// replaces is set aside in turn, a routine copy.
+pub(crate) fn restore_instructions(
+    repo: &Repo,
+    harness: &str,
+    dest: &Path,
+    kept: &Path,
+    id: &str,
+    read: impl FnOnce() -> Result<String>,
+) -> Result<Option<Error>> {
+    let current = instructions::read_optional(dest)?.unwrap_or_default();
+    let managed = instructions::find_block(&current, dest)?;
+    if managed.as_ref().is_some_and(|b| b.edited()) {
+        return Err(Error::Invalid(format!(
+            "{}: the managed block is edited by hand (a conflict); move those edits into instructions/ or \
+             overwrite them with `sk1ll sync --force` first, then adopt displaced entry `{id}`",
+            dest.display()
+        )));
+    }
+    let mut text = read()?;
+    if let Some(own) = instructions::find_block(&text, kept)?
+        && !own.edited()
+    {
+        text = instructions::splice(&text, Some(&own), managed.map(|b| b.inner).as_deref());
+    }
+    let unchanged = || match instructions::read_optional(dest)?.unwrap_or_default() == current {
+        true => Ok(()),
+        false => Err(changed_since_plan(dest)),
+    };
+    let expected = hash_str(&current);
+    let displace = Displace {
+        repo,
+        kind: Kind::Instructions,
+        harness,
+        expected: Some(&expected),
+        ownership: None,
+        baseline: None,
+        adopting: None,
+        keep: false,
+        overwritten: false,
+    };
+    replace_file(dest, &text, unchanged, displace, Keep::Routine)
 }
 
 /// What sk1ll owns in one directory, each entry settled (see [`Index::owned`]).

@@ -23,9 +23,9 @@ walkdir.workspace = true
 dirs.workspace = true
 ulid = "3"
 getrandom = "0.4"
+tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
-tempfile.workspace = true
 libc = "0.2"
 rustix = { version = "1", features = ["fs"] }
 

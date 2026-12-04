@@ -26,6 +26,7 @@ pub mod manifest;
 pub mod paths;
 pub mod placement;
 pub mod real_path;
+pub mod recovery;
 pub mod redact;
 pub mod repo;
 pub mod skill;
@@ -144,7 +145,7 @@ pub enum Error {
     /// Sync (or pull, in the skills repo) replaced or removed `dest`, but the
     /// content it displaced was written to while that happened. Nothing is
     /// lost: that content is kept, never pruned, in the recovery area at
-    /// `kept` (see [`sync::displaced`]) until it is adopted or discarded by `id`.
+    /// `kept` (see [`recovery`]) until it is adopted or discarded by `id`.
     #[error(
         "{} was written to while sk1ll replaced it; that version is kept at {} (adopt or discard displaced \
          entry `{id}`)",

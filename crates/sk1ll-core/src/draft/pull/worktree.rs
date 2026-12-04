@@ -11,7 +11,7 @@ pub(super) use other::Worktree;
 
 use crate::Error;
 #[cfg(unix)]
-use crate::sync::displaced::Kind;
+use crate::recovery::Kind;
 
 /// Where a keep's restore stages a Baseline file (see
 /// [`Worktree::place_new`]), in the git directory `git_dir`: apart from
@@ -73,7 +73,7 @@ mod unix {
     use super::super::journal::{Inode, Operation};
     use super::{Content, Kind, Node, Outcome};
     use crate::placement::Directory;
-    use crate::sync::displaced::{self, Displacing, Entry, PULL, leaf_fingerprint};
+    use crate::recovery::{self, Aside, Keep, PULL, Record, SetAside, leaf_fingerprint};
     use crate::{Error, IoExt, Result};
 
     /// The working tree, pinned at its top level.
@@ -100,7 +100,7 @@ mod unix {
                     root.display()
                 )));
             }
-            displaced::reindex(&holder)?;
+            recovery::reindex(&holder)?;
             let stage = holder.join("sk1ll-pull-stage");
             Ok(Self { dir: Directory::open(&root, false).at(&root)?, root, holder, stage })
         }
@@ -187,13 +187,12 @@ mod unix {
             let dest = self.root.join(path);
             let existing = matches!(old, Node::File { .. } | Node::Link(_));
             // `committed`: `old` is the old commit's blob byte for byte.
+            // Left for `completed` to finish, by this pull or the one that
+            // resumes it from its journal.
             let recovery = || {
-                let held =
-                    Displacing::begin(None, Kind::Draft, PULL, &dest, Some(&fingerprint(old)), None, &self.holder)?;
-                if committed && let Err(e) = held.expect_committed() {
-                    held.abandon();
-                    return Err(e);
-                }
+                let fingerprint = fingerprint(old);
+                let aside = Aside::new(Kind::Draft, PULL, &dest, &self.holder).expecting(Some(&fingerprint));
+                let held = SetAside::begin(aside.keep(Keep::Pulled { committed }))?;
                 Ok::<_, Error>(held.id().to_string())
             };
             let Some(content) = content else {
@@ -226,14 +225,14 @@ mod unix {
                     return Ok(inode(&slot)?.is_none().then_some(Outcome::Done(None)));
                 }
                 Operation::Remove { recovery } => {
-                    let held = Displacing::draft(&self.holder, recovery)?;
+                    let held = SetAside::resume(&self.holder, recovery)?;
                     if !held.filled() {
                         return Ok(None);
                     }
                     held
                 }
                 Operation::Replace { recovery, staged } => {
-                    let mut held = Displacing::draft(&self.holder, recovery)?;
+                    let mut held = SetAside::resume(&self.holder, recovery)?;
                     if !held.filled() {
                         match inode(&slot)? {
                             Some(at) if at == *staged => return Ok(None),
@@ -249,7 +248,7 @@ mod unix {
                     held
                 }
             };
-            Ok(Some(Outcome::Done(completed.finish_committed()?)))
+            Ok(Some(Outcome::Done(completed.finish()?)))
         }
 
         pub(in super::super) fn apply(
@@ -280,7 +279,7 @@ mod unix {
                     publish(&slot, &parent, &name)
                 }
                 Operation::Remove { recovery } | Operation::Replace { recovery, .. } => {
-                    let mut held = Displacing::draft(&self.holder, recovery)?;
+                    let mut held = SetAside::resume(&self.holder, recovery)?;
                     if read(&parent, &name).at(&dest)? != *node || !held.expects(&fingerprint(node)) {
                         return Ok(Outcome::Changed);
                     }
@@ -310,7 +309,7 @@ mod unix {
         }
 
         /// An interrupted adoption must leave both inodes reachable.
-        pub(in super::super) fn adopt(&self, path: &Path, node: &Node, entry: &Entry) -> Result<()> {
+        pub(in super::super) fn adopt(&self, path: &Path, node: &Node, entry: &Record) -> Result<()> {
             let dest = self.root.join(path);
             let missing = *node == Node::Missing;
             let (parent, name) = self.dir.parent(path, missing).at(&dest)?;
@@ -319,9 +318,11 @@ mod unix {
             }
             if missing {
                 publish(&entry.path, &parent, &name).map_err(io::Error::from).at(&dest)?;
-                return Displacing::forget_empty(&entry.id);
+                return recovery::forget_emptied(&entry.id);
             }
-            let held = Displacing::begin(None, Kind::Draft, PULL, &dest, Some(&fingerprint(node)), None, &self.holder)?;
+            let fingerprint = fingerprint(node);
+            let aside = Aside::new(Kind::Draft, PULL, &dest, &self.holder).expecting(Some(&fingerprint));
+            let held = SetAside::begin(aside)?;
             if let Err(error) = exchange(&entry.path, &parent, &name) {
                 held.abandon();
                 return Err(io::Error::from(error)).at(&dest);
@@ -330,8 +331,8 @@ mod unix {
             // Until this move succeeds, the old destination is still at the
             // original recovery entry. Neither name is ever unlinked here.
             held.take(&entry.path)?;
-            Displacing::forget_empty(&entry.id)?;
-            held.finish(false)?.map_or(Ok(()), Err)
+            recovery::forget_emptied(&entry.id)?;
+            held.finish()?.map_or(Ok(()), Err)
         }
 
         /// Writes `content` at `path` only while nothing is there, creating
@@ -372,10 +373,11 @@ mod unix {
             if read(&parent, &name).at(&dest)? != *node {
                 return Err(Error::Changed(format!("{} changed while it was taken out", dest.display())));
             }
-            let mut held =
-                Displacing::begin(None, Kind::Draft, PULL, &dest, Some(&fingerprint(node)), None, &self.holder)?;
+            let fingerprint = fingerprint(node);
+            let aside = Aside::new(Kind::Draft, PULL, &dest, &self.holder).expecting(Some(&fingerprint));
+            let mut held = SetAside::begin(aside)?;
             match held.take_at(&parent, &name) {
-                Ok(true) => held.finish(false)?.map_or(Ok(()), Err),
+                Ok(true) => held.finish()?.map_or(Ok(()), Err),
                 Ok(false) => {
                     held.abandon();
                     Ok(())
@@ -597,7 +599,7 @@ mod unix {
 mod other {
     use super::super::{Change, journal::Operation};
     use super::{Content, Node, Outcome};
-    use crate::sync::displaced::Entry;
+    use crate::recovery::Record;
     use crate::{Error, Result};
     use std::path::Path;
 
@@ -630,7 +632,7 @@ mod other {
         pub(in super::super) fn apply(&self, _: usize, _: &Path, _: &Node, _: &Operation) -> Result<Outcome> {
             unreachable!()
         }
-        pub(in super::super) fn adopt(&self, _: &Path, _: &Node, _: &Entry) -> Result<()> {
+        pub(in super::super) fn adopt(&self, _: &Path, _: &Node, _: &Record) -> Result<()> {
             unreachable!()
         }
         pub(in super::super) fn take_out(&self, _: &Path, _: &Node) -> Result<()> {

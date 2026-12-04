@@ -534,7 +534,7 @@ pub(crate) fn case_alias(from: &Path, dest: &Path) -> Result<bool> {
         }
     }
     #[cfg(unix)]
-    return Ok(crate::sync::displaced::same_file(from, dest));
+    return Ok(crate::recovery::same_file(from, dest));
     #[cfg(not(unix))]
     Ok(from.canonicalize().at(from)? == dest.canonicalize().at(dest)?)
 }

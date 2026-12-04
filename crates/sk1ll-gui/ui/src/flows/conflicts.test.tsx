@@ -69,7 +69,7 @@ it('keeps diffs closed when four or more entries need review, loading each on de
 
 it('marks recovered content changed or unchanged and offers Adopt only where it can go', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
-    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'linked', reason: null, changed: true, adoptable: false });
+    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'linked', reason: null, changed: true, adoptable: false, state: 'changed' });
   } });
   await heading('Conflicts');
   const [unchanged, kept] = await screen.findAllByRole('button', { name: /^Discard / });
@@ -91,7 +91,7 @@ it('marks recovered content changed or unchanged and offers Adopt only where it 
 
 it('labels an edit the user overwrote apart from content that needs them, and keeps it adoptable', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
-    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-3', name: 'AGENTS.md', reason: null, changed: true, overwritten: true });
+    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-3', name: 'AGENTS.md', reason: null, changed: true, overwritten: true, state: 'overwritten' });
   } });
   await heading('Conflicts');
   expect(await screen.findByText('Overwritten')).toBeTruthy();
@@ -100,4 +100,13 @@ it('labels an edit the user overwrote apart from content that needs them, and ke
   await user.click(screen.getByRole('button', { name: 'Adopt AGENTS.md from claude' }));
   await user.click((await dialog('Adopt AGENTS.md into the Draft?')).getByRole('button', { name: 'Adopt into Draft' }));
   await waitFor(() => expect(daemon.sent('adopt_displaced')).toEqual([{ id: 'd-3' }]));
+});
+
+it('reads changed recovered content from a Daemon older than its state', async () => {
+  launch('fleet', { hash: '#/conflicts', setup: daemon => {
+    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-4', name: 'legacy', reason: null, changed: true, overwritten: undefined, state: undefined });
+  } });
+  await heading('Conflicts');
+  expect(await screen.findByText('Changed')).toBeTruthy();
+  expect(screen.getByText('It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.')).toBeTruthy();
 });
