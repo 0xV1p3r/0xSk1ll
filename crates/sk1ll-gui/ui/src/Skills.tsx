@@ -11,12 +11,12 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem,
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from './toast';
 import { api } from './api';
-import { useMutation, useResource } from './hooks';
+import { useMutation, useResource, type Resource } from './hooks';
 import { ChangeBadge, Confirm, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending } from './shared';
-import { terms } from './model';
+import { shortSha, splitItem, terms } from './model';
 import { SkillFile, canLeaveFile, type FileEditState } from './SkillFile';
 import { unifiedDiff } from './textDiff';
-import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, StatusView } from './types';
+import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, FleetView, MachineReport, StatusView } from './types';
 
 const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
 const loadEditors = () => api.editors(true);
@@ -39,8 +39,8 @@ function DraftBadge({ entry }: { entry: ContentEntry }) {
 // A request from another screen; every new object is applied, even when the Library is already open.
 export type SkillsHandoff = { search?: string; filter?: ContentType; create?: 'skill' | 'rule' };
 const noHandoff: SkillsHandoff = {};
-export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, connection, handoff = noHandoff }: {
-  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; connection: StatusView['connection']; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: () => void; assignment: (item: string, harness: string) => void; addImport: () => void;
+export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff }: {
+  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: () => void; assignment: (item: string, harness: string) => void; addImport: () => void;
 }) {
   const [filter, setFilter] = useState<string>(handoff.filter ?? 'all');
   const [search, setSearch] = useState(handoff.search ?? '');
@@ -68,14 +68,12 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const sheet = useRef<HTMLDivElement>(null);
   const current = entries.find(value => keyFor(value) === selected?.key);
   const entry = selected?.optimistic?.inventory === entries ? selected.optimistic.entry : current;
-  const unmanagedCount = entries.filter(value => value.type === 'unmanaged').length;
   const visible = entries.filter(value => (filter === 'all' || value.type === filter) && value.name.toLowerCase().includes(search.toLowerCase()))
     .sort((a, b) => ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending ? -1 : 1));
   const sortBy = (column: 'name' | 'type') => setSort(previous => ({ column, descending: previous.column === column && !previous.descending }));
   return <div className="flex min-w-0 flex-col gap-4">
-    {(handoff.filter === 'unmanaged' || unmanagedCount > 0) && <Notice title="Unmanaged skills" action={<Button variant="outline" size="sm" onClick={() => { setFilter(filter === 'unmanaged' ? 'all' : 'unmanaged'); setSearch(''); }}>{filter === 'unmanaged' ? 'Show all' : 'Show Unmanaged'}</Button>}>{unmanagedCount} unmanaged {unmanagedCount === 1 ? 'skill found' : 'skills found'} in your Harnesses. Adopt {unmanagedCount === 1 ? 'it' : 'them'} to manage {unmanagedCount === 1 ? 'it' : 'them'} with 0xSk1ll.</Notice>}
     <Panel label="Library contents"><PanelToolbar>
-      <Field className="min-w-40 flex-1 sm:max-w-xs"><FieldLabel className="sr-only" htmlFor="skill-search">Search by name</FieldLabel>
+      <Field className="min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search by name</FieldLabel>
         <Input id="skill-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={terms.search} /></Field>
       <Field className="w-36"><FieldLabel className="sr-only" htmlFor="skill-type">Type</FieldLabel><NativeSelect id="skill-type" value={filter} onChange={event => setFilter(event.target.value)}>
         <NativeSelectOption value="all">All Types</NativeSelectOption>
@@ -88,14 +86,14 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
         <Button variant="ghost" size="sm" className="-ml-2.5 text-xs font-medium text-muted-foreground hover:text-foreground" onClick={() => sortBy(column)}>{column === 'name' ? 'Name' : 'Type'}
           {sort.column === column && (sort.descending ? <ArrowDown data-icon="inline-end" /> : <ArrowUp data-icon="inline-end" />)}</Button>
-      </TableHead>)}<TableHead>Draft state</TableHead><TableHead>Harnesses</TableHead></TableRow></TableHeader>
+      </TableHead>)}<TableHead className="w-32">Draft state</TableHead><TableHead title="Harnesses this item is assigned to on this Machine. Where it was actually placed is in its details.">Enabled in</TableHead></TableRow></TableHeader>
       <TableBody>{visible.map(value => {
         const harnesses = value.type === 'unmanaged' ? [...new Set(value.variants.flatMap(variant => variant.locations.map(location => location.harness)))] : value.enabled_harnesses;
         return <TableRow key={keyFor(value)} tabIndex={0} aria-label={`View ${typeLabels[value.type]} ${value.name}`} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
           onClick={() => setSelected({ key: keyFor(value) })} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setSelected({ key: keyFor(value) }); } }}>
-          <TableCell className="h-16 min-w-48 whitespace-normal"><span className="font-medium">{value.name}</span>
-            {value.description && <p className="mt-1 max-w-md truncate text-xs text-muted-foreground">{value.description}</p>}</TableCell>
-          <TableCell>{typeLabels[value.type]}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
+          <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><span className="font-medium" title={value.name}>{value.name}</span>
+            {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</TableCell>
+          <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
           <TableCell><div className="flex max-w-sm flex-wrap gap-1">
             {harnesses.map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
               onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') setSelected({ key: keyFor(value), harness: name }); else if (value.item) assignment(value.item, name); }} />}>{value.type === 'unmanaged' ? `View in ${name}` : name}{value.type === 'unmanaged' ? <Eye className="size-3" /> : <LayoutGrid className="size-3" />}</Badge>)}
@@ -115,7 +113,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open && canLeave()) setSelected(undefined); }}>
       <DialogContent ref={sheet} initialFocus={sheet} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} connection={connection} revision={revision} changed={changed} reviewDraft={() => leave(() => { setSelected(undefined); reviewDraft(); })}
+        {entry && <SkillDetail key={`${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={() => leave(() => { setSelected(undefined); reviewDraft(); })}
           assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected({ key: keyFor(next), optimistic: { entry: next, inventory: entries } })} />}
       </DialogContent>
     </Dialog>
@@ -196,9 +194,10 @@ function ServerRequired({ needed, children }: { needed: boolean; children: React
     <TooltipContent>Needs a connection to the Server</TooltipContent></Tooltip> : children;
 }
 
-function SkillDetail({ entry, entries, close, initialHarness, revision, changed, reviewDraft, converted, connection, assignment, guard, canLeave }: {
-  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; connection: StatusView['connection']; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: () => void; converted: (entry: ContentEntry) => void;
+function SkillDetail({ entry, entries, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: () => void; converted: (entry: ContentEntry) => void;
 }) {
+  const { connection } = status;
   const [location, setLocation] = useState(() => {
     const variant = entry.variants.find(value => value.locations.some(loc => loc.harness === initialHarness));
     return variant ? `${variant.hash}:${initialHarness}` : '';
@@ -259,11 +258,11 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
   });
   return <>
     <div className="flex shrink-0 flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-border px-5 py-4 pr-12">
-      <DialogHeader className="min-w-0 flex-1 gap-1.5"><DialogTitle className="text-lg">{entry.name}</DialogTitle>
+      <DialogHeader className="min-w-0 flex-1 basis-80 gap-1.5"><DialogTitle className="text-lg [overflow-wrap:anywhere]">{entry.name}</DialogTitle>
         <DialogDescription>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
-          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground">Harnesses: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>Open in Assignment matrix</Button></>}</div>
+          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
       </DialogHeader>
       <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
@@ -292,6 +291,7 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
       {disabledReason && entry.draft !== 'deleted' && <p className="text-xs text-muted-foreground">{disabledReason}</p>}</div>
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
+      {entry.type !== 'unmanaged' && <Usage entry={entry} status={status} fleet={fleet} />}
       <ErrorNotice error={editors.error || mutation.error} />
       {entry.draft === 'deleted' && <Notice title="Deleted in Draft">Browse the read-only Baseline files below.</Notice>}
       {entry.clashes_with_repo && <Notice title="Clashes with repo">A repo Skill already has this name. Adopt is unavailable.</Notice>}
@@ -328,4 +328,64 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
       </DialogFooter></DialogContent>
     </Dialog>
   </>;
+}
+
+// An assignment is a request. Only the machine that ran sync can report the result.
+// Reports match by item ID, so a renamed item still matches and a reused name does not.
+const usageColumns = 'grid grid-cols-[minmax(9rem,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)] gap-4';
+type UsageRow = { machine: string; report: MachineReport | null; state: string; stateTitle?: string };
+function Usage({ entry, status, fleet }: { entry: ContentEntry; status: StatusView; fleet: Resource<FleetView> }) {
+  const joined = status.mode === 'joined';
+  const stale = joined && (!!fleet.error || status.connection !== 'connected');
+  const rows: UsageRow[] = [
+    { machine: status.machine_id, report: status.report, state: 'This machine' },
+    ...(joined ? fleet.data?.machines ?? [] : []).filter(m => m.id !== status.machine_id).sort((a, b) => a.id.localeCompare(b.id))
+      .map(m => !m.connected || m.status === 'offline'
+        ? { machine: m.id, report: m.report, state: 'Offline', stateTitle: 'Showing the last report this Machine sent' }
+        : { machine: m.id, report: m.report, state: stale ? 'Last report' : '', stateTitle: stale ? 'The Server is unreachable, so this may be out of date' : undefined }),
+  ];
+  const usage = rows.map(row => {
+    const known = !!entry.id && row.report?.inventory_complete === true;
+    const match = known ? row.report?.items.find(i => i.id === entry.id) : undefined;
+    return { ...row, known, match };
+  });
+  const placed = usage.filter(({ match }) => match?.placed_in?.length).length;
+  const unknown = usage.filter(({ known, match }) => !known || (match && !match.placed_in)).length;
+  const row = ({ machine, report, state, stateTitle, known, match }: typeof usage[number]) => {
+    const item = match?.item;
+    const conflicts = item ? report?.conflicts.filter(c => c.item === item) ?? [] : [];
+    const tools = match?.placed_in;
+    const empty = !report ? 'No report yet'
+      : report.inventory_complete !== true ? 'Report incomplete'
+      : !known ? 'Unknown' : !match ? 'Not in repo' : tools ? 'None' : 'Unknown';
+    return <li key={machine} aria-label={machine} className={`${usageColumns} items-start px-3 py-2 [overflow-wrap:anywhere]`}>
+      <div className="min-w-0"><span className="font-medium">{machine}</span>
+        {state && <span className="ml-1.5 text-muted-foreground" title={stateTitle}>{state}</span>}</div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {item && item !== entry.item && <span title={`Named ${splitItem(item).name} there`}>as {splitItem(item).name}</span>}
+        {report?.baseline ? <code title={report.baseline} className="text-muted-foreground">{shortSha(report.baseline)}</code> : <span className="text-muted-foreground">—</span>}
+        {item && report?.drafts.includes(item) && <Badge variant="drafting">Draft</Badge>}
+        {item && report?.unpushed.includes(item) && <Badge variant="secondary">Unpushed</Badge>}
+        {item && report?.clashes.includes(item) && <Badge variant="warning">Blocked</Badge>}
+      </div>
+      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+        {tools?.map(tool => <Badge key={tool} variant="outline">{tool}</Badge>)}
+        {!tools?.length && !conflicts.length && <span className="text-muted-foreground" title={report?.inventory_error}>{empty}</span>}
+        {conflicts.map(c => <Badge key={c.harness} variant="warning">Conflict · {c.harness}</Badge>)}
+      </div>
+    </li>;
+  };
+  return <details className="group/usage shrink-0 rounded-lg border text-xs">
+    <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
+      <ChevronDown className="size-4 shrink-0 -rotate-90 text-muted-foreground transition-transform group-open/usage:rotate-0" />
+      <span className="font-medium">Where it’s used</span>
+      <span className="ml-auto text-muted-foreground">{unknown ? `${placed} confirmed · ${unknown} unknown at last sync` : `Placed on ${placed} of ${rows.length} ${rows.length === 1 ? 'Machine' : 'Machines'} at last sync`}{stale ? ' · saved reports' : ''}</span>
+    </summary>
+    {joined && fleet.error && <p className="border-t px-3 py-2 text-warning-foreground">Fleet unavailable. Showing saved reports only.</p>}
+    {joined && fleet.loading && !fleet.data && <p className="border-t px-3 py-2" role="status">Loading machines…</p>}
+    <div className={`${usageColumns} border-t bg-muted px-3 py-1.5 text-muted-foreground`} aria-hidden>
+      <span>Machine</span><span>Baseline and changes</span><span title="Enabled is what this Machine assigns; placed is what each Machine reported after its last sync">Placed at last sync</span>
+    </div>
+    <ul className="divide-y border-t">{usage.map(row)}</ul>
+  </details>;
 }

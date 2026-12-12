@@ -18,9 +18,15 @@ After the wizard, the Library shows a getting-started checklist: add a skill or 
 
 ## Screens
 
+The app opens on **Library**. The number beside **Fleet** counts machines that are offline, blocked or in conflict.
+
+Open a skill or rule and expand **Where it’s used**. **Enabled on this Machine** shows the tools selected on this machine. **Placed at last sync** shows where each machine last matched or wrote the item. An offline machine shows its last report. **Unknown** means the machine could not confirm placement or runs an older version. **None** means the sync confirmed no placements. A tool may need a restart to pick up a file.
+
+The baseline identifies the repository commit. Draft and unpushed badges show changes to this item. If another machine renamed it, you’ll see its name there.
+
 To copy an Assignment within a Fleet, open the target Machine's header menu in the Assignment matrix and choose **Copy Assignment from…**. Select a source Machine and confirm the Harness pairs. Matching names are selected by default. Replace copies defaults and explicit toggles, while Merge fills unset toggles and keeps the target defaults. Preview the change count before confirming. If either Assignment changes, the dialog reloads the Harness mapping and asks you to preview again. You can undo individual changes in the Assignment log.
 
-The header shows this machine's id, its headline status and whether the daemon and server are connected. If the daemon stops, the app shows a reconnecting screen with start instructions. Revoked machines and machines waiting for assignment get a banner. Fleet data refreshes on daemon events and every 15 seconds. Standalone machines hide Fleet and the assignment log. Their Assignment belongs to this Machine and is saved in `assignment.json`.
+The header shows the machine and its server connection. If the daemon stops, the app shows a reconnecting screen with start instructions. Revoked machines and machines waiting for assignment get a banner. Fleet data refreshes on daemon events and every 15 seconds. Standalone machines hide Fleet and the assignment log. Their Assignment belongs to this Machine and is saved in `assignment.json`.
 
 | Screen | What you can do |
 |---|---|

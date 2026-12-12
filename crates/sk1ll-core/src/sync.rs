@@ -24,7 +24,7 @@ use crate::hash::{HashCache, Stamp, copy_hash, hash_dir, hash_payload, hash_str}
 use crate::instructions::Rule;
 use crate::machine::{Harness, InstructionsFormat, LinkMode};
 use crate::skill::{ID_FILE, Origin, Skill};
-use crate::{Error, IoExt, ItemId, Repo, Result};
+use crate::{Error, IoExt, ItemId, ItemRef, Repo, Result};
 
 mod instructions;
 mod interrupted;
@@ -233,7 +233,7 @@ pub fn plan(
     assignment: &Assignment,
     opts: PlanOptions,
 ) -> Result<Vec<Action>> {
-    plan_with(repo, harnesses, assignment, opts, None)
+    plan_with(repo, harnesses, assignment, opts, None, None)
 }
 
 /// [`plan`], taking the hashes of skill trees (repo sources and harness
@@ -248,7 +248,29 @@ pub fn plan_cached(
     opts: PlanOptions,
     cache: &HashCache,
 ) -> Result<Vec<Action>> {
-    plan_with(repo, harnesses, assignment, opts, Some(cache))
+    plan_with(repo, harnesses, assignment, opts, Some(cache), None)
+}
+
+/// All destinations selected by the planner, including ones already up to date.
+/// A target is only a placement after apply succeeds and conflicts are removed.
+pub type Targets = BTreeMap<ItemRef, (ItemId, Vec<String>)>;
+
+pub struct Plan {
+    pub actions: Vec<Action>,
+    pub targets: Targets,
+}
+
+/// [`plan`], also returning every [`Targets`] destination.
+pub fn plan_with_targets(
+    repo: &Repo,
+    harnesses: &BTreeMap<String, Harness>,
+    assignment: &Assignment,
+    opts: PlanOptions,
+    cache: Option<&HashCache>,
+) -> Result<Plan> {
+    let mut targets = Targets::new();
+    let actions = plan_with(repo, harnesses, assignment, opts, cache, Some(&mut targets))?;
+    Ok(Plan { actions, targets })
 }
 
 fn plan_with(
@@ -257,13 +279,41 @@ fn plan_with(
     assignment: &Assignment,
     opts: PlanOptions,
     cache: Option<&HashCache>,
+    mut targets: Option<&mut Targets>,
 ) -> Result<Vec<Action>> {
     let sel = Selection::new(repo, cache)?;
+    // Keep an empty list for disabled items. An item first seen after planning
+    // has no result at all, even if it reuses a name from this plan.
+    if let Some(targets) = targets.as_deref_mut() {
+        let skills = sel.skills.iter().filter_map(|s| Some((ItemRef::Skill(s.name.clone()), s.id.clone()?)));
+        let rules = sel.rules.iter().filter_map(|r| Some((ItemRef::Rule(r.name.clone()), r.id.clone()?)));
+        targets.extend(skills.chain(rules).map(|(item, id)| (item, (id, Vec::new()))));
+    }
     let mut actions = Vec::new();
     for (hname, harness) in harnesses {
-        plan_skills(repo, hname, harness, &sel, &sel.skills_for(assignment, hname), opts, &mut actions)?;
+        let skills = sel.skills_for(assignment, hname);
+        plan_skills(repo, hname, harness, &sel, &skills, opts, &mut actions)?;
+        if let Some(targets) = targets.as_deref_mut()
+            && harness.skills_dir().is_some()
+        {
+            for skill in skills.iter().filter(|s| s.name != INDEX_DIR) {
+                if let Some((_, tools)) = targets.get_mut(&ItemRef::Skill(skill.name.clone())) {
+                    tools.push(hname.clone());
+                }
+            }
+        }
         if let Some(path) = harness.instructions_file() {
             let rules = sel.rules_for(assignment, hname, harness);
+            if let Some(targets) = targets.as_deref_mut() {
+                // An empty rule adds nothing to a managed block.
+                let placed =
+                    |r: &&&Rule| harness.instructions_format == InstructionsFormat::Rules || !r.body.is_empty();
+                for rule in rules.iter().filter(placed) {
+                    if let Some((_, tools)) = targets.get_mut(&ItemRef::Rule(rule.name.clone())) {
+                        tools.push(hname.clone());
+                    }
+                }
+            }
             match harness.instructions_format {
                 InstructionsFormat::Block => plan_instructions(hname, &path, &rules, opts, &mut actions)?,
                 InstructionsFormat::Rules => plan_rules(repo, hname, &path, &rules, opts, &mut actions)?,

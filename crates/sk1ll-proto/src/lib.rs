@@ -190,9 +190,13 @@ pub struct ReportedHarness {
     pub kind: Option<String>,
 }
 
-/// A skill or rule's name and Item ID.
+/// One skill or rule in the working tree.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ReportedItem {
+    /// Harnesses where the last successful sync matched or placed this item.
+    /// Missing on older clients or when sync could not establish the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placed_in: Option<Vec<String>>,
     pub item: ItemRef,
     pub id: ItemId,
 }

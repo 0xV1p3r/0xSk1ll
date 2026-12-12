@@ -1879,7 +1879,7 @@ async fn defaults_and_undo_materialize_destination_drafts_and_unpushed() {
         .iter()
         .chain(&report.unpushed)
         .cloned()
-        .map(|item| ReportedItem { id: id(item.name()), item })
+        .map(|item| ReportedItem { placed_in: None, id: id(item.name()), item })
         .collect();
     ws_send(&mut ws, &DaemonMessage::Status(report.clone())).await;
     server.reported("alpha", &report).await;
@@ -1927,7 +1927,7 @@ async fn defaults_and_undo_materialize_destination_drafts_and_unpushed() {
 
         // A new local item inherits true. Undo must preserve that true value too.
         let future = if kind == "skill" { ItemRef::Skill("future".into()) } else { ItemRef::Rule("future".into()) };
-        report.items.push(ReportedItem { item: future.clone(), id: id("future") });
+        report.items.push(ReportedItem { placed_in: None, item: future.clone(), id: id("future") });
         report.drafts.push(future);
         report.seq += 1;
         ws_send(&mut ws, &DaemonMessage::Status(report.clone())).await;
@@ -2697,7 +2697,7 @@ async fn pruning_orphans_respects_scope_and_preserves_reported_items() {
     let mut ws = ws_connect(&server, &fleet).await;
     let mut report = MachineReport {
         seq: 1,
-        items: vec![ReportedItem { item: ItemRef::Skill("drafted".into()), id: id("drafted") }],
+        items: vec![ReportedItem { placed_in: None, item: ItemRef::Skill("drafted".into()), id: id("drafted") }],
         inventory_error: Some("bad Rule ID".into()),
         ..Default::default()
     };
@@ -2754,7 +2754,7 @@ async fn a_websocket_write_uses_the_status_sent_before_it() {
     let draft = id("draft");
     let report = MachineReport {
         seq: 7,
-        items: vec![ReportedItem { item: ItemRef::Skill("new".into()), id: draft.clone() }],
+        items: vec![ReportedItem { placed_in: None, item: ItemRef::Skill("new".into()), id: draft.clone() }],
         inventory_complete: true,
         ..Default::default()
     };

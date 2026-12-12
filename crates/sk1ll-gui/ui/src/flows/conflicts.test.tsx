@@ -6,8 +6,7 @@ import { dialog, heading, launch, nav } from './harness';
 it('resolves a Harness conflict from the Library banner and discards recovered content only after confirming', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/library' });
   await heading('Library');
-  expect(await screen.findByText('This Machine has a Conflict')).toBeTruthy();
-  expect(screen.getByText('code-review', { selector: 'code' }).parentElement?.textContent).toContain('was edited in codex after the last sync.');
+  expect((await screen.findByText('code-review', { selector: 'code' })).parentElement?.textContent).toBe('Conflict in code-review');
   // The unchanged recovered copy needs no one, so the badge counts only the Harness conflict.
   expect(await nav().findByLabelText('1 Conflict to resolve')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Resolve' }));

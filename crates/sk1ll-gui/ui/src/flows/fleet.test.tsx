@@ -4,7 +4,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { checked, dialog, heading, launch, nav, notify } from './harness';
 
 it('reads Fleet health, filters Machines, and removes one after confirming', async () => {
-  const { daemon, user } = launch();
+  const { daemon, user } = launch('fleet', { hash: '#/fleet' });
   await heading('Fleet');
   const health = within(await screen.findByRole('region', { name: 'Fleet health' }));
   expect(await health.findByRole('img', { name: 'Fleet health: 0 In sync, 0 Drafting, 1 Behind, 1 Conflict, 1 Blocked, 1 Offline. 4 Machines total.' })).toBeTruthy();
@@ -72,7 +72,7 @@ it('reads Fleet health, filters Machines, and removes one after confirming', asy
 });
 
 it('works through this Machine\'s queue and its Assignments from the Fleet screen', async () => {
-  const { daemon, user } = launch();
+  const { daemon, user } = launch('fleet', { hash: '#/fleet' });
   await heading('Fleet');
   const next = within(await screen.findByRole('region', { name: 'Up next' }));
   expect(await next.findByText('code-review in codex')).toBeTruthy();
@@ -107,7 +107,7 @@ it('works through this Machine\'s queue and its Assignments from the Fleet scree
 });
 
 it('shows a Self-only Machine that it can remove only itself and cannot add Machines', async () => {
-  const { user } = launch('self');
+  const { user } = launch('self', { hash: '#/fleet' });
   await heading('Fleet');
   expect(await screen.findByText('Self-only')).toBeTruthy();
   expect(screen.getByText(/joined with a Self-only join code/)).toBeTruthy();

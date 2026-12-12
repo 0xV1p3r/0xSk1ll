@@ -83,7 +83,7 @@ fn daemon_messages_have_golden_json() {
             ItemRef::Other("README.md".into()),
         ],
         unpushed: vec![ItemRef::Skill("wip".into())],
-        items: vec![ReportedItem { item: ItemRef::Skill("pdf".into()), id: id("01J0") }],
+        items: vec![ReportedItem { placed_in: None, item: ItemRef::Skill("pdf".into()), id: id("01J0") }],
         inventory_complete: true,
         inventory_error: Some("bad Rule ID".into()),
         conflicts: vec![ConflictRef { item: ItemRef::Rule("git".into()), harness: "codex".into() }],

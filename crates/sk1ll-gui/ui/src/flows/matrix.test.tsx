@@ -1,7 +1,7 @@
 // Choosing what each Machine's Harnesses get in the Assignment matrix.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
-import { checked, dialog, heading, isDisabled, launch, notify, toastButton } from './harness';
+import { checked, dialog, heading, isDisabled, launch, nav, notify, toastButton } from './harness';
 
 const cell = (item: string, column: string, state: 'explicit' | 'inherited') => screen.getByRole('checkbox', { name: `${item} in ${column}, ${state}` });
 const expected = (machine: string, revision: number) => ({ revision, registration: `reg-${machine}` });
@@ -248,4 +248,16 @@ it('marks each reported Harness with its tool, and shows a kind it doesn\'t know
   expect(within(await screen.findByRole('columnheader', { name: /^claude_2/ })).getByText('Claude Code')).toBeTruthy();
   expect(within(screen.getByRole('columnheader', { name: /^odd/ })).getByText('constructor')).toBeTruthy();
   expect(within(screen.getByRole('columnheader', { name: /^proto/ })).getByText('__proto__')).toBeTruthy();
+});
+
+it('shows the changed local placement after disabling a skill in the matrix', async () => {
+  const { user } = launch('fleet', { hash: '#/assignment-matrix' });
+  await user.click(await screen.findByRole('checkbox', { name: 'skill:code-review in workstation / claude, inherited' }));
+  await waitFor(() => expect(checked(cell('skill:code-review', 'workstation / claude', 'explicit'))).toBe(false));
+  await user.click(screen.getByRole('button', { name: 'Refresh' }));
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await user.click(await screen.findByRole('row', { name: 'View Personal code-review' }));
+  const detail = await dialog('code-review');
+  await user.click(detail.getByText('Where it’s used'));
+  expect(detail.getByRole('listitem', { name: 'workstation' }).textContent).not.toContain('claude');
 });

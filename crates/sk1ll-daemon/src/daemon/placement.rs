@@ -143,14 +143,15 @@ impl Daemon {
             Self::recover_imports(root)?;
             let repo = Repo::open(root)?;
             repo.assign_missing_ids()?;
-            let actions = sync::plan(&repo, &harnesses, &snapshot.assignment, PlanOptions { force })?;
+            let sync::Plan { actions, targets } =
+                sync::plan_with_targets(&repo, &harnesses, &snapshot.assignment, PlanOptions { force }, None)?;
             let sources = Self::sync_source_digests(&actions, sync::deploy_hash)?;
             let preview = Self::sync_preview_result(&actions, &sources)?;
             if preview.fingerprint.as_deref() != Some(fingerprint) {
                 return Ok(preview);
             }
             sk1ll_core::failpoint!(DaemonAfterSyncReview, &self.cfg.machine_config);
-            Some((repo, actions.into_iter().zip(sources).collect()))
+            Some((repo, actions.into_iter().zip(sources).collect(), targets))
         } else {
             None
         };
@@ -183,4 +184,4 @@ impl Daemon {
     }
 }
 
-pub(super) type ReviewedSync = (Repo, Vec<(Action, Option<String>)>);
+pub(super) type ReviewedSync = (Repo, Vec<(Action, Option<String>)>, sync::Targets);

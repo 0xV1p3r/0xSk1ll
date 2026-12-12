@@ -94,12 +94,12 @@ it('offers to restart a Daemon older than the app, and hides an older Server onc
   expect(screen.queryByText('The Server runs an older release')).toBeNull();
   relaunch(second.view);
   const { view } = launch('fleet', server);
-  await heading('Fleet');
+  await heading('Library');
   expect(screen.queryByText('The Server runs an older release')).toBeNull();
 
   // A development build has no release to compare.
   relaunch(view);
   launch('fleet', versions({ connection: 'connected', version: 'dev', protocol: 2, server: { version: '0.0.9', protocol: 2 } }));
-  await heading('Fleet');
+  await heading('Library');
   expect(screen.queryByText(/The Daemon still runs|The Server runs an older release/)).toBeNull();
 });

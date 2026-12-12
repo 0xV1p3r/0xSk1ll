@@ -367,11 +367,17 @@ async fn assignment_change_reaches_another_harness_without_git() {
     let (a, b, base) = fleet_of_two(&server).await;
     let reflog = git(&b.repo(), &["reflog"]);
 
+    let reported = || async {
+        let report = server.row("beta").await?.report?;
+        report.items.into_iter().find(|i| i.id == skill_id("x"))?.placed_in
+    };
     assign(&a, "beta", vec![toggle("x", true)]).await;
     eventually(|| async { (b.harness_skill("x").as_deref() == Some("x v1\n")).then_some(()) }).await;
+    eventually(|| async { reported().await.filter(|tools| tools == &[HARNESS]) }).await;
     assign(&a, "beta", vec![toggle("x", false)]).await;
     eventually(|| async { (!b.skills().join("x").exists()).then_some(()) }).await;
 
+    eventually(|| async { reported().await.filter(Vec::is_empty) }).await;
     let snapshot = a.client.assignment("beta").await.unwrap();
     assert!(snapshot.revision > 0);
     assert_eq!(snapshot, server.get::<AssignmentSnapshot>("/machines/beta/assignment").await);
@@ -815,9 +821,8 @@ async fn losing_the_assignment_cache_keeps_disabled_skills_off() {
 /// start while another process holds it.
 #[tokio::test]
 async fn the_daemon_holds_the_engine_lock() {
-    let server = Server::start().await;
     let mut a = machine("alpha");
-    a.join(&server).await;
+    sk1ll_core::Repo::init(&a.repo()).unwrap();
     a.start().await;
     assert!(sk1ll_core::EngineLock::try_acquire(&a.repo()).unwrap().is_none(), "held by the running daemon");
 
@@ -1601,6 +1606,10 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     eventually(|| async { m.harness_skill("x").filter(|s| s == "x\n") }).await;
     write(&m.skills().join("x"), "SKILL.md", "Harness edit\n");
     eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "x")) }).await;
+    let report = m.status().await.report;
+    let tools = |item: ItemRef| report.items.iter().find(|i| i.item == item).unwrap().placed_in.as_ref().unwrap();
+    assert!(tools(ItemRef::Skill("x".into())).is_empty(), "a hand edit is not a successful placement");
+    assert_eq!(tools(ItemRef::Rule("diff-rule".into())), &[HARNESS]);
     let edited = std::fs::metadata(m.skills().join("x/SKILL.md"))
         .unwrap()
         .modified()
@@ -1702,6 +1711,10 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
     let path = m.home.path().join("agent/rules");
     let original =
         eventually(|| async { std::fs::read_to_string(&path).ok().filter(|s| s.contains("Expected rule")) }).await;
+    let placed = || async {
+        m.status().await.report.items.into_iter().find(|i| i.item == ItemRef::Rule("style".into()))?.placed_in
+    };
+    assert_eq!(placed().await.unwrap(), [HARNESS]);
     std::fs::write(
         &path,
         format!("My private notes\n{}\nMore notes\n", original.replace("Expected rule", "Edited rule")),
@@ -1709,6 +1722,7 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
     .unwrap();
     eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "instructions")) })
         .await;
+    assert!(placed().await.unwrap().is_empty(), "an edited block must not be reported as placed");
     let diff = m
         .client
         .call::<ep::ConflictDiff>(

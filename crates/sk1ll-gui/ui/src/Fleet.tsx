@@ -9,14 +9,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from './toast';
 import { cn } from '@/lib/utils';
-import { useMutation, useResource } from './hooks';
+import { useMutation, type Resource } from './hooks';
 import { api } from './api';
-import { ago, shortSha, splitItem, statusLabels, statusOrder, time } from './model';
+import { ago, needsAttention, shortSha, splitItem, statusLabels, statusOrder, time } from './model';
 import { Action, Confirm, Details, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, SectionTitle, StatusBadge, When } from './shared';
 import { FleetAssignments } from './FleetAssignments';
 import { HarnessKindBadge } from './harnessKinds';
 import { JoinCodeButton, ownScope, scopeSummary } from './Settings';
-import type { MachineReport, MachineRow, MachineStatus } from './types';
+import type { FleetView, MachineReport, MachineRow, MachineStatus } from './types';
 
 const list = (values: string[] | undefined, none = 'None') => values?.length ? values.join(', ') : none;
 const statusColor: Record<MachineStatus, string> = { in_sync: 'bg-success', drafting: 'bg-drafting', behind: 'bg-info', conflict: 'bg-warning', blocked: 'bg-destructive', offline: 'bg-muted-foreground' };
@@ -61,10 +61,10 @@ function MachineDetails({ machine }: { machine: MachineRow }) {
     ...(report.push_refused ? [['Push refused', report.push_refused] as [string, ReactNode]] : []),
   ]} />;
 }
-export function Fleet({ revision, machineId, initialMachine, serverUrl = null, localReport, unmanaged = [], discovery, navigate, changed, live }: {
-  revision: number; machineId: string; initialMachine?: string; serverUrl?: string | null; localReport?: MachineReport; unmanaged?: { name: string }[]; discovery?: { loading: boolean; error: string }; navigate: (screen: 'Draft' | 'Conflicts' | 'Library' | 'Assignment matrix') => void; changed: () => void; live: boolean;
+export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = null, localReport, unmanaged = [], discovery, navigate, changed, live }: {
+  fleet: Resource<FleetView>; revision: number; machineId: string; initialMachine?: string; serverUrl?: string | null; localReport?: MachineReport; unmanaged?: { name: string }[]; discovery?: { loading: boolean; error: string }; navigate: (screen: 'Draft' | 'Conflicts' | 'Library' | 'Assignment matrix') => void; changed: () => void; live: boolean;
 }) {
-  const { data, error, loading, updatedAt } = useResource(api.fleet, revision);
+  const { data, error, loading, updatedAt } = fleet;
   const [filter, setFilter] = useState<'attention' | 'connected' | null>(null);
   const [selectedMachine, setSelectedMachine] = useState(initialMachine);
   const [open, setOpen] = useState<string[]>(initialMachine ? [initialMachine] : []);
@@ -73,7 +73,7 @@ export function Fleet({ revision, machineId, initialMachine, serverUrl = null, l
   const toggle = (id: string) => setOpen(value => value.includes(id) ? value.filter(v => v !== id) : [...value, id]);
   const machines = [...data?.machines ?? []]
     .sort((a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status) || a.id.localeCompare(b.id));
-  const attention = machines.filter(m => ['offline', 'blocked', 'conflict'].includes(m.status)).length;
+  const attention = machines.filter(needsAttention).length;
   const connected = machines.filter(m => m.connected).length;
   const health = healthOrder.map(status => ({ status, count: machines.filter(machine => machine.status === status).length }));
   const local = machines.find(machine => machine.id === machineId);
@@ -86,7 +86,7 @@ export function Fleet({ revision, machineId, initialMachine, serverUrl = null, l
   const pushNow = () => void push.run(api.push, value => { if (!value.pushed) throw new Error('Push did not reach the Server.'); toast({ title: 'Push complete' }); });
   // A selected Machine that was removed falls back to every Machine.
   useEffect(() => { if (data && selectedMachine && !data.machines.some(machine => machine.id === selectedMachine)) setSelectedMachine(undefined); }, [data, selectedMachine]);
-  const visible = machines.filter(machine => selectedMachine ? machine.id === selectedMachine : filter === 'attention' ? ['offline', 'blocked', 'conflict'].includes(machine.status) : filter === 'connected' ? machine.connected : true);
+  const visible = machines.filter(machine => selectedMachine ? machine.id === selectedMachine : filter === 'attention' ? needsAttention(machine) : filter === 'connected' ? machine.connected : true);
   useEffect(() => {
     const node = table.current;
     if (!node) return;

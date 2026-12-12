@@ -2,7 +2,7 @@
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
-import { checked, dialog, heading, isDisabled, launch, nav } from './harness';
+import { checked, dialog, heading, isDisabled, launch, nav, notify } from './harness';
 import type { MockDaemon } from '../dev/mock';
 import type { ServiceInfo } from '../types';
 
@@ -179,7 +179,7 @@ it('joins a Fleet: warns about plain HTTP, waits out the Daemon restart, then tu
   expect(daemon.sent('set_harness_assignment')).toEqual([{ harness: 'claude', enabled: true }, { harness: 'codex', enabled: true }]);
   expect(screen.queryByRole('button', { name: 'Leave everything off' })).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Continue' }));
-  await heading('Fleet');
+  await heading('Library');
 });
 
 it('joins with an Assignment copied from another Machine, skipping the starting Assignment', async () => {
@@ -188,7 +188,7 @@ it('joins with an Assignment copied from another Machine, skipping the starting 
   await user.type(screen.getByLabelText('Join code'), 'ONCE');
   await user.type(screen.getByLabelText('Copy Assignment from Machine'), 'laptop');
   await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
-  await heading('Fleet');
+  await heading('Library');
   expect(screen.queryByRole('button', { name: 'Turn everything on' })).toBeNull();
   expect(daemon.sent('join')[0]).toMatchObject({ request: { copy_from: 'laptop' } });
 });
@@ -250,6 +250,8 @@ it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: 
 it('leaves the restart screen once the incompatible Daemon stops answering', async () => {
   let calls = 0;
   launch('fleet', { setup: daemon => daemon.override('status', () => Promise.reject(calls++ ? { message: 'connection refused', unreachable: true } : mismatch)) });
+  await screen.findByText('Restart the Daemon');
+  await notify('daemon-connection', { reachable: false });
   expect(await screen.findByText('Daemon is not running')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Restart daemon' })).toBeNull();
 });
