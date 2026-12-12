@@ -24,6 +24,8 @@ export function useResource<T>(load: () => Promise<T>, revision: number, merge =
   }, [refresh, revision, enabled]);
   return { data, setData, error, loading, refresh, updatedAt };
 }
+export type Resource<T> = ReturnType<typeof useResource<T>>;
+
 export function useMutation(onSuccess?: () => void) {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');

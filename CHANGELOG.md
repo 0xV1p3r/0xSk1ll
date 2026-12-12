@@ -9,6 +9,12 @@ break compatibility.
 
 ### Changed
 
+- The desktop app opens on Library in both modes. Open a skill or rule and
+  expand **Where it’s used** to see each machine’s last sync, baseline,
+  local changes and conflicts. The Fleet badge counts machines needing attention.
+- Refresh ignores stale replies. Searching the Assignment log from a later page
+  waits for the new query before resetting the page.
+
 - On a standalone Machine, an Assignment change that sets what is already
   there does nothing, as it does at the Server: setting a new-items default to
   its current value no longer gives every item an explicit toggle, and clearing

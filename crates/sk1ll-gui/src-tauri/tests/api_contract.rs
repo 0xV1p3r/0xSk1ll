@@ -95,7 +95,7 @@ fn report() -> MachineReport {
         baseline: Some("9f3c2a17d4e1".into()),
         drafts: vec![item("skill:release-notes"), item("rule:style")],
         unpushed: vec![item("skill:release-notes")],
-        items: vec![ReportedItem { item: item("skill:deploy"), id: id("01J0DEPLOY") }],
+        items: vec![ReportedItem { placed_in: None, item: item("skill:deploy"), id: id("01J0DEPLOY") }],
         inventory_complete: false,
         inventory_error: Some("could not read ~/.codex/skills".into()),
         conflicts: vec![ConflictRef { item: item("skill:code-review"), harness: "codex".into() }],

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowDownToLine, BookOpen, FilePen, History, LayoutGrid, LoaderCircle, RefreshCw, Search, Server, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
@@ -24,8 +24,8 @@ import { Log } from './Log';
 import { Skills, type SkillsHandoff } from './Skills';
 import { canLeaveFile, type FileEditState } from './SkillFile';
 import { useResource } from './hooks';
-import { eventTopics } from './invalidation';
-import { plural, pullToast } from './model';
+import { allTopics, eventTopics, type Topic } from './invalidation';
+import { needsAttention, plural, pullToast } from './model';
 import { SyncDialog } from './SyncDialogs';
 import { Settings, ownScope } from './Settings';
 import { VersionNotices } from './VersionNotices';
@@ -40,15 +40,15 @@ const screens = {
   Fleet: { icon: Server, group: 'Fleet', description: 'Machines sharing this Baseline. Reports refresh live and every 15 seconds.' },
   'Assignment matrix': { icon: LayoutGrid, group: 'Fleet', description: 'Assignment takes effect immediately. Explicit toggles override a Harness default.' },
   'Assignment log': { icon: History, group: 'Fleet', description: 'Assignment log, newest first. Restore applies an entry\'s previous value and adds a new log entry.' },
-  Library: { icon: BookOpen, group: 'This Machine', description: 'Browse Personal Skills, Imports, Rules, and Unmanaged skills on this Machine.' },
-  Draft: { icon: FilePen, group: 'This Machine', description: 'This Machine\'s Draft is live in its Harnesses. Commit sends selected items to the Fleet Baseline.' },
-  Conflicts: { icon: TriangleAlert, group: 'This Machine', description: 'A Conflict is a Harness edit that differs from this Machine\'s Draft.' },
+  Library: { icon: BookOpen, group: 'This Machine', description: '' },
+  Draft: { icon: FilePen, group: 'This Machine', description: 'Commit saves your changes here and pushes them to the fleet when connected.' },
+  Conflicts: { icon: TriangleAlert, group: 'This Machine', description: 'Compare local edits and recovered files before deciding what to keep.' },
   Imports: { icon: ArrowDownToLine, group: 'This Machine', description: 'Available upstream updates. Review each update in the Draft before Commit.' },
   Settings: { icon: SettingsIcon, group: 'Settings', description: 'Harnesses, Fleet membership, and the Daemon connection for this Machine.' },
 } as const;
 type Screen = keyof typeof screens;
 const screenHash = (screen: Screen) => `#/${screen.toLowerCase().replaceAll(' ', '-')}`;
-export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as Screen[]).find(screen => screenHash(screen) === hash) ?? 'Fleet';
+export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as Screen[]).find(screen => screenHash(screen) === hash) ?? 'Library';
 const visibleScreens = (status: StatusView) => (Object.keys(screens) as Screen[]).filter(name => status.mode !== 'standalone' || (name !== 'Fleet' && name !== 'Assignment log'));
 const screenLabel = (name: Screen, status: StatusView) => status.mode === 'standalone' && name === 'Assignment matrix' ? 'Assignment' : name;
 const connectionLabel = (connection: StatusView['connection']) => { const text = connection.replaceAll('_', ' '); return text.charAt(0).toUpperCase() + text.slice(1); };
@@ -56,17 +56,25 @@ const sidebarKey = 'sk1ll-sidebar-open';
 function storedSidebar() {
   try { const value = localStorage.getItem(sidebarKey); return value === 'true' ? true : value === 'false' ? false : null; } catch { return null; }
 }
-export function AppSidebar({ screen, setScreen, status, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
+export function AppSidebar({ screen, setScreen, status, attention, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; attention: number; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
   const { isMobile, setOpenMobile } = useSidebar();
-  // Conflicts counts what the Fleet table counts for this Machine: Harness conflicts and recovered content holding a change.
-  const counts: Partial<Record<Screen, number>> = { Library: unmanagedCount, Draft: status.report.drafts.length, Conflicts: status.report.conflicts.length, Imports: importUpdates + importErrors };
+  const drafts = status.report.drafts.length, conflicts = status.report.conflicts.length;
+  const badges: Partial<Record<Screen, { count: number; label: string; warning?: boolean }>> = {
+    Fleet: { count: attention, label: attention === 1 ? '1 machine needs attention' : `${attention} machines need attention`, warning: true },
+    Library: { count: unmanagedCount, label: `${plural(unmanagedCount, 'Unmanaged skill')} to adopt` },
+    Draft: { count: drafts, label: plural(drafts, 'Draft item') },
+    Conflicts: { count: conflicts, label: `${plural(conflicts, 'Conflict')} to resolve`, warning: true },
+    Imports: { count: importUpdates + importErrors, warning: importErrors > 0,
+      label: [importUpdates && plural(importUpdates, 'Import update'), importErrors && plural(importErrors, 'failed check')].filter(Boolean).join(', ') },
+  };
   const item = (name: Screen) => {
     const Icon = screens[name].icon;
+    const badge = badges[name];
     return <SidebarMenuItem key={name}>
       <SidebarMenuButton isActive={screen === name} tooltip={screenLabel(name, status)} aria-current={screen === name ? 'page' : undefined}
         onClick={() => { if (isMobile) setOpenMobile(false); setScreen(name); }}><Icon /><span>{screenLabel(name, status)}</span></SidebarMenuButton>
-      {!!counts[name] && <span aria-hidden className={cn('pointer-events-none absolute top-1 right-1 hidden size-2 rounded-full group-data-[collapsible=icon]:block', name === 'Conflicts' || (name === 'Imports' && importErrors > 0) ? 'bg-warning' : 'bg-brand-ink')} />}
-      {!!counts[name] && <SidebarMenuBadge className={cn(name === 'Conflicts' || (name === 'Imports' && importErrors > 0) ? 'bg-warning/13 text-warning-foreground' : 'bg-brand-soft text-brand-ink')} aria-label={name === 'Library' ? `${counts[name]} Unmanaged skill${counts[name] === 1 ? '' : 's'} to adopt` : name === 'Conflicts' ? `${plural(status.report.conflicts.length, 'Conflict')} to resolve` : name === 'Imports' ? [importUpdates && plural(importUpdates, 'Import update'), importErrors && plural(importErrors, 'failed check')].filter(Boolean).join(', ') : plural(counts[name] ?? 0, 'Draft item')}>{counts[name]}</SidebarMenuBadge>}
+      {!!badge?.count && <span aria-hidden className={cn('pointer-events-none absolute top-1 right-1 hidden size-2 rounded-full group-data-[collapsible=icon]:block', badge.warning ? 'bg-warning' : 'bg-brand-ink')} />}
+      {!!badge?.count && <SidebarMenuBadge className={cn(badge.warning ? 'bg-warning/13 text-warning-foreground' : 'bg-brand-soft text-brand-ink')} aria-label={badge.label}>{badge.count}</SidebarMenuBadge>}
     </SidebarMenuItem>;
   };
   const group = (label: string) => visibleScreens(status).filter(name => (status.mode === 'standalone' && name === 'Assignment matrix' ? 'This Machine' : screens[name].group) === label);
@@ -77,7 +85,7 @@ export function AppSidebar({ screen, setScreen, status, unmanagedCount, importUp
         <span className="truncate font-mono text-[11px] text-muted-foreground">{status.machine_id}</span></div>
     </div></SidebarHeader>
     <SidebarContent><nav aria-label="Main navigation" className="contents">
-      {(status.mode === 'standalone' ? ['This Machine'] : ['Fleet', 'This Machine']).map(label => <SidebarGroup key={label}><SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">{label}</SidebarGroupLabel>
+      {(status.mode === 'standalone' ? ['This Machine'] : ['This Machine', 'Fleet']).map(label => <SidebarGroup key={label}><SidebarGroupLabel className="group-data-[collapsible=icon]:pointer-events-none">{label}</SidebarGroupLabel>
         <SidebarGroupContent><SidebarMenu>{group(label).map(item)}</SidebarMenu></SidebarGroupContent></SidebarGroup>)}
       <SidebarGroup className="mt-auto"><SidebarGroupContent><SidebarMenu>{item('Settings')}</SidebarMenu></SidebarGroupContent></SidebarGroup>
     </nav></SidebarContent>
@@ -109,11 +117,17 @@ export function App() {
   const [reachable, setReachable] = useState<boolean>();
   const [error, setError] = useState('');
   const [socket, setSocket] = useState('Default Daemon socket');
-  const [revisions, setRevisions] = useState({ status: 0, content: 0, imports: 0, fleet: 0, history: 0 });
-  const invalidate = useCallback((topics: (keyof typeof revisions)[]) => setRevisions(value => {
-    const next = { ...value }; topics.forEach(topic => next[topic]++); return next;
-  }), []);
-  const changed = useCallback(() => invalidate(['status', 'content', 'imports', 'fleet', 'history']), [invalidate]);
+  const [revisions, setRevisions] = useState({ content: 0, imports: 0, fleet: 0, history: 0 });
+  const requestStatus = useRef<(manual: boolean) => void>(() => {});
+  const invalidate = useCallback((topics: Topic[], manual = false) => {
+    if (topics.includes('status')) requestStatus.current(manual);
+    setRevisions(value => {
+      const next = { ...value };
+      for (const topic of topics) if (topic !== 'status') next[topic]++;
+      return next;
+    });
+  }, []);
+  const changed = useCallback(() => invalidate(allTopics), [invalidate]);
   const revision = revisions.content;
   const standalone = status?.mode === 'standalone';
   const screen = standalone && (requestedScreen === 'Fleet' || requestedScreen === 'Assignment log') ? 'Library' : requestedScreen;
@@ -124,7 +138,6 @@ export function App() {
   const setupDone = (result: SetupResult) => {
     showGettingStarted();
     if (result.joined) { setJoinedAt(Date.now()); setStartingAssignment(!result.copied); }
-    else void api.status().then(setStatus).catch(() => {});
     changed();
   };
   useEffect(() => {
@@ -144,15 +157,9 @@ export function App() {
   }, [ready, screen, reachable, apiMismatch, refreshSkills]);
   const imports = useResource(api.imports, revisions.imports, undefined, ready);
   const fleet = useResource(api.fleet, revisions.fleet, undefined, !!status && !standalone);
+  const refreshFleet = fleet.refresh;
+  const refreshImports = imports.refresh;
   const [refreshPending, setRefreshPending] = useState(false);
-  const refreshLock = useRef(false);
-  const refreshHeader = async () => {
-    if (refreshLock.current) return;
-    refreshLock.current = true; setRefreshPending(true); changed();
-    try { const [next] = await Promise.all([api.status(), new Promise(resolve => setTimeout(resolve, 350))]); setStatus(next); setReachable(true); setApiMismatch(''); setError(''); }
-    catch (e) { setError(errorMessage(e)); }
-    finally { refreshLock.current = false; setRefreshPending(false); }
-  };
   const runAction = async (action: () => Promise<{ title: string; description?: string; tone?: 'destructive' }>) => {
     try { toast(await action()); changed(); } catch (e) { toast({ title: 'Action failed', description: errorMessage(e), tone: 'destructive' }); }
   };
@@ -170,9 +177,11 @@ export function App() {
     setSkillsHandoff({});
     setScreen(next);
     window.location.hash = screenHash(next);
+    if (!standalone && (next === 'Fleet' || next === 'Assignment log' || next === 'Settings')) void refreshFleet();
+    if (next === 'Imports') void refreshImports();
     if (next === 'Library' && ready) void refreshSkills();
     return true;
-  }, [ready, refreshSkills]);
+  }, [ready, standalone, refreshSkills, refreshFleet, refreshImports]);
   useEffect(() => {
     const hashchange = () => { const next = screenFromHash(window.location.hash); if (next !== screen && !navigate(next)) window.history.replaceState(null, '', screenHash(screen)); };
     window.addEventListener('hashchange', hashchange);
@@ -201,31 +210,14 @@ export function App() {
   }, [screen]);
   useEffect(() => {
     let alive = true;
-    let refreshing = false;
-    let refreshAgain = false;
     let eventTimer: ReturnType<typeof setTimeout> | undefined;
-    const refresh = async () => {
-      if (refreshing) { refreshAgain = true; return; }
-      refreshing = true;
-      try {
-        const next = await api.status();
-        if (alive) { setStatus(next); setReachable(true); setApiMismatch(''); setError(''); }
-      } catch (e) {
-        if (alive) { const failure = e as CommandError; if (failure?.status === 426) setApiMismatch(errorMessage(e)); if (failure?.unreachable) { setReachable(false); setApiMismatch(''); } setError(errorMessage(e)); }
-      } finally {
-        refreshing = false;
-        if (alive && refreshAgain) { refreshAgain = false; void refresh(); }
-      }
-    };
-    const pending = new Set<keyof typeof revisions>();
-    const hint = (topics: (keyof typeof revisions)[]) => {
+    const pending = new Set<Topic>();
+    const hint = (topics: Topic[]) => {
       topics.forEach(topic => pending.add(topic));
-      if (eventTimer) clearTimeout(eventTimer);
-      eventTimer = setTimeout(() => { invalidate([...pending]); pending.clear(); }, 120);
+      if (eventTimer) return;
+      eventTimer = setTimeout(() => { eventTimer = undefined; invalidate([...pending]); pending.clear(); }, 120);
     };
     void api.connectionInfo().then(value => { if (alive) setSocket(value); }).catch(e => { if (alive) setError(errorMessage(e)); });
-    void refresh();
-    const pollStatus = setInterval(() => void refresh(), 5000);
     // History too: an open Assignment log has no other fallback for a missed fleet event.
     const pollFleet = setInterval(() => invalidate(['fleet', 'history']), 15000);
     const unlisteners: (() => void)[] = [];
@@ -234,27 +226,57 @@ export function App() {
       listen<DaemonConnection>('daemon-connection', event => {
         if (!alive) return;
         if (!event.payload.reachable) setError(event.payload.message ?? 'Daemon is unreachable');
-        hint(['status', 'content', 'imports', 'fleet', 'history']);
+        hint(allTopics);
       }),
     ];
     for (const subscription of subscriptions) {
       void subscription.then(unlisten => { if (alive) unlisteners.push(unlisten); else unlisten(); })
         .catch(e => { if (alive) setError(errorMessage(e)); });
     }
-    // Covers initial events emitted before React registered its listeners.
-    void refresh();
     return () => {
-      alive = false; clearInterval(pollStatus); clearInterval(pollFleet);
+      alive = false; clearInterval(pollFleet);
       if (eventTimer) clearTimeout(eventTimer);
       unlisteners.forEach(unlisten => unlisten());
     };
   }, [invalidate]);
   useEffect(() => {
-    // Local changes and explicit refreshes invalidate the machine header.
-    let alive = true;
-    void api.status().then(value => { if (alive) { setStatus(value); setReachable(true); } }).catch(() => {});
-    return () => { alive = false; };
-  }, [revisions.status]);
+    // Events queue one follow-up. Only an explicit Refresh supersedes an in-flight read.
+    let generation = 0;
+    let busy = false;
+    let queued = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const refresh = async (manual = false) => {
+      if (busy && !manual) { queued = true; return; }
+      clearTimeout(timer);
+      const current = ++generation;
+      busy = true;
+      queued = false;
+      try {
+        const next = await api.status();
+        if (current !== generation) return;
+        setStatus(next);
+        setReachable(true);
+        setApiMismatch('');
+        setError('');
+      } catch (e) {
+        if (current !== generation) return;
+        const failure = e as CommandError;
+        if (failure?.status === 426) setApiMismatch(errorMessage(e));
+        if (failure?.unreachable) { setReachable(false); setApiMismatch(''); }
+        setError(errorMessage(e));
+      } finally {
+        if (current === generation) {
+          busy = false;
+          setRefreshPending(false);
+          if (queued) void refresh();
+          else timer = setTimeout(refresh, 5000);
+        }
+      }
+    };
+    requestStatus.current = refresh;
+    void refresh();
+    return () => { generation++; clearTimeout(timer); };
+  }, []);
   const preserveEditor = fileEditState.current !== 'clean';
   const canLeaveForUpdate = () => canLeaveFile(fileEditState.current);
   if (apiMismatch && !preserveEditor) return <TooltipProvider><ConnectionPage socket={socket} error={apiMismatch} apiMismatch /></TooltipProvider>;
@@ -272,7 +294,7 @@ export function App() {
   const server = status.server_url?.replace(/^https?:\/\//, '').replace(/\/$/, '') || 'Server';
   return <ToastProvider><TooltipProvider><SidebarProvider open={sidebarOpen} onOpenChange={changeSidebar}>
     <a href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }} className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to content</a>
-    <AppSidebar screen={screen} setScreen={navigate} status={status} importUpdates={imports.data?.updates.length ?? 0} importErrors={imports.data?.errors.length ?? 0} unmanagedCount={skills.data?.filter(entry => entry.type === 'unmanaged').length ?? 0} />
+    <AppSidebar attention={fleet.data?.machines.filter(needsAttention).length ?? 0} screen={screen} setScreen={navigate} status={status} importUpdates={imports.data?.updates.length ?? 0} importErrors={imports.data?.errors.length ?? 0} unmanagedCount={skills.data?.filter(entry => entry.type === 'unmanaged').length ?? 0} />
     <SidebarInset className="min-w-0">
       <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
         <SidebarTrigger className="-ml-1 size-8" />
@@ -285,17 +307,17 @@ export function App() {
           <span className={cn('size-2 shrink-0 rounded-full', standalone || serverConnected ? 'bg-success' : 'bg-warning')} aria-hidden />
           <span className="hidden sm:inline">{serverConnected ? 'Connected' : connectionLabel(standalone ? 'standalone' : status.connection)}{serverConnected && status.assignment_revision != null && ` · rev ${status.assignment_revision}`}</span>
         </span>
-        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} onClick={() => void refreshHeader()} />}>
+        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} disabled={refreshPending} onClick={() => { setRefreshPending(true); invalidate(allTopics, true); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />
       </header>
-      <main data-library-search={skillsHandoff.search} id="main" tabIndex={-1} className="mx-auto flex w-full max-w-6xl min-w-0 flex-col gap-5 p-4 md:px-[18px] md:py-4">
+      <main data-library-search={skillsHandoff.search} id="main" tabIndex={-1} className="flex w-full min-w-0 flex-col gap-5 px-[18px] py-4">
         {preserveEditor && (reachable === false || apiMismatch) && <Alert role="status">
           {apiMismatch || 'Daemon disconnected. Your unsaved changes are still here. Reconnect before saving.'}
         </Alert>}
         <div className="flex flex-col gap-1"><div className="flex items-center gap-2"><h1 ref={heading} tabIndex={-1} className="rounded-sm text-2xl font-semibold tracking-tight outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">{screenLabel(screen, status)}</h1>
           {screen === 'Settings' && <Button className="ml-auto" size="sm" disabled={!canSync} onClick={() => setSyncOpen(true)}>Sync now</Button>}</div>
-          <p className="text-sm text-muted-foreground">{screen === 'Draft' && status.revoked ? "This Machine's Draft is private. The Daemon has stopped managing its Harnesses until this Machine rejoins." : screen === 'Draft' && status.awaiting_assignment ? "This Machine's Draft is private. Harnesses stay unchanged until the Server sends an Assignment." : standalone && screen === 'Draft' ? 'Commit saves selected Draft items to the local repository.' : standalone && screen === 'Settings' ? 'Harnesses, local repository, and Fleet membership for this Machine.' : screens[screen].description}</p></div>
+          {screens[screen].description && <p className="text-sm text-muted-foreground">{screen === 'Draft' && status.revoked ? "This Machine's Draft is private. The Daemon has stopped managing its Harnesses until this Machine rejoins." : screen === 'Draft' && status.awaiting_assignment ? "This Machine's Draft is private. Harnesses stay unchanged until the Server sends an Assignment." : standalone && screen === 'Draft' ? 'Commit saves selected Draft items to the local repository.' : standalone && screen === 'Settings' ? 'Harnesses, local repository, and Fleet membership for this Machine.' : screens[screen].description}</p>}</div>
         {status.revoked && <Notice title="Machine revoked" tone="destructive">This Machine was removed from the Fleet. The Daemon has stopped managing its Harnesses.
           <div><Button variant="outline" size="sm" className="mt-2" onClick={() => navigate('Settings')}>Rejoin in Settings</Button></div></Notice>}
         {status.awaiting_assignment && <Notice title="Awaiting Assignment">The Daemon has no Assignment snapshot. Harnesses are left alone until the Server sends one.</Notice>}
@@ -307,21 +329,24 @@ export function App() {
         <VersionNotices status={status} app={appVersion} update={<UpdateToServerRelease canLeave={canLeaveForUpdate} />} />
         <ErrorNotice error={error} />
         {conflict && (screen === 'Library' || screen === 'Draft') && <Alert variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5">
-          <TriangleAlert /><AlertTitle>This Machine has {status.report.conflicts.length === 1 ? 'a Conflict' : `${status.report.conflicts.length} Conflicts`}</AlertTitle>
-          <AlertDescription className="min-w-0 [overflow-wrap:anywhere]"><code className="font-mono">{conflict.item.replace(/^(skill|rule):/, '')}</code> was edited in {conflict.harness} after the last sync.</AlertDescription>
+          <TriangleAlert /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+            {status.report.conflicts.length === 1
+              ? <>Conflict in <code className="font-mono">{conflict.item.replace(/^(skill|rule):/, '')}</code></>
+              : `${status.report.conflicts.length} conflicts`}
+          </AlertTitle>
           <Button size="sm" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
         </Alert>}
         {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} status={status} entries={skills.data} machines={fleet.data?.machines.length} scope={ownScope(fleet.data, status.machine_id)}
           addImport={() => { navigate('Imports'); setOpenAdd(n => n + 1); }} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={() => navigate('Draft')} />}
-        {screen === 'Library' && <><ErrorNotice error={skills.error} />{skills.loading && !skills.data ? <Loading /> : <Skills fileEditState={fileEditState} handoff={skillsHandoff} connection={status.connection} entries={skills.data ?? []} revision={revision} changed={changed} reviewDraft={() => navigate('Draft')} assignment={(item, harness) => { navigate('Assignment matrix'); setMatrixTarget({ item, harness }); }} addImport={() => { navigate('Imports'); setOpenAdd(n => n + 1); }} />}</>}
-        {screen === 'Fleet' && <Fleet key={fleetTarget?.visit} initialMachine={fleetTarget?.id} serverUrl={status.server_url} revision={revision + revisions.fleet} machineId={status.machine_id} localReport={status.report} unmanaged={skills.data?.filter(entry => entry.type === 'unmanaged')} discovery={{ loading: !skills.data && skills.loading, error: skills.error }} navigate={next => { navigate(next); if (next === 'Library') setSkillsHandoff({ filter: 'unmanaged' }); }} changed={changed} live={status.connection === 'connected'} />}
+        {screen === 'Library' && <><ErrorNotice error={skills.error} />{skills.loading && !skills.data ? <Loading /> : <Skills fileEditState={fileEditState} handoff={skillsHandoff} status={status} fleet={fleet} entries={skills.data ?? []} revision={revision} changed={changed} reviewDraft={() => navigate('Draft')} assignment={(item, harness) => { navigate('Assignment matrix'); setMatrixTarget({ item, harness }); }} addImport={() => { navigate('Imports'); setOpenAdd(n => n + 1); }} />}</>}
+        {screen === 'Fleet' && <Fleet fleet={fleet} key={fleetTarget?.visit} initialMachine={fleetTarget?.id} serverUrl={status.server_url} revision={revision + revisions.fleet} machineId={status.machine_id} localReport={status.report} unmanaged={skills.data?.filter(entry => entry.type === 'unmanaged')} discovery={{ loading: !skills.data && skills.loading, error: skills.error }} navigate={next => { navigate(next); if (next === 'Library') setSkillsHandoff({ filter: 'unmanaged' }); }} changed={changed} live={status.connection === 'connected'} />}
         {screen === 'Assignment matrix' && <Matrix revision={revision + revisions.fleet} status={status} target={matrixTarget} openLog={() => navigate('Assignment log')} />}
         {screen === 'Draft' && <Draft revision={revision} status={status} changed={changed} />}
         {screen === 'Conflicts' && <Conflicts revision={revision} changed={changed} reviewDraft={() => navigate('Draft')} />}
-        {screen === 'Imports' && <Imports openAdd={openAdd} revision={revisions.imports} changed={changed} reviewDraft={() => navigate('Draft')} />}
-        {screen === 'Assignment log' && <Log fleetRevision={revisions.fleet} revision={revision + revisions.history} changed={changed} />}
-        {screen === 'Settings' && <Settings fleetRevision={revisions.fleet} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
+        {screen === 'Imports' && <Imports openAdd={openAdd} imports={imports} changed={changed} reviewDraft={() => navigate('Draft')} />}
+        {screen === 'Assignment log' && <Log fleet={fleet.data} revision={revision + revisions.history} changed={changed} />}
+        {screen === 'Settings' && <Settings fleet={fleet} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
       </main>
     </SidebarInset>
     {syncOpen && <SyncDialog onClose={() => setSyncOpen(false)} changed={changed} />}

@@ -11,29 +11,29 @@ toolchain_rustup_home=${RUSTUP_HOME:-$HOME/.rustup}
 cargo build -p sk1ll-server -p sk1ll-daemon
 build_dir=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')
 fleet_dir=$(mktemp -d "${TMPDIR:-/tmp}/sk1ll-fleet.XXXXXXXX")
-pids=()
 sessions=()
-session_alive() {
-  # Zombies cannot run hooks or touch files; their parent will reap them.
-  ps -eo sid=,stat= | awk -v sid="$1" '$1 == sid && $2 !~ /^Z/ { alive = 1 } END { exit !alive }'
-}
 cleanup() {
   trap - EXIT
   trap '' INT TERM
   # Git creates its own process groups. All of them still belong to the
   # Daemon/Server session, so signal sessions rather than only the launch group.
-  local sid attempt alive
-  for sid in "${sessions[@]}"; do pkill -TERM -s "$sid" 2>/dev/null || true; done
-  for ((attempt = 0; attempt < 50; attempt++)); do
-    alive=false
-    for sid in "${sessions[@]}"; do
-      if session_alive "$sid"; then alive=true; break; fi
-    done
-    if ! $alive; then break; fi
-    sleep 0.1
-  done
-  for sid in "${sessions[@]}"; do pkill -KILL -s "$sid" 2>/dev/null || true; done
-  for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+  local IFS=, pid
+  if (( ${#sessions[@]} )); then
+    pkill -TERM -s "${sessions[*]}" 2>/dev/null || true
+    # Charge process scans against the same five seconds as the sleeps.
+    python3 - "${sessions[*]}" <<'PYTHON' || true
+import subprocess, sys, time
+
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    states = subprocess.run(["ps", "-s", sys.argv[1], "-o", "stat="], capture_output=True).stdout.split()
+    if all(state.startswith(b"Z") for state in states):
+        break
+    time.sleep(0.1)
+PYTHON
+    pkill -KILL -s "${sessions[*]}" 2>/dev/null || true
+    for pid in "${sessions[@]}"; do wait "$pid" 2>/dev/null || true; done
+  fi
   rm -rf -- "$fleet_dir"
 }
 trap cleanup EXIT
@@ -54,7 +54,6 @@ machine_env() {
     RUST_LOG=info)
   if $background; then
     setsid "${isolated[@]}" "$@" &
-    pids+=("$!")
     sessions+=("$!")
   else
     "${isolated[@]}" "$@"
@@ -170,7 +169,6 @@ if [[ ${1:-} == --gui ]]; then
   (cd "$project_root/crates/sk1ll-gui/ui" && exec setsid env "${editor_env[@]}" HOME="$fleet_dir/gui" XDG_CONFIG_HOME="$fleet_dir/gui/config" \
     XDG_CACHE_HOME="$fleet_dir/gui/cache" XDG_DATA_HOME="$fleet_dir/gui/data" \
     CARGO_HOME="$toolchain_cargo_home" RUSTUP_HOME="$toolchain_rustup_home" pnpm tauri dev) &
-  pids+=("$!")
   sessions+=("$!")
 fi
 # Tests may pass an explicit command, e.g. scripts/dev-fleet.sh -- target/debug/sk1ll-gui.
@@ -178,5 +176,5 @@ if [[ ${1:-} == -- ]]; then
   shift
   gui_env "$@"
 else
-  wait "${pids[0]}"
+  wait "${sessions[0]}"
 fi

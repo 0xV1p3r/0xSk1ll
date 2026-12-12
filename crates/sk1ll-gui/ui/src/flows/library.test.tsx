@@ -157,7 +157,7 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
 
 it('discovers unmanaged skills on entry and while Library is open, without daemon events', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon, user } = launch('fleet');
+  const { daemon, user } = launch('fleet', { hash: '#/fleet' });
   await heading('Fleet');
   await screen.findByText('1 unmanaged skill · notes');
   const skill = daemon.content.find(entry => entry.type === 'unmanaged')!;
@@ -168,4 +168,46 @@ it('discovers unmanaged skills on entry and while Library is open, without daemo
   daemon.content.push({ ...skill, name: 'added-while-open' });
   await act(() => vi.advanceTimersByTimeAsync(15100));
   expect(await screen.findByRole('row', { name: 'View Unmanaged added-while-open' })).toBeTruthy();
+});
+
+it('opens on Library and matches placements by ID across renames, offline reports and reused names', async () => {
+  const { user, daemon } = launch('fleet', { setup: d => {
+    const [local, laptop, runner, build] = d.machines;
+    local.report!.items.find(i => i.id === 'id-deploy')!.placed_in = ['claude'];
+    laptop.report!.items = [{ id: 'id-deploy', item: 'skill:ship', placed_in: ['claude_2'] }];
+    laptop.report!.drafts = ['skill:ship'];
+    runner.report!.items = [{ id: 'id-deploy', item: 'skill:deploy' }];
+    build.report!.items = [{ id: 'another-id', item: 'skill:deploy', placed_in: ['wrong-tool'] }];
+  } });
+  await heading('Library');
+  await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
+  const detail = await dialog('deploy');
+  expect(detail.getByText('2 confirmed · 1 unknown at last sync')).toBeTruthy();
+  await user.click(detail.getByText('Where it’s used'));
+  const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
+  expect(row('workstation')).toContain('claude');
+  expect(row('workstation')).not.toContain('codex');
+  expect(row('laptop')).toMatch(/as ship.*Draft.*claude_2/);
+  expect(row('ci-runner')).toMatch(/Offline.*Unknown/);
+  expect(row('build-box')).toContain('Not in repo');
+  expect(detail.queryByText('wrong-tool')).toBeNull();
+  expect(daemon.sent('assignment')).toHaveLength(0);
+  await user.click(detail.getByRole('button', { name: 'Open in Assignment matrix' }));
+  await heading('Assignment matrix');
+});
+
+it('says when a Machine has no report or an incomplete one instead of guessing placements', async () => {
+  const { user } = launch('fleet', { setup: d => {
+    const [, laptop, runner] = d.machines;
+    laptop.report = { ...laptop.report!, inventory_complete: false, inventory_error: 'scan failed', items: [{ id: 'id-deploy', item: 'skill:deploy', placed_in: ['claude'] }] };
+    runner.report = null;
+  } });
+  await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
+  const detail = await dialog('deploy');
+  await user.click(detail.getByText('Where it’s used'));
+  const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
+  expect(detail.getByText(/2 unknown at last sync/)).toBeTruthy();
+  expect(row('laptop')).toContain('Report incomplete');
+  expect(row('laptop')).not.toContain('claude');
+  expect(row('ci-runner')).toMatch(/Offline.*No report yet/);
 });

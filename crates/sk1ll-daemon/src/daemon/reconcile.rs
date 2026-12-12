@@ -336,6 +336,7 @@ impl Daemon {
             }
         }
         let is_reviewed = reviewed.is_some();
+        let mut placements = None;
         let mut conflicts: Vec<ConflictRef> = Vec::new();
         let mut conflict_views: snapshot::Part<Vec<ConflictView>> = Ok(Vec::new());
         let snapshot = self.applied();
@@ -343,35 +344,42 @@ impl Daemon {
             && ids_ready
             && let Some(snap) = &snapshot
         {
-            let plan = |repo: &Repo| {
-                sync::plan_cached(repo, &harnesses, &snap.assignment, PlanOptions::default(), &self.hashes)
-            };
+            let opts = PlanOptions::default();
             let planned = reviewed.map(Ok).unwrap_or_else(|| {
                 Repo::open(&root).and_then(|repo| {
-                    let actions = plan(&repo)?;
-                    Ok((repo, actions.into_iter().map(|action| (action, None)).collect()))
+                    let sync::Plan { actions, targets } =
+                        sync::plan_with_targets(&repo, &harnesses, &snap.assignment, opts, Some(&self.hashes))?;
+                    Ok((repo, actions.into_iter().map(|action| (action, None)).collect(), targets))
                 })
             });
             match planned {
-                Ok((repo, actions)) => {
+                Ok((repo, actions, targets)) => {
+                    let mut complete = true;
                     for (action, digest) in &actions {
                         if action.kind == ActionKind::Conflict {
                             continue;
                         }
                         match sync::apply_reviewed(&repo, action, digest.as_deref()) {
                             Ok(()) if is_reviewed => outcome.completed.push(placement_view(action)),
-                            Ok(()) | Err(sk1ll_core::Error::Displaced { .. }) => {}
+                            Ok(()) => {}
+                            Err(sk1ll_core::Error::Displaced { .. }) => complete = false,
                             Err(sk1ll_core::Error::Changed(_)) if digest.is_some() => {
                                 outcome.changed = Some(placement_view(action));
                                 break;
                             }
-                            Err(e) => outcome.errors.push(format!("sync {}: {e}", action.dest.display())),
+                            Err(e) => {
+                                complete = false;
+                                outcome.errors.push(format!("sync {}: {e}", action.dest.display()));
+                            }
                         }
                     }
 
                     let remaining = if outcome.changed.is_some() {
-                        plan(&repo)?
+                        sync::plan_cached(&repo, &harnesses, &snap.assignment, opts, &self.hashes)?
                     } else {
+                        if complete {
+                            placements = Some(targets);
+                        }
                         actions.into_iter().map(|(action, _)| action).collect()
                     };
                     for action in remaining.iter().filter(|a| a.kind == ActionKind::Conflict) {
@@ -389,6 +397,15 @@ impl Daemon {
                 Err(e) => {
                     outcome.errors.push(format!("sync: {e}"));
                     conflict_views = Err(e.into());
+                }
+            }
+        }
+
+        // A conflict prevents placement. A copy in recovery does not.
+        if let Some(targets) = &mut placements {
+            for conflict in &conflicts {
+                if let Some((_, tools)) = targets.get_mut(&conflict.item) {
+                    tools.retain(|name| *name != conflict.harness);
                 }
             }
         }
@@ -414,6 +431,13 @@ impl Daemon {
             let previous = self.view.borrow().report.clone();
             report.drafts = previous.drafts;
             report.items = previous.items;
+        }
+        if report.inventory_complete
+            && let Some(mut targets) = placements
+        {
+            for entry in &mut report.items {
+                entry.placed_in = targets.remove(&entry.item).and_then(|(id, tools)| (id == entry.id).then_some(tools));
+            }
         }
         report.conflicts = conflicts;
         let awaiting = snapshot.is_none();
@@ -585,7 +609,7 @@ fn repo_inventory(root: &Path, harnesses: Vec<sk1ll_proto::ReportedHarness>) -> 
     let mut unassigned = Vec::new();
     for (item, id) in inventory.items {
         match id {
-            Some(id) => items.push(sk1ll_proto::ReportedItem { item, id }),
+            Some(id) => items.push(sk1ll_proto::ReportedItem { placed_in: None, item, id }),
             None => unassigned.push(item.to_string()),
         }
     }

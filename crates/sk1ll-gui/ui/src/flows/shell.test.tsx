@@ -6,7 +6,7 @@ import { dialog, heading, launch, nav, notify } from './harness';
 
 it('closes the theme menu on selection and keeps the selected theme', async () => {
   const { user } = launch('fleet');
-  await heading('Fleet');
+  await heading('Library');
   const trigger = screen.getByRole('button', { name: 'Toggle theme' });
   await user.click(trigger);
   await user.click(await screen.findByRole('menuitemradio', { name: 'Dark' }));
@@ -37,16 +37,17 @@ it('keeps a standalone Machine to its own screens and never asks for Fleet data,
   for (const cmd of ['fleet', 'log', 'log_facets']) expect(daemon.sent(cmd)).toEqual([]);
 });
 
-it('opens the screen named in the address, the Fleet otherwise, and moves focus to each screen it goes to', async () => {
+it('opens the screen named in the address, the Library otherwise, and moves focus to each screen it goes to', async () => {
   const draft = launch('fleet', { hash: '#/draft' });
   await heading('Draft');
   draft.view.unmount();
   const { user } = launch('fleet', { hash: '#/unknown' });
-  await heading('Fleet');
-  await user.click(nav().getByRole('button', { name: 'Library' }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Library', level: 1 })));
-  expect(window.location.hash).toBe('#/library');
-  expect(nav().getByRole('button', { name: 'Library' }).getAttribute('aria-current')).toBe('page');
+  await heading('Library');
+  expect(await nav().findByLabelText('3 machines need attention')).toBeTruthy();
+  await user.click(nav().getByRole('button', { name: 'Fleet' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Fleet', level: 1 })));
+  expect(window.location.hash).toBe('#/fleet');
+  expect(nav().getByRole('button', { name: 'Fleet' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('jumps anywhere from the command palette, matching every word in any order, and gives focus back when dismissed', async () => {
@@ -119,4 +120,52 @@ it('refreshes what each Daemon notification touches and leaves the rest alone', 
   await refreshed('assignment', ['skills', 'fleet']);
   await refreshed('status', ['skills']);
   await refreshed('daemon-connection', ['skills', 'imports', 'fleet'], { reachable: true, message: null, retry_in_ms: 0 });
+});
+
+it('reads status once on startup and once per Refresh, even if clicked again while waiting', async () => {
+  const { daemon, user } = launch('standalone');
+  await heading('Library');
+  const startup = daemon.sent('status').length;
+  let respond!: () => void;
+  daemon.override('status', () => new Promise(resolve => { respond = () => resolve(daemon.status); }));
+  const refresh = screen.getByRole('button', { name: 'Refresh' });
+  await user.click(refresh);
+  await user.click(refresh);
+  expect(refresh.getAttribute('aria-busy')).toBe('true');
+  await act(async () => respond());
+  await waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'));
+  expect([startup, daemon.sent('status').length - startup]).toEqual([1, 1]);
+});
+
+it('ignores a late poll after Refresh has reported a disconnect', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { daemon, user } = launch('standalone');
+  await heading('Library');
+  let respond!: () => void;
+  daemon.override('status', () => new Promise(resolve => { respond = () => resolve(daemon.status); }));
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  daemon.override('status', () => Promise.reject({ unreachable: true, message: 'connection refused' }));
+  await user.click(screen.getByRole('button', { name: 'Refresh' }));
+  await act(async () => respond());
+  expect(screen.queryByRole('heading', { name: 'Library' })).toBeNull();
+  expect(screen.getByText('Daemon is not running')).toBeTruthy();
+});
+
+it.each(['Fleet', 'Assignment log', 'Settings', 'Imports'])('shares one fleet and imports read with the sidebar on %s', async name => {
+  const { daemon } = launch('fleet', { hash: '#/' + name.toLowerCase().replaceAll(' ', '-') });
+  await heading(name);
+  for (const command of ['fleet', 'imports']) expect(daemon.sent(command)).toHaveLength(1);
+});
+
+it('finishes a slow status read and queues one more during a stream of events', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { daemon } = launch('standalone', { setup: d => {
+    d.override('status', () => new Promise(resolve => setTimeout(() => resolve(d.status), 1000)));
+  } });
+  for (let i = 0; i < 6; i++) {
+    await notify('status');
+    await act(() => vi.advanceTimersByTimeAsync(250));
+  }
+  expect(daemon.sent('status')).toHaveLength(2);
+  expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeTruthy();
 });

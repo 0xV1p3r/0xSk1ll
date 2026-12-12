@@ -2,7 +2,7 @@
 // the UI flow tests (`src/flows`), which drive the real App against it.
 import { mockIPC } from '@tauri-apps/api/mocks';
 import type * as T from '../types';
-import { harnessOf, own, uniformHarness } from '../model';
+import { cellState, harnessOf, own, uniformHarness } from '../model';
 
 export interface MockOptions {
   // Multiplies every simulated Daemon latency; tests pass 0.
@@ -92,7 +92,6 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     { item: 'rule:style', id: 'id-style', in_baseline: true, draft: 'modified', unpushed: false, description: 'House code style rules shared by every Harness.' },
     { item: 'rule:security', id: 'id-security', in_baseline: true, draft: null, unpushed: false, description: null },
   ];
-  local.items = items.flatMap(({ item, id }) => id == null ? [] : [{ item, id }]);
   let nextId = 0;
   const newId = () => `new-${++nextId}`;
   const content: T.ContentEntry[] = empty ? [] : [
@@ -117,6 +116,26 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     'ci-runner': { revision: 9, new_harnesses_default: standalone, harnesses: { codex: harness({}, {}) } },
     'build-box': { revision: 5, new_harnesses_default: standalone, harnesses: { claude: harness(), codex: harness() } },
   };
+  function syncPlacements(machine: T.MachineRow) {
+    const report = machine.report;
+    if (!report) return;
+    for (const entry of report.items) {
+      const enabled = report.harnesses.map(h => h.name).filter(h => cellState(assignments[machine.id], h, entry.item, entry.id).enabled);
+      entry.placed_in = enabled.filter(h => !report.conflicts.some(c => c.item === entry.item && c.harness === h));
+      const skill = report === local && content.find(c => c.id === entry.id);
+      if (skill) skill.enabled_harnesses = enabled;
+    }
+  }
+  function assignmentChanged(id: string) {
+    assignments[id].revision++;
+    const machine = machines.find(m => m.id === id);
+    if (machine?.connected) syncPlacements(machine);
+  }
+  for (const machine of machines) {
+    machine.report!.items = items.flatMap(({ item, id, in_baseline }) =>
+      id && (in_baseline || machine.report === local) ? [{ item, id }] : []);
+    syncPlacements(machine);
+  }
   const draft: T.DraftEntry[] = empty ? [] : [
     { item: 'skill:release-notes', change: 'added', paths: ['skills/release-notes/SKILL.md'], fingerprint: 'a1' },
     { item: 'rule:style', change: 'modified', paths: ['rules/style.md'], fingerprint: 'b2' },
@@ -386,7 +405,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'check_imports': imports.checked_at = Math.floor(Date.now() / 1000); return delay(imports);
       case 'status': return delay(status, 60);
       case 'fleet':
-        local.items = items.flatMap(({ item, id, draft }) => id == null || draft === 'deleted' ? [] : [{ item, id }]);
+        local.items = items.flatMap(({ item, id, draft }) => id == null || draft === 'deleted' ? [] : [local.items.find(i => i.id === id && i.item === item) ?? { item, id }]);
         return delay({ baseline: '9f3c2a17d4e1', machines: empty ? machines.slice(0, 1) : machines });
       case 'items': return delay(items);
       case 'skills': return delay(structuredClone(content));
@@ -438,7 +457,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         for (const toggles of [h.skills, h.rules]) {
           for (const id of Object.keys(toggles)) toggles[id] = enabled;
         }
-        snapshot.revision++;
+        assignmentChanged(status.machine_id);
         const { revision, ...assignment } = snapshot;
         return delay({ revision, assignment: structuredClone(assignment), entries: [] });
       }
@@ -456,7 +475,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           return { ...orphan, id: (log[0]?.id ?? 0) + i + 1, at: now, author: status.machine_id,
             before, after: null, cause: { type: 'orphan_pruned' } };
         });
-        for (const machine of changed) assignments[machine].revision++;
+        for (const machine of changed) assignmentChanged(machine);
         log.unshift(...[...entries].reverse());
         return delay({ entries });
       }
@@ -508,7 +527,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           changes: entries.map(({ harness, kind, item_id, name, before, after }) => ({ harness, kind, item_id: item_id ?? undefined, name: name ?? undefined, before, after })) } satisfies T.AssignmentCopyPreview);
         target.harnesses = next;
         if (entries.length) {
-          target.revision++;
+          assignmentChanged(a.machine as string);
           log.unshift(...entries.slice().reverse());
           for (const entry of entries) copied.add(entry.id);
         }
@@ -524,7 +543,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const existing = existingFor(a.machine as string);
         let changed = false;
         for (const change of changes) changed = applyChange(snapshot, change, existing) !== undefined || changed;
-        if (changed) snapshot.revision++;
+        if (changed) assignmentChanged(a.machine as string);
         const { revision, ...assignment } = snapshot;
         return delay({ revision, assignment: structuredClone(assignment), entries: [] }, 400);
       }
@@ -631,6 +650,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         } else if (change.op === 'remove' && index >= 0 && !setupHarnesses[index].preset) setupHarnesses.splice(index, 1);
         else if (index >= 0) Object.assign(setupHarnesses[index], change.op === 'remove' ? { configured: false, enabled: setupHarnesses[index].installed } : { enabled: change.op === 'enable', configured: true, available: change.op === 'enable' ? false : setupHarnesses[index].available });
         local.harnesses = setupHarnesses.filter(h => h.enabled).map(h => ({ name: h.name, kind: h.harness.kind }));
+        syncPlacements(machines[0]);
         if (cmd === 'take_out_harness')
           return delay({ applied: true, taken_out: preview.placed.filter(p => p.kind === 'remove'), harnesses: setupHarnesses, errors: [] } satisfies T.HarnessTakenOut, 600);
         return delay({ harnesses: setupHarnesses, errors: [] }, 600);
@@ -698,7 +718,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           return Promise.reject({ status: 409, message: `log entry ${entry.id} has no earlier value to restore` });
         applyChange(snapshot, { harness: entry.harness, kind: entry.kind, item_id: entry.item_id ?? undefined, enabled: entry.before },
           copied.has(entry.id) ? [] : existingFor(entry.machine));
-        snapshot.revision++;
+        assignmentChanged(entry.machine);
         const restored: T.LogEntry = { ...entry, id: Math.max(...log.map(e => e.id)) + 1, at: Math.floor(Date.now() / 1000), author: status.machine_id,
           before: entry.after, after: entry.before, cause: { type: 'undo', entry: entry.id } };
         log.unshift(restored);

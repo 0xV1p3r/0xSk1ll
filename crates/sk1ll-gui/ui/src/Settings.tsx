@@ -13,7 +13,7 @@ import { toast } from './toast';
 import { InstructionsDialog } from './SyncDialogs';
 import { HarnessPanel, Path } from './HarnessSettings';
 import { api } from './api';
-import { useMutation, useResource } from './hooks';
+import { useMutation, useResource, type Resource } from './hooks';
 import { Action, Details, ErrorNotice, Loading, Pending, Panel, PanelToolbar, SectionTitle, When } from './shared';
 import type { FleetView, JoinCode, Scope, StatusView } from './types';
 
@@ -62,8 +62,8 @@ export function JoinCodeButton({ label, serverUrl, variant = 'outline', scope: o
       </DialogContent></Dialog>
   </div>;
 }
-export function Settings({ revision, fleetRevision = revision, status, socket, changed, canLeave = () => true }: {
-  status: StatusView; socket: string; fleetRevision?: number; revision: number; changed: () => void;
+export function Settings({ revision, fleet, status, socket, changed, canLeave = () => true }: {
+  status: StatusView; socket: string; fleet: Resource<FleetView>; revision: number; changed: () => void;
   // False keeps unsaved Library edits (an app update relaunches).
   canLeave?: () => boolean;
 }) {
@@ -78,7 +78,6 @@ export function Settings({ revision, fleetRevision = revision, status, socket, c
     ['Socket', socket], ['Assignment revision', status.assignment_revision],
   ];
   if (status.auth_rejected_since !== null) diagnostics.push(['Auth rejected since', time(status.auth_rejected_since)]);
-  const fleet = useResource(api.fleet, fleetRevision, undefined, !standalone);
   const saveEditor = useMutation();
   const notifications = useResource(api.notificationsEnabled, revision);
   const saveNotifications = useMutation();

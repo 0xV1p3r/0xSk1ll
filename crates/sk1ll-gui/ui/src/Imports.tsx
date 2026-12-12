@@ -2,14 +2,14 @@ import { useCallback, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import type { ImportUpdate } from './types';
+import type { ImportsView, ImportUpdate } from './types';
 import { Check, CircleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from './toast';
 import { api, errorMessage, errorStatus } from './api';
 import { AddImport } from './AddImport';
-import { useResource } from './hooks';
+import { useResource, type Resource } from './hooks';
 import { Action, Confirm, ErrorNotice, Loading, Nothing, Panel, PanelToolbar, SectionTitle, When } from './shared';
 import { InDraft } from './Conflicts';
 import { shortSha } from './model';
@@ -34,8 +34,8 @@ function UpstreamChanges({ update }: { update: ImportUpdate }) {
   </Collapsible>;
 }
 
-export function Imports({ revision, changed, reviewDraft, openAdd = false }: { revision: number; changed: () => void; reviewDraft: () => void; openAdd?: boolean | number }) {
-  const { data, setData, error, loading } = useResource(api.imports, revision);
+export function Imports({ imports, changed, reviewDraft, openAdd = false }: { imports: Resource<ImportsView>; changed: () => void; reviewDraft: () => void; openAdd?: boolean | number }) {
+  const { data, setData, error, loading } = imports;
   const [updated, setUpdated] = useState<string>();
   const [refused, setRefused] = useState<Record<string, string>>({});
   const [batchPending, setBatchPending] = useState(false);

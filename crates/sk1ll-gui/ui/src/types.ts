@@ -7,7 +7,7 @@ export type Connection = 'connecting' | 'connected' | 'offline' | 'auth_rejected
 // The Server's release and protocol, from the headers of its last handshake response.
 export interface ServerVersion { version: string | null; protocol: number | null }
 export interface MachineReport {
-  seq: number; items: { item: ItemRef; id: ItemId }[];
+  seq: number; items: { item: ItemRef; id: ItemId; placed_in?: string[] }[];
   inventory_complete?: boolean; inventory_error?: string;
   baseline: string | null; drafts: ItemRef[]; unpushed: ItemRef[];
   // `kind`: the preset a Harness is, or is an instance of (`claude` for a second Claude Code config directory); null for a custom one.

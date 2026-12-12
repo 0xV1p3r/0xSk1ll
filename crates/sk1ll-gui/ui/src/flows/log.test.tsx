@@ -29,9 +29,12 @@ it('pages through the log, filters it on the Server, and starts again from the n
   expect(daemon.sent('log').at(-1)).toEqual({ query: { before: 51, limit: 50, machine: '', harness: '', author: '', item: '' } });
 
   // A typed search holds paging until it applies, so a cursor from the old results is never reused.
+  const newer = screen.getByRole('button', { name: /Newer/ });
+  expect(isDisabled(newer)).toBe(false);
   await user.click(screen.getByLabelText('Search items'));
   await user.paste('missing');
-  expect(isDisabled(screen.getByRole('button', { name: /Older/ }))).toBe(true);
+  expect(isDisabled(newer)).toBe(true);
+  expect(daemon.sent('log')).toHaveLength(2);
   expect(await screen.findByText('No entries match these filters')).toBeTruthy();
   expect(daemon.sent('log').at(-1)).toEqual({ query: { before: undefined, limit: 50, machine: '', harness: '', author: '', item: 'missing' } });
   expect(screen.queryByText('Page 2')).toBeNull();

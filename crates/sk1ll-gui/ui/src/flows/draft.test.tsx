@@ -82,8 +82,8 @@ it('restores only the reviewed items, even when an edit or a new item arrives wh
   await user.click(restore.getByRole('button', { name: 'Restore all' }));
 
   await waitFor(() => expect(daemon.sent('restore')).toEqual([{ request: { items: ['skill:release-notes', 'rule:style'], all: false } }]));
-  await screen.findByRole('checkbox', { name: 'Select skill:new' });
-  expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull();
+  await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull());
+  expect(screen.getByRole('checkbox', { name: 'Select skill:new' })).toBeTruthy();
   // Arriving items join the selection until the selection is changed by hand.
   expect(screen.getByRole('button', { name: 'Commit (1)' })).toBeTruthy();
   await user.click(screen.getByRole('checkbox', { name: 'Select skill:new' }));
@@ -106,7 +106,9 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
   expect(screen.getByText("The new Baseline also changes style, release-notes, deploy in this Machine's Draft.")).toBeTruthy();
   // Restore takes the Baseline instead, for items that are in this Draft.
   expect(isDisabled(clashes.getByRole('button', { name: 'Restore skill:deploy' }))).toBe(true);
-  await user.click(clashes.getByRole('button', { name: 'Restore rule:style' }));
+  const restore = clashes.getByRole('button', { name: 'Restore rule:style' });
+  await waitFor(() => expect(isDisabled(restore)).toBe(false));
+  await user.click(restore);
   await dialog('Restore 1 selected item?');
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
