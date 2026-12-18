@@ -570,14 +570,14 @@ impl Stamp {
 
 /// The parts of `meta` a [`Stamp`] compares, and the entry's latest mtime or
 /// ctime (none for a directory).
-fn stat_of(meta: &fs::Metadata) -> (Vec<u8>, i128) {
+fn stat_of(meta: &walkdir::Metadata) -> (Vec<u8>, i128) {
     let nanos = |t: std::io::Result<std::time::SystemTime>| {
         t.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos() as i128)
     };
     let mut out = Vec::with_capacity(64);
     #[cfg(unix)]
     let changed = {
-        use std::os::unix::fs::MetadataExt;
+        use walkdir::os::unix::MetadataExt;
         for n in [meta.dev(), meta.ino(), u64::from(meta.mode()), u64::from(meta.uid()), u64::from(meta.gid())] {
             out.extend_from_slice(&n.to_le_bytes());
         }
