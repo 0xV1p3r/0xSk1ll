@@ -1,0 +1,3 @@
+# Rust comes from rustup via rust-toolchain.toml.
+[tools]
+node = "24"   # matches CI
