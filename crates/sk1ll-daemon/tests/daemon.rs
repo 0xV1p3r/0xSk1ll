@@ -65,11 +65,10 @@ impl MachineExt for DaemonMachine {
         std::fs::read_to_string(self.skills().join(name).join("SKILL.md")).ok()
     }
 
-    /// Commits every draft item, once the Draft shows an edit made just
-    /// before: while an engine operation runs, readers answer from the
-    /// Snapshot of the last reconcile.
+    /// Commits every draft item. Reads the Draft fresh: the last Snapshot may
+    /// have been taken between two edits made just before, and list only one.
     async fn commit_all(&self) -> CommitResponse {
-        let draft = eventually(|| async { Some(self.client.draft().await.unwrap()).filter(|d| !d.is_empty()) }).await;
+        let draft = self.client.draft_fresh().await.unwrap();
         let items = draft.into_iter().map(|d| d.item.to_string()).collect();
         self.client.call::<ep::Commit>((), &CommitRequest { items, ..Default::default() }).await.unwrap()
     }
