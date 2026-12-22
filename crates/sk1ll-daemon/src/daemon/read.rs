@@ -138,11 +138,12 @@ impl Daemon {
                 let path = format!("{directory}/{name}/SKILL.md");
                 let text = if value.draft.is_some() {
                     use std::io::Read;
-                    let mut text = String::new();
+                    let mut text = Vec::new();
                     std::fs::File::open(root.join(&path))
                         .ok()
-                        .and_then(|file| file.take(DESCRIPTION_CAP as u64).read_to_string(&mut text).ok())
-                        .map(|_| text)
+                        .and_then(|file| file.take(DESCRIPTION_CAP as u64).read_to_end(&mut text).ok())
+                        // The cap may cut a character in two.
+                        .map(|_| String::from_utf8_lossy(&text).into_owned())
                 } else {
                     let revision = if value.unpushed { head.as_ref() } else { baseline.as_ref() };
                     revision
@@ -150,7 +151,7 @@ impl Daemon {
                         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                 };
                 if let Some(text) = text {
-                    value.description = skill_description(&text);
+                    value.description = sk1ll_core::skill::frontmatter_field(&text, "description");
                     break;
                 }
             }
@@ -423,16 +424,4 @@ pub(super) fn parse_batch(mut out: &[u8], count: usize, cap: usize) -> Vec<Optio
         out = &out[size + 1..];
     }
     contents
-}
-
-pub(super) fn skill_description(text: &str) -> Option<String> {
-    let mut lines = text.lines();
-    if lines.next()?.trim() != "---" {
-        return None;
-    }
-    lines
-        .take_while(|line| line.trim() != "---")
-        .find_map(|line| line.strip_prefix("description:").map(str::trim))
-        .filter(|description| !description.is_empty() && !matches!(*description, "|" | ">"))
-        .map(|description| description.trim_matches(['\"', '\'']).to_string())
 }

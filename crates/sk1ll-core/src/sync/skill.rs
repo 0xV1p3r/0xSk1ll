@@ -475,7 +475,7 @@ pub(crate) fn copy_into_repo(
         let copied = crate::hash::copied_exclusion(origin == Origin::Personal);
         let (payload, ()) = crate::hash::read_payload_without(src, copied, || copy_dir(src, &stage, exclude))?;
         if let Some(id) = &id {
-            crate::config_file::write_new(&stage.join(ID_FILE), format!("{id}\n").as_bytes())?;
+            crate::config_file::write_new(&stage.join(ID_FILE), format!("{id}\n").as_bytes(), None)?;
         } else if preserve {
             copy_excluded(dest, &stage, exclude)?;
         }

@@ -138,7 +138,7 @@ endpoints! {
     ResolveImport: POST "/imports/resolve", (), ResolveImportRequest => ResolvedSource;
     AddImport: POST "/imports/add", (), AddImportRequest => ImportUpdated;
     /// Updates one import or all.
-    UpdateImports: POST "/imports/update", (), UpdateImportsRequest => Vec<ImportUpdated>;
+    UpdateImports: POST "/imports/update", (), UpdateImportsRequest => ImportsUpdated;
     RemoveImport: POST "/imports/remove", (), ImportName => ();
     Fork: POST "/imports/fork", (), ImportName => ();
     RenderInstructions: GET "/harnesses/{name}/render", &'a str, () => Vec<InstructionPreview>;

@@ -9,9 +9,9 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { toast } from './toast';
-import { api } from './api';
+import { api, errorMessage } from './api';
 import { useMutation, useResource } from './hooks';
-import { itemNames, plural, pullToast, splitItem } from './model';
+import { itemNames, plural, pullToast, pushToast, splitItem } from './model';
 import { Action, ChangeBadge, DiffView, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar, Pending } from './shared';
 import { captureReview, confirmReview, loadDraft, reconcileReview, type DraftReview } from './draftReview';
 import type { DraftEntry, CommitResponse, PullKeepResult, PullResult, StatusView } from './types';
@@ -69,7 +69,7 @@ export function Draft({ revision, status, changed }: { revision: number; status:
   const mutation = useMutation(changed);
   const prefill = useMutation();
   const push = useMutation(changed);
-  const pushNow = () => void push.run(api.push, value => { if (!value.pushed) throw new Error('Push did not reach the Server.'); setResult(previous => previous && { ...previous, pushed: true, push_error: null }); toast({ title: 'Push complete' }); });
+  const pushNow = () => void push.run(api.push, value => { setResult(previous => previous && { ...previous, pushed: true, push_error: null }); toast(pushToast(value)); });
   // Latch changes across refreshes, even if an item later returns to its reviewed content.
   useEffect(() => {
     if (!data) return;
@@ -82,8 +82,8 @@ export function Draft({ revision, status, changed }: { revision: number; status:
   const reviewDisabled = loading || !!error || mutation.pending;
   const items = (selectionTouched.current ? selected : data?.map(entry => entry.item) ?? []).filter(item => data?.some(d => d.item === item));
   const all = !!data?.length && items.length === data.length;
-  const blocked = status.report.blocked || status.report.clashes.length > 0 || pull?.state === 'blocked';
-  const clashes = pull?.state === 'blocked' ? pull.items : status.report.clashes;
+  const blocked = status.report.blocked || status.report.clashes.length > 0;
+  const clashes = status.report.clashes;
   const keepNames = itemNames(keep?.all ? clashes : keep?.items ?? []);
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
   const pullAction = noOrigin ? <Button variant="outline" disabled>Pull</Button> : <Action label="Pull Baseline" action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
@@ -154,7 +154,7 @@ export function Draft({ revision, status, changed }: { revision: number; status:
           <Button variant="outline" disabled={mutation.pending} onClick={() => setCommit(undefined)}>Cancel</Button>
           <Button disabled={!commit?.message.trim() || !commitReview?.items.length || !!commitReview.changes.length || reviewDisabled} onClick={() => {
             if (commit && commitReview && !commitReview.changes.length && !reviewDisabled) void mutation.run(
-              async () => { const value = await api.commit({ items: commitReview.items, message: commit.message }); if (standalone && status.has_origin && pushAfterCommit) { try { const pushed = await api.push(); return { ...value, pushed: pushed.pushed, push_error: pushed.pushed ? null : 'Push did not reach origin.' }; } catch (e) { return { ...value, push_error: String(e) }; } } return value; }, value => {
+              async () => { const value = await api.commit({ items: commitReview.items, message: commit.message }); if (standalone && status.has_origin && pushAfterCommit) { try { await api.push(); return { ...value, pushed: true, push_error: null }; } catch (e) { return { ...value, push_error: errorMessage(e) }; } } return value; }, value => {
               toast({ title: 'Commit complete' }); setResult(value); selectionTouched.current = true; setSelected([]); setCommit(undefined);
             });
           }}><Pending pending={mutation.pending}>Commit</Pending></Button>

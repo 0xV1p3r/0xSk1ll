@@ -170,6 +170,9 @@ pub(crate) struct Daemon {
     /// What the daemon is doing. Never held across network I/O; the lock
     /// order is the engine mutex, then this, then the view.
     lifecycle: Mutex<Lifecycle>,
+    /// What the last reconcile failed at, to take back from the status once
+    /// one is clean. Locked briefly, after any of the others.
+    sync_error: Mutex<Option<String>>,
     /// One git network operation on the repo at a time (clone, fetch, push):
     /// they run without the engine mutex, and git refuses concurrent ref
     /// updates.
@@ -316,6 +319,7 @@ impl Daemon {
             applied: RwLock::new(snapshot.map(Arc::new)),
             snapshot: watch::channel(Snapshot::initial()).0,
             lifecycle: Mutex::new(lifecycle),
+            sync_error: Mutex::default(),
             net: tokio::sync::Mutex::new(()),
             assignment_writes: tokio::sync::Mutex::new(()),
             harness_changes: tokio::sync::Mutex::new(()),
@@ -664,6 +668,12 @@ impl Daemon {
         let e = crate::auth::redact(&e.to_string());
         tracing::warn!("{e}");
         self.update(|v| v.last_error = Some(e));
+    }
+
+    /// An error of a reconcile, which the next clean one takes back.
+    pub(crate) fn set_sync_error(&self, e: impl ToString) {
+        *lock(&self.sync_error) = Some(crate::auth::redact(&e.to_string()));
+        self.set_error(e);
     }
 
     // -----------------------------------------------------------------------

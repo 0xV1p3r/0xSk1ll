@@ -25,7 +25,7 @@ import { Skills, type SkillsHandoff } from './Skills';
 import { canLeaveFile, type FileEditState } from './SkillFile';
 import { useResource } from './hooks';
 import { allTopics, eventTopics, type Topic } from './invalidation';
-import { needsAttention, plural, pullToast } from './model';
+import { needsAttention, plural, pullToast, pushToast } from './model';
 import { SyncDialog } from './SyncDialogs';
 import { Settings, ownScope } from './Settings';
 import { VersionNotices } from './VersionNotices';
@@ -354,7 +354,7 @@ export function App() {
       ...visibleScreens(status).map(name => ({ id: `screen-${name.replaceAll(' ', '-')}`, label: `Go to: ${screenLabel(name, status)}`, select: () => navigate(name) })),
       ...(!standalone ? fleet.data?.machines ?? [] : []).map(machine => ({ id: `machine-${machine.id}`, label: `Machine: ${machine.id}`, select: () => navigate('Fleet', machine.id) })),
       ...(!standalone || status.has_origin ? [{ id: 'action-pull', background: true, label: 'Action: Pull Baseline', select: () => void runAction(async () => pullToast(await api.pull())) },
-      { id: 'action-push', background: true, label: 'Action: Push', select: () => void runAction(async () => { const result = await api.push(); return { title: result.pushed ? 'Push complete' : standalone ? 'Push did not reach origin' : 'Push did not reach the Server', tone: result.pushed ? undefined : 'destructive' }; }) },
+      { id: 'action-push', background: true, label: 'Action: Push', select: () => void runAction(async () => pushToast(await api.push())) },
       ] : []),
       ...(canSync ? [{ id: 'action-sync', label: 'Action: Sync now', select: () => setSyncOpen(true) }] : []),
       { id: 'action-check-imports', background: true, label: 'Action: Check Imports', select: () => void runAction(async () => { const result = await api.checkImports(); return { title: 'Import check complete', description: `${plural(result.updates.length, 'update')}, ${plural(result.errors.length, 'failed check')}`, tone: result.errors.length ? 'destructive' : undefined }; }) },

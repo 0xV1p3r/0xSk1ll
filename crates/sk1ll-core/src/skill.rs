@@ -59,14 +59,26 @@ pub(crate) fn discover_with(root: &Path, ids: &crate::item_id::Claims) -> Result
     Ok(skills.into_values().collect())
 }
 
-/// Minimal YAML frontmatter lookup for a top-level scalar key, including
-/// `>`/`|` block scalars. Enough for `name`/`description`.
+/// A top-level scalar of the YAML frontmatter, such as `description`. The
+/// frontmatter may be cut off before its closing `---`. Harnesses accept some
+/// that isn't valid YAML (an unquoted `description: Use this: always`), so
+/// what doesn't parse is read line by line.
 pub fn frontmatter_field(text: &str, key: &str) -> Option<String> {
     let mut lines = text.lines();
     if lines.next()?.trim() != "---" {
         return None;
     }
     let body: Vec<&str> = lines.take_while(|l| l.trim() != "---").collect();
+    if let Ok(mapping) = serde_yaml_ng::from_str::<serde_yaml_ng::Mapping>(&body.join("\n")) {
+        use serde_yaml_ng::Value;
+        let text = match mapping.get(key)? {
+            Value::String(s) => s.trim().to_string(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => return None,
+        };
+        return Some(text).filter(|s| !s.is_empty());
+    }
     let (i, rest) =
         body.iter().enumerate().find_map(|(i, l)| Some((i, l.strip_prefix(key)?.strip_prefix(':')?.trim())))?;
     if rest.starts_with('>') || rest.starts_with('|') {

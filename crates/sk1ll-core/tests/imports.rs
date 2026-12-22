@@ -949,3 +949,53 @@ fn known_gap_an_import_interrupted_after_publication_is_left_with_stale_or_missi
         assert_eq!(repo.import_status().unwrap()[0].state, ImportState::Clean);
     }
 }
+
+/// Refs mean what they mean in the source now, not at the first clone, whose
+/// default branch the cache's own HEAD and local branch still are.
+#[test]
+fn updates_follow_a_renamed_default_branch_and_never_go_back() {
+    let src = Source::new();
+    let mut repo = src.repo();
+    src.add_pdf(&mut repo);
+    repo.add_link(Some("web"), &src.origin(), Some("skills/web"), Some("main"), None).unwrap();
+    src.release("skills/pdf/SKILL.md", V2);
+    repo.update(Some("pdf"), false).unwrap();
+    assert_eq!(installed(&repo), V2);
+
+    git(&src.dir(), &["branch", "-m", "main", "trunk"]);
+    repo.update(Some("pdf"), false).unwrap();
+    assert_eq!(installed(&repo), V2);
+    let v3 = V2.replace("v2", "v3");
+    src.release("skills/pdf/SKILL.md", &v3);
+    repo.update(Some("pdf"), false).unwrap();
+    assert_eq!(installed(&repo), v3);
+    let error = repo.update(Some("web"), false).unwrap_err().to_string();
+    assert!(error.contains("ref `main` not found"), "{error}");
+
+    // Detached, HEAD is still a commit; an abbreviated one is a ref too.
+    git(&src.dir(), &["checkout", "--quiet", "--detach", "HEAD~1"]);
+    repo.update(Some("pdf"), false).unwrap();
+    assert_eq!(installed(&repo), V2);
+    let short = git(&src.dir(), &["rev-parse", "--short", "trunk"]);
+    let pinned = repo.add_link(Some("pinned"), &src.origin(), Some("skills/pdf"), Some(&short), None).unwrap();
+    assert!(pinned.new_commit.starts_with(&short));
+}
+
+#[test]
+fn an_unreachable_source_does_not_stop_the_other_updates() {
+    let src = Source::new();
+    let mut repo = src.repo();
+    let gone = src.s.join("gone");
+    git(src.s.path(), &["clone", "--quiet", &src.origin(), gone.to_str().unwrap()]);
+    repo.add_link(Some("first"), gone.to_str().unwrap(), Some("skills/web"), None, None).unwrap();
+    src.add_pdf(&mut repo);
+    fs::remove_dir_all(&gone).unwrap();
+    src.release("skills/pdf/SKILL.md", V2);
+
+    let fetched = fetch_updates(repo.root(), repo.update_targets(None, false).unwrap()).unwrap();
+    assert_eq!(fetched.failed.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(), ["first"]);
+    assert_eq!(repo.apply_updates(fetched, false).unwrap().len(), 1);
+    assert_eq!(installed(&repo), V2);
+    assert!(repo.imported_dir().join("first/SKILL.md").exists());
+    assert!(fetch_updates(repo.root(), repo.update_targets(Some("first"), false).unwrap()).is_err());
+}

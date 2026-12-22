@@ -7,7 +7,44 @@ break compatibility.
 
 ## [Unreleased]
 
+### Fixed
+
+- Import updates follow the source's default branch when it changes. Before,
+  an import without `--ref`, or with the old branch's name, could go back to an
+  older commit.
+- `sk1ll update` goes on past an import it can't fetch, then names it and fails.
+- Updating the managed block of an instructions file keeps the file's mode: a
+  private `AGENTS.md` (`0600`) stays private. A rule that contains a line
+  that looks like the block's end marker no longer causes a Conflict on every
+  sync.
+- A push that loses a race for the branch is pulled and retried, not
+  reported as refused for good.
+- The daemon notices a server connection that died silently, and reconnects
+  (`SK1LL_PING_INTERVAL`).
+- `sk1ll status` and the app keep showing a sync error until a sync is clean,
+  and no longer. During a pending pull `sk1ll status` also says what blocks it.
+- Removing a Machine stops its own pushes instead of waiting for them, and
+  revokes the join codes it created.
+- The app's Draft screen no longer stays Blocked after Restore, shows why a push
+  after a commit failed, and doesn't report a push with nothing to send as an
+  error.
+- Skill descriptions with YAML escapes, quotes or comments are shown correctly.
+- `sk1ll.lock` is replaced atomically. Starting the daemon updates its
+  systemd unit if the binary it names is gone and you haven't edited the unit.
+- The server's import check accepts a pin to an abbreviated commit, and an
+  overlong duration setting is an error instead of wrapping around.
+
 ### Changed
+
+- A standalone Machine's Assignment is now in
+  `~/.local/state/sk1ll/assignment.json`, so clearing caches can't turn
+  skills back on. Move an existing `~/.cache/sk1ll/assignment.json` there with
+  no sk1ll process running, or everything is enabled again.
+- A file's executable bit counts as content: changing it updates copied
+  skills. An import with an executable file shows as modified until
+  `sk1ll update <name> --force`.
+- `sk1ll assign` fails for an item that isn't in the repo.
+- The local API's `POST /imports/update` returns `updated` and `failed`.
 
 - The desktop app opens on Library in both modes. Open a skill or rule and
   expand **Where it’s used** to see each machine’s last sync, baseline,

@@ -105,15 +105,16 @@ async fn create_join_code(
     };
     let code = new_join_code();
     let (code_hash, author, now, scope) = (hash(&normalize_code(&code)), caller.author().to_string(), now(), req.scope);
-    let check = caller.clone();
+    let (check, ttl) = (caller.clone(), join_code_ttl(&server));
     server
         .db(move |conn| {
             check.current(conn)?.require_fleet("create join codes")?;
+            db::prune_join_codes(conn, now, ttl)?;
             db::insert_join_code(conn, &code_hash, &author, now, scope)
         })
         .await?;
     tracing::info!("{} created a join code with scope {}", caller.author(), scope.as_str());
-    let expires_at = now.saturating_add(join_code_ttl(&server));
+    let expires_at = now.saturating_add(ttl);
     Ok((StatusCode::CREATED, Json(JoinCode { code, expires_at, scope })))
 }
 

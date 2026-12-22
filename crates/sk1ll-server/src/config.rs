@@ -225,5 +225,5 @@ pub fn parse_duration(s: &str) -> anyhow::Result<Duration> {
     if n == 0 {
         bail!("must be greater than zero");
     }
-    Ok(Duration::from_secs(n * mult))
+    n.checked_mul(mult).map(Duration::from_secs).context("too large")
 }

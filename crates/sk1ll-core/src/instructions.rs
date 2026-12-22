@@ -135,9 +135,14 @@ fn parse_harnesses(text: &str, path: &Path) -> Result<Option<Vec<String>>> {
 }
 
 /// Block content for the given rules, or `None` if there is nothing to write.
+/// A line of a rule that reads as one of the block's own markers is indented
+/// by a space, so it can't end the block early.
 pub fn render(rules: &[&Rule]) -> Option<String> {
     let bodies: Vec<&str> = rules.iter().map(|f| f.body.as_str()).filter(|b| !b.is_empty()).collect();
-    (!bodies.is_empty()).then(|| format!("{NOTE}\n\n{}", bodies.join("\n\n")))
+    (!bodies.is_empty()).then(|| {
+        let content = format!("{NOTE}\n\n{}", bodies.join("\n\n"));
+        [BEGIN, END].iter().fold(content, |text, marker| text.replace(&format!("\n{marker}"), &format!("\n {marker}")))
+    })
 }
 
 /// File name and content of a rule in the `rules` format. Frontmatter is

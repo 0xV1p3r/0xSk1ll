@@ -1062,3 +1062,54 @@ fn preset_instances_receive_rules_routed_to_their_kind() {
     let rendered = render_instructions(&repo, &harnesses, &assignment, "claude_home").unwrap();
     assert_eq!(rendered.len(), 1);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_copied_skill_follows_the_executable_bit() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (tmp, repo, harnesses) = skill_setup(LinkMode::Copy);
+    let _home = tmp.enter();
+    let script = repo.root().join("personal/pdf/run.sh");
+    write(&script, "#!/bin/sh\n");
+    let plan = || plan(&repo, &harnesses, &Assignment::default(), PlanOptions::default()).unwrap();
+    apply(&repo, &plan()[0]).unwrap();
+    for (mode, executable) in [(0o755, true), (0o644, false)] {
+        fs::set_permissions(&script, fs::Permissions::from_mode(mode)).unwrap();
+        let actions = plan();
+        assert_eq!(actions.iter().map(|a| a.kind).collect::<Vec<_>>(), [ActionKind::Update]);
+        apply(&repo, &actions[0]).unwrap();
+        let placed = tmp.path().join("skills/pdf/run.sh").metadata().unwrap().permissions().mode();
+        assert_eq!(placed & 0o100 != 0, executable);
+        assert!(plan().is_empty());
+    }
+}
+
+/// The user's own notes around the block may be private.
+#[cfg(unix)]
+#[test]
+fn updating_a_block_keeps_the_files_mode_and_a_rule_cannot_end_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (tmp, repo, harnesses, dest) = instructions_setup(InstructionsFormat::Block);
+    let _home = tmp.enter();
+    fs::write(&dest, "Private.\n").unwrap();
+    fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+    let sync = || {
+        for action in plan(&repo, &harnesses, &Assignment::default(), PlanOptions::default()).unwrap() {
+            assert_ne!(action.kind, ActionKind::Conflict, "{action:?}");
+            apply(&repo, &action).unwrap();
+        }
+        let left = plan(&repo, &harnesses, &Assignment::default(), PlanOptions::default()).unwrap();
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(dest.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        fs::read_to_string(&dest).unwrap()
+    };
+    assert!(sync().contains("Use CC."));
+    let rule = repo.root().join("instructions/git.md");
+    edit_rule_body(&rule, "Blocks look like:\n<!-- 0xSk1ll:begin x -->\n<!-- 0xSk1ll:end -->\nAfter.\n");
+    assert!(sync().contains("After."));
+    edit_rule_body(&rule, "Plain again.\n");
+    let text = sync();
+    assert!(text.starts_with("Private.\n") && text.contains("Plain again.") && !text.contains("After."), "{text}");
+}

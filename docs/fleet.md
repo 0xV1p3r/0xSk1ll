@@ -77,7 +77,7 @@ Caddy has no per-client rate limits or connection caps built in. The server's ow
 
 ## Join a machine
 
-The first machine joins with the admin token, which creates a single-use join code and spends it right away. The token isn't stored. In `sk1ll setup`, choose *Join as the first machine*. In the GUI's setup wizard, choose *Start a new fleet*.
+The first machine joins with the admin token, which creates a single-use join code and spends it right away. The token isn't stored. In `sk1ll setup`, choose *Join as the first machine*. In the GUI's setup wizard, choose *Join as the first Machine*.
 
 ```sh
 SK1LL_SERVER_ADMIN_TOKEN=... sk1ll join http://server:7878   # or --admin-token <token>
@@ -111,7 +111,7 @@ A join code decides what the machine that joins with it may manage ([ADR 0005](a
 
 Every machine can read the fleet view, the log and every assignment. The admin token can do everything. A `self` machine that tries more gets `403` with the reason, and since it can't create join codes, it can't create a `fleet` code either. Scopes cover fleet administration only: a `self` machine can still push content to the baseline.
 
-Every write checks the caller's token and scope again inside its transaction. Removing a machine waits for a push in progress. A push queued behind a removal is refused with `401`. The server takes pushes only to the Baseline branch, selected from HEAD at startup, and ignores replacement objects. A push is refused unless every item in its new tree (personal skill, Rule, Import) has an Item ID of its own and no file goes through a git filter driver: the refusal names each item without one, each group sharing one, any unreadable Item ID metadata and the files with a `filter=` attribute. Run `sk1ll repair-ids` (it gives every item without an Item ID of its own a fresh one), commit the repaired items and push again. `sk1ll commit` checks its tree the same way and refuses what the server would refuse. A push the server refuses anyway (a commit made with plain git) isn't retried: the command fails, and `sk1ll status`, `sk1ll fleet` and the app show *push refused* with the server's reason until a fix is committed on top. If HEAD is detached, point it to the branch with `git -C <data>/repo.git symbolic-ref HEAD refs/heads/<branch>` and restart the server. `sk1ll fleet` marks `self` Machines as *manages only itself*. A Machine removed and joined again gets the scope of its new code.
+Every write checks the caller's token and scope again inside its transaction. Removing a machine stops its own pushes, waits for another machine's push in progress, and revokes the join codes the machine created. A push queued behind a removal is refused with `401`. The server takes pushes only to the Baseline branch, selected from HEAD at startup, and ignores replacement objects. A push is refused unless every item in its new tree (personal skill, Rule, Import) has an Item ID of its own and no file goes through a git filter driver: the refusal names each item without one, each group sharing one, any unreadable Item ID metadata and the files with a `filter=` attribute. Run `sk1ll repair-ids` (it gives every item without an Item ID of its own a fresh one), commit the repaired items and push again. `sk1ll commit` checks its tree the same way and refuses what the server would refuse. A push the server refuses anyway (a commit made with plain git) isn't retried: the command fails, and `sk1ll status`, `sk1ll fleet` and the app show *push refused* with the server's reason until a fix is committed on top. If HEAD is detached, point it to the branch with `git -C <data>/repo.git symbolic-ref HEAD refs/heads/<branch>` and restart the server. `sk1ll fleet` marks `self` Machines as *manages only itself*. A Machine removed and joined again gets the scope of its new code.
 
 On the new machine:
 
@@ -150,7 +150,7 @@ The server exposes `GET /api/assignment/orphans` and `POST /api/assignment/orpha
 
 ## Run the daemon
 
-The daemon also runs without a fleet. When `daemon.json` is absent, it uses `SK1LL_REPO`, the nearest skills repo above its working directory, or `~/.local/share/sk1ll/repo`. Assignment is local in `~/.cache/sk1ll/assignment.json`. It watches the repo, assignment and harnesses, and reconciles them periodically. Commits stay local; Push and Pull use the repo's own `origin`. No origin means no Push or Pull.
+The daemon also runs without a fleet. When `daemon.json` is absent, it uses `SK1LL_REPO`, the nearest skills repo above its working directory, or `~/.local/share/sk1ll/repo`. Assignment is local in `~/.local/state/sk1ll/assignment.json`. It watches the repo, assignment and harnesses, and reconciles them periodically. Commits stay local; Push and Pull use the repo's own `origin`. No origin means no Push or Pull.
 
 If the repo does not exist, the daemon still starts and the GUI offers Init. Fleet operations and the assignment log are unavailable until joining. `sk1ll join` can go through a running standalone daemon and restart it with the fleet credentials. A standalone draft or local commits must be moved aside before joining. An untouched `sk1ll init` directory is kept in a `sk1ll-before-join-*` backup beside the repo when the prepared fleet clone is activated. The replacement clone is locked before it becomes live. Snapshot and assignment files are prepared first; `daemon.json` is the final activation marker. If activation fails, the original repo and its engine lock stay active, and any replacement repo is preserved as `unactivated-repo` inside the backup directory. Earlier snapshot and assignment files are retained in private `daemon-activation-*` directories beside those files. Rollback uses no-replace renames and refuses to overwrite concurrent content; if restoration is obstructed, the error names the retained backup and mutations are frozen until recovery and a daemon restart.
 
@@ -177,8 +177,8 @@ The local API socket is `$XDG_RUNTIME_DIR/sk1ll/daemon.sock`, with a fallback to
 | `SK1LL_DAEMON_STATE` | Platform config directory’s `sk1ll/daemon.json` | Machine id, server URL, token and repo path, and the server's last known baseline and whether the machine is Blocked on it |
 | `SK1LL_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/sk1ll/daemon.sock` | Local API socket |
 | `SK1LL_MACHINE_CONFIG` | `~/.config/sk1ll/machine.toml` | Harness configuration |
-| `SK1LL_ASSIGNMENT` | `~/.cache/sk1ll/assignment.json` | Local assignment in standalone; server mirror when joined |
-| `SK1LL_STATE_DIR` | `~/.local/state/sk1ll` (`$XDG_STATE_HOME/sk1ll`) | The machine lock's files (`locks/`) and a pending Harness rename (`harness-rename/`), each named by a hash of the real path of the file it is about, and the recovery area's index (`displaced/`) |
+| `SK1LL_ASSIGNMENT` | `~/.local/state/sk1ll/assignment.json` | Local assignment in standalone; server mirror when joined |
+| `SK1LL_STATE_DIR` | `~/.local/state/sk1ll` (`$XDG_STATE_HOME/sk1ll`) | The machine lock's files (`locks/`), a pending Harness rename (`harness-rename/`), each named by a hash of the real path of the file it is about, and the recovery area's index (`displaced/`) |
 | `SK1LL_CACHE_DIR` | `~/.cache/sk1ll` (`$XDG_CACHE_HOME/sk1ll`) | Import sources fetched into `git/` |
 | `SK1LL_REPO` | nearest skills repo, else `~/.local/share/sk1ll/repo` | Standalone repo path; joined machines use `daemon.json` |
 | `SK1LL_PULL_INTERVAL` | `5m` | Fallback pull interval while connected |
@@ -188,6 +188,7 @@ The local API socket is `$XDG_RUNTIME_DIR/sk1ll/daemon.sock`, with a fallback to
 | `SK1LL_FULL_RECONCILE_INTERVAL` | `10m` | Longest time between two full reconciles, which plan and rehash everything whatever the metadata says; one also runs at startup |
 | `SK1LL_AUTH_WARN_AFTER` | `24h` | After the server rejects the token this long, status reports the machine as probably removed |
 | `SK1LL_NOTIFICATIONS` | unset | Set to `0` to disable [desktop notifications](configuration.md#desktop-notifications) |
+| `SK1LL_PING_INTERVAL` | `30s` | How often the daemon pings the server. After three unanswered pings it reconnects |
 | `SK1LL_RECONNECT_MAX` | `60s` | Longest reconnect backoff |
 
 ## Machine status

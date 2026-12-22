@@ -183,6 +183,18 @@ fn skill_front_matter_splits_off_and_reads_inline_and_folded_fields() {
     assert_eq!(frontmatter_field(t, "description").as_deref(), Some("Work with PDFs"));
     let t = "---\ndescription: >\n  line one\n  line two\nname: x\n---\n";
     assert_eq!(frontmatter_field(t, "description").as_deref(), Some("line one line two"));
+    // Escapes and comments are YAML's; what isn't valid YAML is read as harnesses do.
+    for (value, want) in [
+        (r#""Say \"hi\"" # why"#, r#"Say "hi""#),
+        ("'it''s'", "it's"),
+        ("one\n  two", "one two"),
+        ("Use this: always", "Use this: always"),
+    ] {
+        assert_eq!(
+            frontmatter_field(&format!("---\ndescription: {value}\n---\n"), "description").as_deref(),
+            Some(want)
+        );
+    }
     assert_eq!(frontmatter_field("no frontmatter", "name"), None);
 }
 

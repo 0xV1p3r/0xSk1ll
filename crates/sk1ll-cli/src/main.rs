@@ -17,9 +17,9 @@ use sk1ll_core::{ImportState, MachineConfig, Origin, Repo};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AddImportRequest, ChangeKind, CommitRequest, ConflictTarget, ConflictView, ContentType, CreateItemRequest,
-    DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ItemQuery, PlacementView, PullKeepRequest,
-    PullResult, RenameItemRequest, RepoContent, ResolveImportRequest, RestoreRequest, SetHarnessAssignment,
-    SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
+    DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ImportsUpdated, ItemQuery, PlacementView,
+    PullKeepRequest, PullResult, RenameItemRequest, RepoContent, ResolveImportRequest, RestoreRequest,
+    SetHarnessAssignment, SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
 };
 use sk1ll_proto::{AssignmentChanges, AssignmentWrite, ToggleChange, ToggleKind};
 
@@ -43,7 +43,7 @@ struct Cli {
     /// Machine-local harness config (default: ~/.config/sk1ll/machine.toml)
     #[arg(long, global = true, env = "SK1LL_MACHINE_CONFIG")]
     machine_config: Option<PathBuf>,
-    /// Assignment cache (default: ~/.cache/sk1ll/assignment.json)
+    /// Assignment file (default: ~/.local/state/sk1ll/assignment.json)
     #[arg(long, global = true, env = "SK1LL_ASSIGNMENT")]
     assignment: Option<PathBuf>,
     /// The daemon's local API socket (default: $XDG_RUNTIME_DIR/sk1ll/daemon.sock)
@@ -675,7 +675,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Update { name, force, .. } => {
             let updated = s.block(c.update_imports(&UpdateImportsRequest { name, force, expected: None }))?;
-            if updated.is_empty() {
+            let ImportsUpdated { updated, failed } = updated;
+            if updated.is_empty() && failed.is_empty() {
                 println!("no imports to update; import a skill with `sk1ll add <link>`");
             }
             for r in &updated {
@@ -686,6 +687,12 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 [] => {}
                 [name] => println!("review with `sk1ll diff {name}`, then `sk1ll commit {name}`"),
                 names => println!("review each with `sk1ll diff <name>`, then `sk1ll commit {}`", names.join(" ")),
+            }
+            for import in &failed {
+                eprintln!("{}: {}", import.name, import.message);
+            }
+            if !failed.is_empty() {
+                bail!("Could not update {}", plural(failed.len(), "import", "imports"));
             }
         }
         Cmd::Remove { name } => {
@@ -752,11 +759,11 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Status => {
             let repo = s.block(c.repo(false))?;
+            print_machine_state(&s.status);
             if repo.pull_pending {
                 println!("pull pending. Run `sk1ll pull` to finish");
                 return Ok(());
             }
-            print_machine_state(&s.status);
             if let Some(line) = release_check::notice() {
                 println!("{line}");
             }
@@ -1100,13 +1107,12 @@ fn assign(
         if let Some((kind, name, state)) = target {
             // As of now: missing Item IDs are written first.
             let repo = s.block(s.client.repo(true))?;
-            if let Some(id) = resolve_assignment_item(&repo, kind, &name, state)? {
-                let toggle_kind = match kind {
-                    Kind::Skill => ToggleKind::Skill,
-                    Kind::Rule => ToggleKind::Rule,
-                };
-                changes.push(toggle(toggle_kind, Some(id), Some(name), state.on()));
-            }
+            let id = resolve_assignment_item(&repo, kind, &name)?;
+            let toggle_kind = match kind {
+                Kind::Skill => ToggleKind::Skill,
+                Kind::Rule => ToggleKind::Rule,
+            };
+            changes.push(toggle(toggle_kind, Some(id), Some(name), state.on()));
         }
         if let Some(state) = default_skills {
             changes.push(toggle(ToggleKind::NewSkillsDefault, None, None, state.on()));
@@ -1309,27 +1315,17 @@ impl Kind {
     }
 }
 
-/// The Item ID `assign` toggles. Turning on an item that isn't there (yet)
-/// only warns; turning one off needs it.
-fn resolve_assignment_item(
-    repo: &RepoContent,
-    kind: Kind,
-    name: &str,
-    state: Switch,
-) -> Result<Option<sk1ll_core::ItemId>> {
+/// The Item ID `assign` toggles.
+fn resolve_assignment_item(repo: &RepoContent, kind: Kind, name: &str) -> Result<sk1ll_core::ItemId> {
     let found = match kind {
         Kind::Skill => repo.skills.iter().find(|s| s.name == name).map(|s| &s.id),
         Kind::Rule => repo.rules.iter().find(|r| r.name == name).map(|r| &r.id),
     };
     match found {
-        Some(Some(id)) => Ok(Some(id.clone())),
+        Some(Some(id)) => Ok(id.clone()),
         // The engine writes missing IDs first, except into a pending pull.
         Some(None) => {
             bail!("{} {name} has no Item ID yet; finish the pending pull with `sk1ll pull` first", kind.label())
-        }
-        None if state.on() => {
-            eprintln!("warning: no {} named `{name}` in the repo", kind.label());
-            Ok(None)
         }
         None => bail!("no {} named `{name}` in the repo", kind.label()),
     }

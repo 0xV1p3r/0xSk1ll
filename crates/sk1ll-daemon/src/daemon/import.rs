@@ -5,10 +5,12 @@ use std::sync::Arc;
 use anyhow::Context;
 use sk1ll_core::Repo;
 use sk1ll_core::imports;
+use sk1ll_proto::ImportError;
 
 use crate::error::{Error, Result};
 use crate::local_api::{
-    AddImportRequest, ImportUpdated, ResolveImportRequest, ResolvedSource, SkillCandidate, UpdateImportsRequest,
+    AddImportRequest, ImportUpdated, ImportsUpdated, ResolveImportRequest, ResolvedSource, SkillCandidate,
+    UpdateImportsRequest,
 };
 
 impl Daemon {
@@ -19,8 +21,9 @@ impl Daemon {
     // fetch), then take it again to re-check against the repo as it is now
     // and install the staged content: a rename, with no git or network.
 
-    /// Re-vendors imports into the draft: `name`, or all of them.
-    pub(crate) async fn update_imports(self: &Arc<Self>, req: UpdateImportsRequest) -> Result<Vec<ImportUpdated>> {
+    /// Re-vendors imports into the draft: `name`, or all of them, less those
+    /// that can't be fetched, which are reported.
+    pub(crate) async fn update_imports(self: &Arc<Self>, req: UpdateImportsRequest) -> Result<ImportsUpdated> {
         let UpdateImportsRequest { name, force, expected } = req;
         let (root, todo) = self
             .blocking(move |d, eng| {
@@ -37,9 +40,14 @@ impl Daemon {
         self.blocking(move |d, eng| {
             d.ensure_managed()?;
             d.lock_repo(eng)?;
+            let failed = fetched
+                .failed
+                .iter()
+                .map(|(name, e)| ImportError { name: name.clone(), message: crate::auth::redact(e) })
+                .collect();
             let reports = Repo::open(d.repo_root())?.apply_updates(fetched, force);
             d.reconcile(eng)?;
-            Ok(reports?.into_iter().map(import_updated).collect())
+            Ok(ImportsUpdated { updated: reports?.into_iter().map(import_updated).collect(), failed })
         })
         .await
     }
@@ -52,7 +60,7 @@ impl Daemon {
         expected: Option<String>,
     ) -> Result<ImportUpdated> {
         let req = UpdateImportsRequest { name: Some(name), force, expected };
-        self.update_imports(req).await?.into_iter().next().context("no update report").map_err(Error::Internal)
+        self.update_imports(req).await?.updated.into_iter().next().context("no update report").map_err(Error::Internal)
     }
 
     pub(crate) async fn import_changes(

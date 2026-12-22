@@ -3,7 +3,7 @@
 //!
 //! It asks GitHub at most once a day, and only when standard output is a terminal, so scripts
 //! and tests never reach the network. `SK1LL_NO_UPDATE_CHECK=1` turns it off. The answer is
-//! cached in the cache directory; any failure just means no notice. `SK1LL_RELEASE_URL`
+//! cached in the cache directory; a failure just means no notice, and no new try for an hour. `SK1LL_RELEASE_URL`
 //! replaces GitHub's latest-release API URL: tests point it at a stub.
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -13,6 +13,7 @@ use serde_json::Value;
 const LATEST: &str = "https://api.github.com/repos/0xV1p3r/0xSk1ll/releases/latest";
 const RELEASES: &str = "https://github.com/0xV1p3r/0xSk1ll/releases/latest";
 const EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+const RETRY: Duration = Duration::from_secs(60 * 60);
 const TIMEOUT: Duration = Duration::from_secs(3);
 
 /// The line to print when a release newer than this build is out.
@@ -26,7 +27,7 @@ pub(crate) fn notice() -> Option<String> {
     let latest = match cached(&cache, now) {
         Some(version) => version,
         None => {
-            let version = fetch()?;
+            let version = fetch();
             let entry = serde_json::json!({ "checked_at": now, "version": version });
             if let Some(dir) = cache.parent() {
                 let _ = std::fs::create_dir_all(dir);
@@ -35,14 +36,17 @@ pub(crate) fn notice() -> Option<String> {
             version
         }
     };
-    newer(&latest, env!("CARGO_PKG_VERSION"))
+    newer(&latest?, env!("CARGO_PKG_VERSION"))
 }
 
-/// The cached release, unless the cache is a day old (or from the future: a changed clock).
-fn cached(path: &Path, now: u64) -> Option<String> {
+/// The cached answer (`Some(None)`: the check failed), unless it is a day old, a failed one an
+/// hour (or it is from the future: a changed clock).
+fn cached(path: &Path, now: u64) -> Option<Option<String>> {
     let entry: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     let checked = entry.get("checked_at")?.as_u64()?;
-    (checked <= now && now - checked < EVERY.as_secs()).then(|| entry.get("version")?.as_str().map(str::to_string))?
+    let version = entry.get("version")?.as_str().map(str::to_string);
+    let every = if version.is_some() { EVERY } else { RETRY };
+    (checked <= now && now - checked < every.as_secs()).then_some(version)
 }
 
 fn fetch() -> Option<String> {

@@ -1,7 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use sk1ll_daemon::service::{Environment, render_unit};
+use sk1ll_daemon::service::{Environment, render_unit, stale_unit};
 
 #[test]
 fn unit_points_at_the_binary() {
@@ -38,4 +38,19 @@ fn binary_is_found_next_to_the_executable_then_on_path_then_in_the_user_dirs() {
     assert_eq!(env().find_binary(), Some(bundled.clone()));
     std::fs::set_permissions(&bundled, std::fs::Permissions::from_mode(0o644)).unwrap();
     assert_eq!(env().find_binary(), Some(on_path));
+}
+
+#[test]
+fn only_a_shipped_unit_whose_binary_is_gone_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("old $dir/100%/sk1ll");
+    let new = Path::new("/opt/sk1ll");
+    let unit = render_unit(&old);
+    assert!(stale_unit(&unit, new));
+    assert!(!stale_unit(&unit, &old));
+    assert!(!stale_unit(&unit.replace("[Service]", "[Service]\nEnvironment=A=b"), new), "the user's own changes");
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, "").unwrap();
+    std::fs::set_permissions(&old, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!stale_unit(&unit, new), "its binary still runs");
 }

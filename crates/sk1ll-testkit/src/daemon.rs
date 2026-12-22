@@ -98,9 +98,10 @@ impl DaemonMachine {
         self.home.config_dir().join("daemon-assignment.json")
     }
 
-    /// The CLI's cache of the Assignment.
-    pub fn cache_path(&self) -> PathBuf {
-        self.home.cache_dir().join("assignment.json")
+    /// The Assignment file: a standalone Machine's own, or the copy of the
+    /// Server's.
+    pub fn assignment_path(&self) -> PathBuf {
+        self.home.state_dir().join("assignment.json")
     }
 
     /// What the daemon logged so far.

@@ -424,7 +424,8 @@ pub fn orphans<'a>(a: &'a Assignment, known: &BTreeSet<&ItemId>) -> Vec<(&'a str
         .collect()
 }
 
-/// Deletes `machine` (and so its token), logging every toggle it had.
+/// Deletes `machine` (and so its token) and the join codes it created,
+/// logging every toggle it had.
 pub fn remove_machine(conn: &mut Connection, machine: &str, author: &str, now: i64) -> Result<Vec<LogEntry>> {
     let tx = conn.transaction()?;
     let a = db::assignment(&tx, machine)?.ok_or_else(|| ApiError::NotFound(format!("no machine `{machine}`")))?;
@@ -450,6 +451,7 @@ pub fn remove_machine(conn: &mut Connection, machine: &str, author: &str, now: i
         }
     }
     db::delete_machine(&tx, machine)?;
+    db::delete_join_codes_of(&tx, machine)?;
     tx.commit()?;
     Ok(entries)
 }

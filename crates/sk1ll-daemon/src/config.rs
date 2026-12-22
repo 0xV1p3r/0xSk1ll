@@ -17,7 +17,7 @@ pub struct Config {
     pub state: PathBuf,
     /// Harness config (`SK1LL_MACHINE_CONFIG`, default `~/.config/sk1ll/machine.toml`).
     pub machine_config: PathBuf,
-    /// Assignment cache (`SK1LL_ASSIGNMENT`, default `~/.cache/sk1ll/assignment.json`).
+    /// Assignment cache (`SK1LL_ASSIGNMENT`, default `~/.local/state/sk1ll/assignment.json`).
     /// Authoritative in standalone; a mirror of the server snapshot when joined.
     pub assignment: PathBuf,
     /// sk1ll's own state directory (`SK1LL_STATE_DIR`, default
@@ -52,6 +52,9 @@ pub struct Config {
     /// machine was probably removed (`SK1LL_AUTH_WARN_AFTER`, default `24h`).
     /// It is never revoked automatically.
     pub auth_warn_after: Duration,
+    /// How often the daemon pings the server; three unanswered pings end the
+    /// connection (`SK1LL_PING_INTERVAL`, default `30s`).
+    pub ping_every: Duration,
     /// First reconnect delay; doubles up to `reconnect_max` (jittered).
     pub reconnect_min: Duration,
     /// `SK1LL_RECONNECT_MAX`, default `60s`.
@@ -93,6 +96,7 @@ impl Config {
             reconcile_every: Duration::from_secs(60),
             full_reconcile_every: FULL_RECONCILE_EVERY,
             auth_warn_after: Duration::from_secs(24 * 3600),
+            ping_every: Duration::from_secs(30),
             reconnect_min: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(60),
         }
@@ -135,6 +139,7 @@ impl Config {
         dur("SK1LL_RECONCILE_INTERVAL", &mut cfg.reconcile_every)?;
         dur("SK1LL_FULL_RECONCILE_INTERVAL", &mut cfg.full_reconcile_every)?;
         dur("SK1LL_AUTH_WARN_AFTER", &mut cfg.auth_warn_after)?;
+        dur("SK1LL_PING_INTERVAL", &mut cfg.ping_every)?;
         dur("SK1LL_RECONNECT_MAX", &mut cfg.reconnect_max)?;
         cfg.reconnect_min = cfg.reconnect_min.min(cfg.reconnect_max);
         cfg.debounce_max = cfg.debounce_max.max(cfg.debounce);

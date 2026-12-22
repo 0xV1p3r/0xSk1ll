@@ -111,7 +111,7 @@ impl Journal {
         let body = self.body()?;
         let path = path(&pull.git_dir);
         let tmp = pull.git_dir.join(format!("{FILE}.{}", std::process::id()));
-        crate::config_file::write_new(&tmp, &body)?;
+        crate::config_file::write_new(&tmp, &body, None)?;
         let linked = fs::hard_link(&tmp, &path);
         let _ = fs::remove_file(&tmp);
         match linked {

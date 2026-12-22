@@ -561,8 +561,7 @@ fn harness_rename_moves_toggles_and_a_recreated_item_starts_from_the_default() {
     assert_eq!(std::fs::read_to_string(root.join("a/pdf/SKILL.md")).unwrap(), "Recreated PDF");
 
     let out = command(&fixture, &["assign", "new-a", "skill", "absent", "on"]).output().unwrap();
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("warning: no skill named `absent` in the repo"));
+    assert!(failure(out).contains("no skill named `absent` in the repo"));
 }
 
 #[test]
@@ -902,6 +901,10 @@ fn status_on_a_terminal_announces_a_newer_release_checked_at_most_daily() {
             "{tag}: {shown}"
         );
     }
+    // The last answer was none: not asked again for an hour.
+    on_a_terminal(status());
+    assert!(!asked());
+    write(&cache, &format!(r#"{{"checked_at":{},"version":null}}"#, now - 60 * 60));
     let served = answer(&stub, r#"{"tag_name":"v99.0.0"}"#);
     on_a_terminal(status());
     served.join().unwrap();

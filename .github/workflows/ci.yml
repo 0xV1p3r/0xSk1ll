@@ -69,6 +69,19 @@ jobs:
       - name: Dev fleet
         run: python3 crates/sk1ll-gui/tests/test_dev_fleet.py
 
+  audit:
+    # Known vulnerabilities in what is locked. A job of its own: a new
+    # advisory can fail it without any change here.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
+
   actions-lock:
     # Fails when .github/workflows/actions.lock is out of sync with the
     # workflows or a locked commit no longer verifies upstream.

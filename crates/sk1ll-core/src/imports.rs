@@ -222,11 +222,17 @@ impl Repo {
     }
 
     /// Re-fetches imports (all, or one by name). Refuses to clobber local edits
-    /// unless `force` is set.
+    /// unless `force` is set. Fails on the first that can't be fetched, after
+    /// updating the others.
     pub fn update(&mut self, only: Option<&str>, force: bool) -> Result<Vec<UpdateReport>> {
         let todo = self.update_targets(only, force)?;
         let fetched = fetch_updates(self.root(), todo)?;
-        self.apply_updates(fetched, force)
+        let failed = fetched.failed.first().cloned();
+        let reports = self.apply_updates(fetched, force)?;
+        match failed {
+            Some((name, e)) => Err(Error::Invalid(format!("import `{name}`: {e}"))),
+            None => Ok(reports),
+        }
     }
 
     /// The imports an update of `only` (or all) re-fetches. Fails before any
@@ -255,7 +261,7 @@ impl Repo {
     /// locked exactly as when its fetch started (an update that finished in
     /// the meantime is not rolled back), and (unless `force`) be unedited.
     pub fn apply_updates(&mut self, fetched: FetchedUpdates, force: bool) -> Result<Vec<UpdateReport>> {
-        for u in &fetched.0 {
+        for u in &fetched.updates {
             if self.manifest.import.get(&u.name) != Some(&u.import) {
                 return Err(Error::Invalid(format!("import `{}` changed while it was fetched; update again", u.name)));
             }
@@ -267,10 +273,10 @@ impl Repo {
             }
         }
         if !force {
-            self.check_unmodified(fetched.0.iter().map(|u| u.name.as_str()))?;
+            self.check_unmodified(fetched.updates.iter().map(|u| u.name.as_str()))?;
         }
         fetched
-            .0
+            .updates
             .into_iter()
             .map(|u| {
                 let dest = self.imported_dir().join(&u.name);
@@ -571,7 +577,11 @@ pub fn fetch_changes(root: &Path, targets: UpdateTargets, upstream: Option<&str>
 /// [`Repo::apply_updates`] installs without the network. Dropping it
 /// removes what it staged.
 #[derive(Debug, Serialize)]
-pub struct FetchedUpdates(Vec<FetchedUpdate>);
+pub struct FetchedUpdates {
+    updates: Vec<FetchedUpdate>,
+    /// The imports that couldn't be fetched, by name, and why.
+    pub failed: Vec<(String, String)>,
+}
 
 #[derive(Debug, Serialize)]
 struct FetchedUpdate {
@@ -585,7 +595,7 @@ struct FetchedUpdate {
 
 impl FetchedUpdates {
     pub fn check_commit(&self, expected: &str) -> Result<()> {
-        if matches!(self.0.as_slice(), [update] if update.commit == expected) {
+        if matches!(self.updates.as_slice(), [update] if update.commit == expected) {
             return Ok(());
         }
         Err(Error::Changed("the upstream ref changed since the preview; check upstream changes again".into()))
@@ -594,24 +604,42 @@ impl FetchedUpdates {
 
 /// The network half of [`Repo::update`]: fetches each import's source once,
 /// resolves its ref and stages its content. Reads nothing but `root` (for
-/// relative sources).
+/// relative sources). With several targets, one that can't be fetched is
+/// left out and reported in [`FetchedUpdates::failed`]; a single one fails.
 pub fn fetch_updates(root: &Path, targets: UpdateTargets) -> Result<FetchedUpdates> {
-    let mut caches: BTreeMap<String, PathBuf> = BTreeMap::new();
-    let mut out = Vec::new();
+    // Per source: its cache, or why it couldn't be fetched, so an
+    // unreachable one is waited for once.
+    let mut caches: BTreeMap<String, std::result::Result<PathBuf, String>> = BTreeMap::new();
+    let single = targets.0.len() == 1;
+    let mut fetched = FetchedUpdates { updates: Vec::new(), failed: Vec::new() };
     for (name, import, locked) in targets.0 {
         let cache = match caches.get(&import.source) {
-            Some(c) => c.clone(),
+            Some(cache) => cache.clone(),
             None => {
-                let c = source::fetch(&import.source, root)?;
-                caches.insert(import.source.clone(), c.clone());
-                c
+                let cache = match source::fetch(&import.source, root) {
+                    Err(e) if single => return Err(e),
+                    cache => cache.map_err(|e| e.to_string()),
+                };
+                caches.insert(import.source.clone(), cache.clone());
+                cache
             }
         };
-        let commit = source::resolve_commit(&cache, &import.git_ref)?;
-        let staged = source::stage(&cache, &commit, &import, root, &root.join(IMPORTED_DIR))?;
-        out.push(FetchedUpdate { name, import, locked, commit, staged });
+        let cache = match cache {
+            Ok(cache) => cache,
+            Err(e) => {
+                fetched.failed.push((name, e));
+                continue;
+            }
+        };
+        let staged = source::resolve_commit(&cache, &import.git_ref)
+            .and_then(|commit| Ok((source::stage(&cache, &commit, &import, root, &root.join(IMPORTED_DIR))?, commit)));
+        match staged {
+            Ok((staged, commit)) => fetched.updates.push(FetchedUpdate { name, import, locked, commit, staged }),
+            Err(e) if single => return Err(e),
+            Err(e) => fetched.failed.push((name, e.to_string())),
+        }
     }
-    Ok(FetchedUpdates(out))
+    Ok(fetched)
 }
 
 /// Validates a single content name before constructing repository paths.

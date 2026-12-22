@@ -256,23 +256,37 @@ pub(crate) fn fetch(source: &str, base: &Path) -> Result<PathBuf> {
     let parent = cache.parent().expect("cache dir has a parent");
     fs::create_dir_all(parent).at(parent)?;
     let _turn = lock_cache(&cache)?;
+    let protocols = [("GIT_ALLOW_PROTOCOL", Path::new("https:http:ssh:git:file"))];
     let fetched = if cache.join(".git").is_dir() {
-        git(
-            &cache,
-            &["fetch", "--quiet", "--no-auto-gc", "--tags", "--force", "--prune", "origin"],
-            &[("GIT_ALLOW_PROTOCOL", Path::new("https:http:ssh:git:file"))],
-        )
+        // The source's HEAD comes along, since its default branch may change.
+        let head = format!("+HEAD:{SOURCE_HEAD}");
+        let fetch = ["fetch", "--quiet", "--no-auto-gc", "--tags", "--force", "--prune", "origin", BRANCHES];
+        match git(&cache, &[&fetch[..], &[&head]].concat(), &protocols) {
+            // It names a branch that isn't there (yet).
+            Err(Error::Git { stderr, .. }) if stderr.contains("couldn't find remote ref HEAD") => {
+                git(&cache, &fetch, &protocols).and_then(|_| git(&cache, &["update-ref", "-d", SOURCE_HEAD], &[]))
+            }
+            fetched => fetched,
+        }
     } else {
         let cache_str = cache.to_string_lossy();
-        git(
-            parent,
-            &["clone", "--quiet", "--no-checkout", "--", &url, &cache_str],
-            &[("GIT_ALLOW_PROTOCOL", Path::new("https:http:ssh:git:file"))],
-        )
+        git(parent, &["clone", "--quiet", "--no-checkout", "--", &url, &cache_str], &protocols).and_then(|out| {
+            // Right after a clone, the cache's own HEAD is the source's.
+            match git(&cache, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"], &[]) {
+                Ok(head) => git(&cache, &["update-ref", SOURCE_HEAD, &head], &[]),
+                Err(_) => Ok(out),
+            }
+        })
     };
     fetched.map_err(|e| explain_github_failure(source, e))?;
     Ok(cache)
 }
+
+/// The source's `HEAD` as of the last fetch, in its cache repo. The cache's
+/// own `HEAD` and local branches stay where the first clone put them, so
+/// refs are never resolved through those.
+const SOURCE_HEAD: &str = "refs/sk1ll/HEAD";
+const BRANCHES: &str = "+refs/heads/*:refs/remotes/origin/*";
 
 /// GitHub answers a missing repo, and a private one without credentials, by
 /// asking for a username, which git reports as "could not read Username".
@@ -668,16 +682,27 @@ pub(crate) fn show(cache: &Path, commit: &str, file: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).into_owned())
 }
 
+/// The commit `git_ref` names in the source as last fetched: `HEAD`, a
+/// branch, a tag (either also as its full `refs/…` name) or a SHA.
 pub(crate) fn resolve_commit(repo: &Path, git_ref: &str) -> Result<String> {
     check_ref(git_ref)?;
-    // Prefer the remote-tracking branch so `main` means the fetched `origin/main`.
-    for candidate in [format!("origin/{git_ref}"), git_ref.to_string()] {
-        let spec = format!("{candidate}^{{commit}}");
-        if let Ok(sha) = git(repo, &["rev-parse", "--verify", "--quiet", &spec], &[]) {
-            return Ok(sha);
-        }
-    }
-    Err(Error::Invalid(format!("ref `{git_ref}` not found")))
+    let commit = |name: &str| git(repo, &["rev-parse", "--verify", "--quiet", &format!("{name}^{{commit}}")], &[]).ok();
+    let found = if git_ref == "HEAD" {
+        commit(SOURCE_HEAD)
+    } else if let Some(branch) = git_ref.strip_prefix("refs/heads/") {
+        commit(&format!("refs/remotes/origin/{branch}"))
+    } else if git_ref.starts_with("refs/") {
+        git_ref.starts_with("refs/tags/").then(|| commit(git_ref)).flatten()
+    } else {
+        commit(&format!("refs/remotes/origin/{git_ref}")).or_else(|| commit(&format!("refs/tags/{git_ref}"))).or_else(
+            || {
+                check_commit(git_ref).ok()?;
+                // Not a leftover local branch whose name is all hex digits.
+                commit(git_ref).filter(|sha| sha.starts_with(&git_ref.to_ascii_lowercase()))
+            },
+        )
+    };
+    found.ok_or_else(|| Error::Invalid(format!("ref `{git_ref}` not found")))
 }
 
 fn cache_dir_for(url: &str) -> PathBuf {

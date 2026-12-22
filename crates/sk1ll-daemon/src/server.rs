@@ -30,6 +30,8 @@ use crate::local_api::{Connection, Event, ServerVersion};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const SEND_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many unanswered pings mean that the connection is dead.
+const SILENT_PINGS: u32 = 3;
 
 type Ws = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 type Sink = futures_util::stream::SplitSink<Ws, Message>;
@@ -227,7 +229,7 @@ async fn reconciled_report(d: &Arc<Daemon>) -> anyhow::Result<MachineReport> {
     {
         Ok(report) => Ok(report),
         Err(e) => {
-            d.set_error(format!("reconciling before reporting to the Server: {e}"));
+            d.set_sync_error(format!("reconciling before reporting to the Server: {e}"));
             Err(e.into())
         }
     }
@@ -266,9 +268,14 @@ async fn session(d: &Arc<Daemon>, ws: Ws, inbox: &mpsc::UnboundedSender<ServerMe
         });
     }
 
+    // Our own pings, so noticing a dead connection (a suspended laptop, a
+    // dropped NAT entry) doesn't depend on how often the Server pings.
+    let mut ping = tokio::time::interval(d.cfg.ping_every);
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut heard = tokio::time::Instant::now();
     loop {
         tokio::select! {
-            msg = stream.next() => match msg {
+            msg = stream.next() => { heard = tokio::time::Instant::now(); match msg {
                 Some(Ok(Message::Text(text))) => match serde_json::from_str::<ServerMessage>(&text) {
                     Ok(ServerMessage::AssignmentResult { req, seq, result }) => {
                         if let Some((expected, reply)) = pending.remove(&req) {
@@ -298,7 +305,16 @@ async fn session(d: &Arc<Daemon>, ws: Ws, inbox: &mpsc::UnboundedSender<ServerMe
                 // Pings are answered by tungstenite as we keep reading.
                 Some(Ok(_)) => {}
                 Some(Err(e)) => return Err(e.into()),
-            },
+            } },
+            _ = ping.tick() => {
+                let silent = heard.elapsed();
+                if silent > d.cfg.ping_every * SILENT_PINGS {
+                    anyhow::bail!("nothing received for {silent:?}");
+                }
+                tokio::time::timeout(SEND_TIMEOUT, sink.send(Message::Ping(Bytes::new())))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("ping timed out"))??;
+            }
             changed = view.changed() => {
                 if changed.is_err() {
                     return Ok(());

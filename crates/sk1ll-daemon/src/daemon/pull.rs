@@ -76,8 +76,10 @@ impl Daemon {
                     if let PullResult::Updated { to, .. } = r {
                         tracing::info!("baseline is now {to}");
                     }
+                    // What the last reconcile failed at isn't solved by a pull.
                     if !matches!(r, PullResult::Blocked { .. }) {
-                        d.update(|v| v.last_error = None);
+                        let sync_error = lock(&d.sync_error).clone();
+                        d.update(|v| v.last_error = sync_error);
                     }
                 }
                 Err(e) => d.set_error(format!("pull: {e}")),
@@ -408,11 +410,14 @@ pub(super) fn is_rejected_push(e: &sk1ll_core::Error) -> bool {
         && !is_refused_push(e)
 }
 
-/// Whether the server's pre-receive check refused the push: for good, until
-/// the commit changes.
+/// Whether the server refused the push itself (its pre-receive check, or a
+/// limit): for good, until the commit changes. Losing a race for the branch
+/// to another push is reported as `[remote rejected]` too, but is over once
+/// that one is pulled.
 pub(super) fn is_refused_push(e: &sk1ll_core::Error) -> bool {
     let text = e.to_string();
-    text.contains("[remote rejected]") || text.contains("pre-receive hook declined")
+    (text.contains("[remote rejected]") || text.contains("pre-receive hook declined"))
+        && !["incorrect old value", "cannot lock ref", "failed to update ref"].iter().any(|race| text.contains(race))
 }
 
 /// What the server said about a refused push: its `remote:` lines.
