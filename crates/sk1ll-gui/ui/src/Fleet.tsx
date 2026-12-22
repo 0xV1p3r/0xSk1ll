@@ -11,7 +11,7 @@ import { toast } from './toast';
 import { cn } from '@/lib/utils';
 import { useMutation, type Resource } from './hooks';
 import { api } from './api';
-import { ago, needsAttention, shortSha, splitItem, statusLabels, statusOrder, time } from './model';
+import { ago, needsAttention, pushToast, shortSha, splitItem, statusLabels, statusOrder, time } from './model';
 import { Action, Confirm, Details, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, SectionTitle, StatusBadge, When } from './shared';
 import { FleetAssignments } from './FleetAssignments';
 import { HarnessKindBadge } from './harnessKinds';
@@ -83,7 +83,7 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
   const drafts = report?.drafts.length ?? 0, unpushed = report?.unpushed.length ?? 0;
   const queue = Number(conflicts.length > 0) + Number(drafts > 0) + Number(unpushed > 0) + Number(unmanaged.length > 0);
   const push = useMutation(changed);
-  const pushNow = () => void push.run(api.push, value => { if (!value.pushed) throw new Error('Push did not reach the Server.'); toast({ title: 'Push complete' }); });
+  const pushNow = () => void push.run(api.push, value => toast(pushToast(value)));
   // A selected Machine that was removed falls back to every Machine.
   useEffect(() => { if (data && selectedMachine && !data.machines.some(machine => machine.id === selectedMachine)) setSelectedMachine(undefined); }, [data, selectedMachine]);
   const visible = machines.filter(machine => selectedMachine ? machine.id === selectedMachine : filter === 'attention' ? needsAttention(machine) : filter === 'connected' ? machine.connected : true);

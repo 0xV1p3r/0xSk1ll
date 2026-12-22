@@ -806,7 +806,7 @@ async fn import_updates_resolve_branches_and_tags_to_upstream_commits() {
     let server = start_with(|c| c.import_protocols.push_str(":file")).await;
     let token = server.join("ws", &[]).await;
     let refs = [("branch", "main"), ("tag", "v1"), ("full-tag", "refs/tags/v1"), ("light", "light"), ("head", "HEAD")];
-    let pushed: Vec<_> = refs.iter().copied().chain([("missing", "nope")]).collect();
+    let pushed: Vec<_> = refs.iter().copied().chain([("missing", "nope"), ("pinned", PINNED)]).collect();
     let (locked, latest, _upstream) = push_moved_imports(&server, "ws", &token, &pushed).await;
     let view = eventually(|| async {
         let v: ImportsView = server.get_json(&token, "/imports").await;
@@ -823,9 +823,13 @@ async fn import_updates_resolve_branches_and_tags_to_upstream_commits() {
     assert!(view.skipped.is_empty(), "{view:?}");
 }
 
+/// The ref of an import pinned to the abbreviated SHA of its locked commit.
+const PINNED: &str = "<pinned>";
+
 fn write_imports(repo: &Path, imports: &[(&str, &str, &str)], locked: &str) {
     let (mut manifest, mut lock) = (String::new(), String::new());
     for &(name, source, git_ref) in imports {
+        let git_ref = if git_ref == PINNED { &locked[..7] } else { git_ref };
         manifest.push_str(&format!("[import.{name}]\nsource = {source:?}\nref = {git_ref:?}\nid = {name:?}\n"));
         lock.push_str(&format!(
             "[skills.{name}]\nsource = {source:?}\npath = \"\"\nref = {git_ref:?}\ncommit = \"{locked}\"\nhash = \"x\"\n"
@@ -1965,6 +1969,20 @@ fn backdate_code(server: &TestServer, code: &str, seconds: i64) {
     assert_eq!(changed, 1, "no such code");
 }
 
+/// A removed Machine can't let itself or anything else in again.
+#[tokio::test]
+async fn removing_a_machine_revokes_the_join_codes_it_created() {
+    let server = start().await;
+    let old = server.join("old", &[]).await;
+    let code = |response: reqwest::Response| async { response.json::<JoinCode>().await.unwrap().code };
+    let revoked = code(server.create_code(&old, None).await).await;
+    let kept = server.join_code().await;
+    let url = format!("{}/api/machines/old", server.url());
+    assert!(server.http().delete(url).bearer_auth(ADMIN).send().await.unwrap().status().is_success());
+    assert_eq!(server.try_join(&revoked, "back", &[]).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(server.try_join(&kept, "new", &[]).await.status(), StatusCode::CREATED);
+}
+
 /// A code is invalid from its `expires_at` on, and then looks just like a
 /// code that never existed.
 #[tokio::test]
@@ -2594,7 +2612,28 @@ async fn concurrent_assignment_writes_commit_once_per_revision() {
     assert_eq!(log.len(), items + CLIENTS);
 }
 
-/// A removal waits for the running push. A push that gets in line behind
+/// A Machine can't put off its own removal by pushing slowly: its pushes,
+/// running and in line, are stopped.
+#[cfg(feature = "failpoints")]
+#[tokio::test]
+async fn a_removal_stops_the_machines_own_pushes() {
+    use sk1ll_core::failpoints::Point;
+
+    let server = start_with(|c| c.push_idle = Duration::from_secs(60)).await;
+    let writer = server.join("writer", &[]).await;
+    let mut lock = PushLock::watch(&server);
+    lock.release();
+    let _active = hold_receive_pack(&server, &writer).await;
+    let queued = tokio::spawn(receive_pack(&server, "writer", &writer).send());
+    assert_eq!(lock.next().await, Point::ServerPushLockQueued);
+    let url = format!("{}/api/machines/writer", server.url());
+    let removal = server.http().delete(url).bearer_auth(ADMIN).timeout(Duration::from_secs(10)).send();
+    assert!(removal.await.unwrap().status().is_success());
+    assert_eq!(queued.await.unwrap().unwrap().status(), StatusCode::UNAUTHORIZED);
+    assert!(server.row("writer").await.is_none());
+}
+
+/// A removal waits for the running push of another machine. A push that gets in line behind
 /// it checks its Machine's registration again once it has the lock and is
 /// refused, even when the removal's caller disconnected while the removal
 /// ran: the removal keeps the lock until its database work commits.

@@ -470,8 +470,12 @@ impl Daemon {
                 v.has_origin = has_origin;
                 v.report = report;
                 v.awaiting_assignment = awaiting;
-                if let Some(e) = outcome.errors.first() {
-                    v.last_error = Some(crate::auth::redact(e));
+                let error = outcome.errors.first().map(|e| crate::auth::redact(e));
+                let solved = std::mem::replace(&mut *super::lock(&self.sync_error), error.clone());
+                // A clean reconcile takes back only what an earlier one said:
+                // a pull's or the connection's error is still true.
+                if error.is_some() || (solved.is_some() && v.last_error == solved) {
+                    v.last_error = error;
                 }
             },
         );
@@ -508,6 +512,7 @@ impl Daemon {
     fn publish_without_repo(&self, error: &Error) {
         let generation = self.snapshot().generation + 1;
         self.snapshot.send_replace(Snapshot::without_repo(generation, error));
+        *lock(&self.sync_error) = None;
         self.update(|v| {
             v.repo_ready = false;
             v.has_origin = false;
@@ -586,7 +591,7 @@ pub(crate) async fn run(d: Arc<Daemon>) {
             return;
         }
         if let Err(e) = d.reconcile_in_background().await {
-            d.set_error(format!("sync after file change: {e}"));
+            d.set_sync_error(format!("sync after file change: {e}"));
         }
     }
 }

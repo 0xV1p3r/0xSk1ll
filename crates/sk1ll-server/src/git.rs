@@ -593,9 +593,15 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
     // A push holds the lock from before receive-pack until its follow-up is
     // done, so pushes are announced one by one, in order. Removing a machine
     // takes the lock too: a push queued behind a removal of its machine is
-    // refused here, and a running one finishes first.
+    // refused here, and another machine's running one finishes first. The
+    // removed machine's own are stopped, in line or running.
+    let stop = if is_push { server.push_stop(&caller) } else { tokio_util::sync::CancellationToken::new() };
     let push = if is_push {
-        let guard = server.lock_push().await;
+        let guard = tokio::select! {
+            biased;
+            () = stop.cancelled() => return Ok(unauthorized()),
+            guard = server.lock_push() => guard,
+        };
         // Cleanup may have failed while this request was queued.
         if server.push_degraded.load(Ordering::SeqCst) {
             return Ok(degraded_response());
@@ -745,10 +751,14 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
             tokio::try_join!(upload, download, exited)?;
             Ok::<_, anyhow::Error>(())
         };
-        let result = tokio::time::timeout(max, exchange)
-            .await
-            .context("git backend overall deadline exceeded")
-            .and_then(|result| result);
+        let result = tokio::select! {
+            result = tokio::time::timeout(max, exchange) => Some(result),
+            () = stop.cancelled() => None,
+        };
+        let result = match result {
+            Some(result) => result.context("git backend overall deadline exceeded").and_then(|result| result),
+            None => Err(anyhow::anyhow!("the pushing machine is being removed")),
+        };
         if let Err(e) = result {
             tracing::warn!("git http-backend: {e:#}");
             // No descendant may update refs after follow-up examines them.

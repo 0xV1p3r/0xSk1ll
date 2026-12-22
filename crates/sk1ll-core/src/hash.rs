@@ -16,11 +16,8 @@ use crate::{Error, IoExt, Result};
 ///
 /// Paths and symlink targets are hashed as their exact bytes on Unix, where
 /// `\` is an ordinary file-name character; only on Windows do `\` separators
-/// in paths count as `/`. For every tree whose paths are valid UTF-8 without
-/// a `\` and whose symlink targets are valid UTF-8 (all but a handful of real
-/// trees), this is byte-for-byte the input of the
-/// earlier algorithm (lossy UTF-8, `\` always read as `/`), so the hashes in
-/// `sk1ll.lock` stay valid without a version prefix for ordinary trees.
+/// in paths count as `/`. An executable file (the one mode Git records) is
+/// marked as such, so losing or gaining the bit is a change like any other.
 pub fn hash_dir(dir: &Path) -> Result<String> {
     hash_dir_buffered(dir, excluded_from_personal_skill, &mut [0; BUFFER])
 }
@@ -59,13 +56,25 @@ fn hash_dir_buffered(dir: &Path, exclude: Exclusion, buf: &mut [u8]) -> Result<S
             hasher.update((to.len() as u64).to_le_bytes());
             hasher.update(&to);
         } else if ft.is_file() {
-            hasher.update(b"f");
+            hasher.update(if executable(&entry).at(entry.path())? { b"x" } else { b"f" });
             hasher.update(&rel);
             hasher.update([0]);
             hash_file(&mut hasher, entry.path(), buf).at(entry.path())?;
         }
     }
     Ok(format!("sha256:{}", hex(&hasher.finalize())))
+}
+
+/// Whether Git would record the file as executable: its owner may run it.
+#[cfg(unix)]
+fn executable(entry: &walkdir::DirEntry) -> std::io::Result<bool> {
+    use std::os::unix::fs::PermissionsExt;
+    Ok(fs::symlink_metadata(entry.path())?.permissions().mode() & 0o100 != 0)
+}
+
+#[cfg(not(unix))]
+fn executable(_: &walkdir::DirEntry) -> std::io::Result<bool> {
+    Ok(false)
 }
 
 /// Fingerprints the entire recovery payload, including directory entries,

@@ -313,9 +313,6 @@ stays in recovery, marked changed. Files already unlinked by then are gone,
 and they matched the fingerprint. `sk1ll recover discard` is the one
 recursive deletion, and it runs only on request.
 
-The cap is a cleanup target, not a strict ceiling. It is checked before a
-new copy is added, so recovery can sit above the cap until the next prune.
-
 ## Content browsing outside Unix
 
 On Unix, Skills file reads and tree listings pin directories and open each path

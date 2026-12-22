@@ -178,7 +178,7 @@ pub(super) fn apply_rule(repo: &Repo, action: &Action) -> Result<()> {
         Some(content) => {
             let scratch = Scratch::open(dir)?;
             let stage = scratch.path().join(format!("stage-{file}"));
-            crate::config_file::write_new(&stage, content.as_bytes())?;
+            crate::config_file::write_new(&stage, content.as_bytes(), None)?;
             let result = (|| {
                 let Some(RuleSeen::File { file, hash, payload }) = rule_seen(&stage)? else {
                     return Err(changed_since_plan(&stage));
@@ -329,12 +329,8 @@ pub(crate) fn rule_into_repo(
     refuse_linked_parent(repo, dest)?;
     crate::source::exclude_stages(repo.root());
     let stage = crate::source::unique(dir);
-    let result = crate::config_file::write_new(&stage, content.as_bytes()).and_then(|()| {
-        #[cfg(unix)]
-        if let Some(mode) = crate::config_file::existing_mode(dest) {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&stage, fs::Permissions::from_mode(mode)).at(&stage)?;
-        }
+    let mode = crate::config_file::existing_mode(dest);
+    let result = crate::config_file::write_new(&stage, content.as_bytes(), mode).and_then(|()| {
         let displace = Displace {
             repo,
             kind: Kind::Rule,

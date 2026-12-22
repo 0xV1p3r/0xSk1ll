@@ -235,7 +235,7 @@ pub(super) fn replace_file_published(
     let scratch = Scratch::open(holder)?;
     let leaf = real.file_name().expect("instructions file has a name").to_string_lossy();
     let tmp = scratch.path().join(format!("stage-block-{leaf}"));
-    crate::config_file::write_new(&tmp, text.as_bytes())?;
+    crate::config_file::write_new(&tmp, text.as_bytes(), crate::config_file::existing_mode(&real))?;
     let fail = |e: Error| {
         let _ = fs::remove_file(&tmp);
         Err(e)

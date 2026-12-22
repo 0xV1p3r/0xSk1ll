@@ -96,6 +96,8 @@ async fn check_at(server: &Server, head: &str, view: &mut ImportsView) -> anyhow
                 upstream,
             }),
             Ok(Some(_)) => {}
+            // No ref has that name: a pin to an abbreviated commit.
+            Ok(None) if abbreviates(&import.git_ref, &locked.commit) => {}
             Ok(None) => view.errors.push(ImportError { name, message: format!("ref `{}` not found", import.git_ref) }),
             Err(e) => view.errors.push(ImportError { name, message: format!("{e:#}") }),
         }
@@ -225,6 +227,10 @@ fn check_port(rest: &str, scp: bool) -> Result<(), String> {
         Some(port) if !scp && !port.is_empty() && port.len() <= 5 && port.bytes().all(|b| b.is_ascii_digit()) => Ok(()),
         _ => Err(format!("the URL has an invalid port `{rest}`")),
     }
+}
+
+fn abbreviates(git_ref: &str, commit: &str) -> bool {
+    git_ref.len() >= 4 && commit.starts_with(&git_ref.to_ascii_lowercase())
 }
 
 fn is_commit(git_ref: &str) -> bool {

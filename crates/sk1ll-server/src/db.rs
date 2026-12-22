@@ -253,6 +253,21 @@ pub fn delete_machine(conn: &Connection, id: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forgets the codes that can't be used any more: used or expired.
+pub fn prune_join_codes(conn: &Connection, now: i64, ttl: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM join_codes WHERE used_at IS NOT NULL OR created_at <= ?1",
+        params![now.saturating_sub(ttl)],
+    )?;
+    Ok(())
+}
+
+/// Revokes the codes `author` created.
+pub fn delete_join_codes_of(conn: &Connection, author: &str) -> Result<()> {
+    conn.execute("DELETE FROM join_codes WHERE created_by = ?1", [author])?;
+    Ok(())
+}
+
 pub fn insert_join_code(conn: &Connection, code_hash: &str, created_by: &str, now: i64, scope: Scope) -> Result<()> {
     conn.execute(
         "INSERT INTO join_codes (code_hash, created_by, created_at, scope) VALUES (?1, ?2, ?3, ?4)",

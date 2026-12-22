@@ -214,10 +214,11 @@ impl Assignment {
         Self { new_harnesses_default: false, ..Self::default() }
     }
 
-    /// `assignment.json` in sk1ll's cache directory ([`crate::paths::cache_dir`],
-    /// `$XDG_CACHE_HOME/sk1ll` by default).
+    /// `assignment.json` in sk1ll's state directory ([`crate::paths::state_dir`],
+    /// `$XDG_STATE_HOME/sk1ll` by default). A standalone Machine has it
+    /// nowhere else, so it is no cache.
     pub fn default_path() -> Result<PathBuf> {
-        Ok(crate::paths::cache_dir()?.join(ASSIGNMENT_FILE))
+        Ok(crate::paths::state_dir()?.join(ASSIGNMENT_FILE))
     }
 
     /// Loads `path`; a missing file is the all-enabled default.

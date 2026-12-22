@@ -384,7 +384,7 @@ async fn assignment_change_reaches_another_harness_without_git() {
     assert!(!snapshot.assignment.skill_enabled(HARNESS, &skill_id("x")));
     assert_eq!(b.head(), base);
     assert_eq!(git(&b.repo(), &["reflog"]), reflog, "no git operation moved anything");
-    let cached = Assignment::load(&b.cache_path()).unwrap();
+    let cached = Assignment::load(&b.assignment_path()).unwrap();
     assert_eq!(cached.harness(HARNESS).skills.get(&skill_id("x")), Some(&false), "the assignment is cached");
 }
 
@@ -699,6 +699,22 @@ async fn a_401_is_not_a_revocation() {
     assert!(!m.state().revoked);
 }
 
+/// A connection that goes silent without closing (a dropped NAT entry) is
+/// given up for a new one; one whose peer answers pings stays.
+#[tokio::test]
+async fn a_silent_connection_is_replaced() {
+    let server = FakeServer::new().await;
+    let mut m = solo("solo", &server.url(), Some(snapshot(1, &["x"]))).with_env("SK1LL_PING_INTERVAL", "1s");
+    m.start().await;
+    // Held open but never read again, so its pings go unanswered.
+    let (_silent, _) = server.accept().await;
+    let (ws, _) = server.accept().await;
+    assert!(m.log().contains("nothing received for"), "{}", m.log());
+    tokio::spawn(ws.for_each(|_| async {}));
+    let again = tokio::time::timeout(Duration::from_secs(5), server.listener.accept()).await;
+    assert!(again.is_err(), "an answering connection was given up");
+}
+
 /// A server of another protocol version refuses the connection (426) and
 /// names its release: the status says so and which side to upgrade, the
 /// machine keeps being managed, and a later accepted connection clears it.
@@ -778,11 +794,11 @@ async fn the_token_stays_out_of_git_urls_and_logs() {
     assert!(!b.log().contains(&token));
 }
 
-/// #4: the assignment is stored with its revision in the state dir, so
-/// losing the cache can't enable anything; without any stored snapshot the
+/// #4: the assignment is stored with its revision beside the state file, so
+/// losing the copy of it can't enable anything; without any stored snapshot the
 /// harnesses wait for the server's, which is taken even at the same revision.
 #[tokio::test]
-async fn losing_the_assignment_cache_keeps_disabled_skills_off() {
+async fn losing_the_assignment_copy_keeps_disabled_skills_off() {
     let mut server = Server::start().await;
     let (a, mut b, _) = fleet_of_two(&server).await;
     assert_eq!(b.harness_skill("x"), None, "a new machine starts with everything off");
@@ -790,16 +806,16 @@ async fn losing_the_assignment_cache_keeps_disabled_skills_off() {
     assert_eq!(b.snapshot().unwrap().revision, revision);
 
     b.stop();
-    std::fs::remove_dir_all(b.home.cache_dir()).unwrap();
+    std::fs::remove_file(b.assignment_path()).unwrap();
     b.start().await;
     eventually(|| async { (b.status().await.connection == Connection::Connected).then_some(()) }).await;
     assert_eq!(b.harness_skill("x"), None, "the disabled skill stays off");
-    assert!(b.cache_path().is_file(), "the cache is mirrored again");
+    assert!(b.assignment_path().is_file(), "the Assignment is mirrored again");
 
     b.stop();
     server.stop();
     std::fs::remove_file(b.snapshot_path()).unwrap();
-    std::fs::remove_dir_all(b.home.cache_dir()).unwrap();
+    std::fs::remove_file(b.assignment_path()).unwrap();
     b.start().await;
     let s = b.status().await;
     assert!(s.awaiting_assignment, "{s:?}");
@@ -1835,18 +1851,20 @@ async fn standalone_syncs_and_keeps_assignment_local_across_restarts() {
     let update = m.client.set_assignment("solo", &changes).await.unwrap();
     assert!(update.entries.is_empty());
     assert!(update.revision > original.revision);
-    assert!(!Assignment::load(&m.cache_path()).unwrap().skill_enabled(HARNESS, &skill_id("pdf")));
+    assert!(!Assignment::load(&m.assignment_path()).unwrap().skill_enabled(HARNESS, &skill_id("pdf")));
     assert!(m.harness_skill("pdf").is_none());
     assert!(!m.snapshot_path().exists(), "local snapshots must not become fleet snapshots");
     let revision = update.revision;
     m.stop();
+    // Clearing caches is always safe.
+    let _ = std::fs::remove_dir_all(m.home.cache_dir());
     m.start().await;
     assert_eq!(m.client.assignment("solo").await.unwrap().revision, revision);
     assert!(m.harness_skill("pdf").is_none());
     // A direct CLI assign atomically replaces this same file.
-    let mut assignment = Assignment::load(&m.cache_path()).unwrap();
+    let mut assignment = Assignment::load(&m.assignment_path()).unwrap();
     assignment.set_skill(HARNESS, &skill_id("pdf"), true);
-    assignment.save(&m.cache_path()).unwrap();
+    assignment.save(&m.assignment_path()).unwrap();
     eventually(|| async { (m.harness_skill("pdf").as_deref() == Some("edited")).then_some(()) }).await;
     assert!(m.status().await.assignment_revision > revision);
     // Defaults preserve current items, while later skills follow the new default.
@@ -1919,6 +1937,76 @@ async fn standalone_commits_locally_and_pushes_and_pulls_its_own_origin() {
     assert!(matches!(m.client.pull().await.unwrap(), sk1ll_daemon::local_api::PullResult::Blocked { .. }));
     assert_eq!(m.status().await.headline, MachineStatus::Blocked);
     assert_eq!(std::fs::read_to_string(m.repo().join("personal/pdf/SKILL.md")).unwrap(), "local draft");
+}
+
+/// A push that loses the race for the branch while the remote is already
+/// checking it is `[remote rejected]`, like one that is refused for good. It
+/// is retried on top of the push that won.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_that_loses_the_race_for_the_branch_is_retried() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut m = machine("solo");
+    sk1ll_core::Repo::init(&m.repo()).unwrap();
+    let bare = m.home.path().join("origin.git");
+    git(m.home.path(), &["init", "--quiet", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&m.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+    m.write_repo("personal/pdf/SKILL.md", "initial");
+    m.start().await;
+    m.commit_all().await;
+    assert!(m.client.push().await.unwrap().pushed);
+    let peer = m.home.path().join("peer");
+    git(m.home.path(), &["clone", "--quiet", bare.to_str().unwrap(), peer.to_str().unwrap()]);
+    write(&peer, "remote-notes", "the winner");
+    git(&peer, &["add", "-A"]);
+    git(&peer, &["commit", "--quiet", "-m", "won the race"]);
+    git(&peer, &["push", "--quiet", "origin", "main:winner"]);
+    let winner = git(&peer, &["rev-parse", "HEAD"]);
+    // Moves the branch between the remote's check of the push and its update.
+    let hook = bare.join("hooks/pre-receive");
+    let script = "#!/bin/sh\nrm hooks/pre-receive\nunset GIT_QUARANTINE_PATH\ngit update-ref refs/heads/main winner\n";
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    m.write_repo("personal/mine/SKILL.md", "mine");
+    m.commit(&["mine"]).await;
+    assert!(m.client.push().await.unwrap().pushed);
+    assert!(m.log().contains("[remote rejected]"), "{}", m.log());
+    assert!(!hook.exists());
+    assert_eq!(git(&m.repo(), &["rev-parse", "HEAD^"]), winner);
+    assert_eq!(git(&bare, &["rev-parse", "main"]), m.head());
+    assert_eq!(m.status().await.report.push_refused, None);
+}
+
+/// What a reconcile failed at stays in the status until one is clean,
+/// whatever pulls succeed meanwhile, and is gone then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sync_error_stays_in_the_status_until_a_clean_sync() {
+    let mut m = machine("solo");
+    sk1ll_core::Repo::init(&m.repo()).unwrap();
+    let bare = m.home.path().join("origin.git");
+    git(m.home.path(), &["init", "--quiet", "--bare", "-b", "main", bare.to_str().unwrap()]);
+    git(&m.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+    m.write_repo("personal/pdf/SKILL.md", "initial");
+    m.start().await;
+    m.commit_all().await;
+    assert!(m.client.push().await.unwrap().pushed);
+
+    // A file where the skills directory should be.
+    let skills = m.skills();
+    std::fs::remove_dir_all(&skills).unwrap();
+    std::fs::write(&skills, "in the way").unwrap();
+    let _ = m.client.sync(&Default::default()).await;
+    let error = eventually(|| async { m.status().await.last_error }).await;
+    let _ = m.client.pull().await;
+    assert_eq!(m.status().await.last_error, Some(error));
+
+    std::fs::remove_file(&skills).unwrap();
+    m.client.sync(&Default::default()).await.unwrap();
+    eventually(|| async { m.status().await.last_error.is_none().then_some(()) }).await;
+    assert_eq!(m.harness_skill("pdf").as_deref(), Some("initial"));
 }
 
 /// A Baseline that writes a file through a filter driver (Git LFS) leaves
@@ -2479,7 +2567,7 @@ async fn standalone_join_revalidates_after_registration_and_keeps_local_authorit
         )
         .await
         .unwrap();
-    let assignment = std::fs::read(m.cache_path()).unwrap();
+    let assignment = std::fs::read(m.assignment_path()).unwrap();
     let snapshot = std::fs::read(m.snapshot_path()).ok();
     let entered = std::sync::Arc::new(tokio::sync::Notify::new());
     let release = std::sync::Arc::new(tokio::sync::Notify::new());
@@ -2549,7 +2637,7 @@ async fn standalone_join_revalidates_after_registration_and_keeps_local_authorit
     use std::os::unix::fs::PermissionsExt;
     assert_eq!(std::fs::metadata(&pending[0]).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!m.log().contains("pending-secret"));
-    assert_eq!(std::fs::read(m.cache_path()).unwrap(), assignment);
+    assert_eq!(std::fs::read(m.assignment_path()).unwrap(), assignment);
     assert_eq!(std::fs::read(m.snapshot_path()).ok(), snapshot);
     // A restart is delayed by 300ms. Check after it would have run, then prove
     // that local writes are still accepted by the unfrozen standalone engine.
@@ -2599,7 +2687,7 @@ async fn standalone_join_snapshot_failure_rolls_back_and_retries_pending_registr
         .await
         .unwrap();
     let manifest = std::fs::read(m.repo().join("sk1ll.toml")).unwrap();
-    let assignment = std::fs::read(m.cache_path()).unwrap();
+    let assignment = std::fs::read(m.assignment_path()).unwrap();
     std::fs::create_dir(m.snapshot_path()).unwrap();
     let req = JoinApiRequest {
         server_url: server.url(),
@@ -2612,7 +2700,7 @@ async fn standalone_join_snapshot_failure_rolls_back_and_retries_pending_registr
     let error = m.client.join(&req).await.unwrap_err();
     assert!(!m.state_path().exists(), "partial activation: {}", error.message);
     assert_eq!(std::fs::read(m.repo().join("sk1ll.toml")).unwrap(), manifest);
-    assert_eq!(std::fs::read(m.cache_path()).unwrap(), assignment);
+    assert_eq!(std::fs::read(m.assignment_path()).unwrap(), assignment);
     assert!(m.snapshot_path().is_dir());
     assert_eq!(m.status().await.mode, DaemonMode::Standalone);
     assert!(sk1ll_core::EngineLock::try_acquire(&m.repo()).unwrap().is_none());
@@ -2816,7 +2904,7 @@ async fn render_and_dry_run_use_the_current_draft_without_writing() {
     m.write_repo("instructions/other.md", "---\nharnesses: [elsewhere]\n---\n\nSkip this.\n");
     let path = m.home.path().join("agent/rules/style.md");
     let config = sk1ll_core::MachineConfig::load(&m.machine_toml()).unwrap();
-    let assignment = Assignment::load(&m.cache_path()).unwrap();
+    let assignment = Assignment::load(&m.assignment_path()).unwrap();
     let cli_files = sk1ll_core::sync::render_instructions(&repo, &config.harnesses(), &assignment, HARNESS).unwrap();
 
     let files = m.client.call::<ep::RenderInstructions>(HARNESS, &()).await.unwrap();
@@ -3414,7 +3502,7 @@ async fn standalone_change_to_what_is_there_writes_nothing() {
     };
     let first =
         m.client.set_assignment("solo", &change(ToggleKind::NewSkillsDefault, None, Some(false))).await.unwrap();
-    let file = std::fs::read(m.cache_path()).unwrap();
+    let file = std::fs::read(m.assignment_path()).unwrap();
     for (kind, item_id, enabled) in
         [(ToggleKind::NewSkillsDefault, None, Some(false)), (ToggleKind::Skill, Some(skill_id("pdf")), None)]
     {
@@ -3422,6 +3510,6 @@ async fn standalone_change_to_what_is_there_writes_nothing() {
         assert_eq!(again.revision, first.revision, "{kind:?}");
         assert_eq!(again.assignment, first.assignment, "{kind:?}");
         assert!(again.assignment.harness(HARNESS).skills.is_empty(), "{kind:?}");
-        assert_eq!(std::fs::read(m.cache_path()).unwrap(), file, "{kind:?}");
+        assert_eq!(std::fs::read(m.assignment_path()).unwrap(), file, "{kind:?}");
     }
 }

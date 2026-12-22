@@ -110,6 +110,7 @@ fn the_server_reads_and_validates_its_environment() {
         ("SK1LL_SERVER_IMPORT_HOSTS", "a b"),
         ("SK1LL_SERVER_IMPORT_HOSTS", "git%68ub.com"),
         ("SK1LL_SERVER_JOIN_CODE_TTL", "0"),
+        ("SK1LL_SERVER_JOIN_CODE_TTL", "18446744073709551615d"),
         ("SK1LL_SERVER_OFFLINE_AFTER", "5w"),
         ("SK1LL_SERVER_IMPORT_POLL", "h"),
         ("SK1LL_SERVER_PING", "-1"),

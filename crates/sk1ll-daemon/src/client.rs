@@ -206,11 +206,14 @@ impl Client {
         }
     }
 
-    pub async fn update_imports(&self, req: &UpdateImportsRequest) -> Result<Vec<ImportUpdated>> {
+    pub async fn update_imports(&self, req: &UpdateImportsRequest) -> Result<ImportsUpdated> {
         if let Some(expected) = req.expected.as_deref() {
             let name =
                 req.name.as_deref().ok_or_else(|| ClientError::transport("a reviewed update needs an import name"))?;
-            return self.update_reviewed_import(name, req.force, Some(expected)).await.map(|updated| vec![updated]);
+            return self
+                .update_reviewed_import(name, req.force, Some(expected))
+                .await
+                .map(|updated| ImportsUpdated { updated: vec![updated], failed: Vec::new() });
         }
         self.call::<ep::UpdateImports>((), req).await
     }

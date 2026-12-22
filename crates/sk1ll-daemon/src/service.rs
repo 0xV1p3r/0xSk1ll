@@ -142,7 +142,7 @@ pub fn start(binary: &Path) -> anyhow::Result<Started> {
 
 fn start_systemd(binary: &Path) -> anyhow::Result<Started> {
     let unit = unit_path().context("cannot determine the config directory")?;
-    if !unit.exists() {
+    if !unit.exists() || std::fs::read_to_string(&unit).is_ok_and(|text| stale_unit(&text, binary)) {
         let dir = unit.parent().expect("unit path has a parent");
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
         std::fs::write(&unit, render_unit(binary)).with_context(|| format!("writing {}", unit.display()))?;
@@ -150,6 +150,20 @@ fn start_systemd(binary: &Path) -> anyhow::Result<Started> {
     }
     systemctl(&["enable", "--now", UNIT])?;
     Ok(Started::Systemd)
+}
+
+/// Whether `unit` is one [`render_unit`] wrote for a binary that has moved
+/// since. One the user changed is theirs, and stays as it is.
+pub fn stale_unit(unit: &str, binary: &Path) -> bool {
+    let Some(old) = unit
+        .lines()
+        .find_map(|line| line.strip_prefix("ExecStart=\"")?.strip_suffix("\" daemon"))
+        .map(|quoted| quoted.replace("$$", "$").replace("%%", "%").replace("\\\"", "\"").replace("\\\\", "\\"))
+    else {
+        return false;
+    };
+    let old = Path::new(&old);
+    old != binary && !executable(old) && render_unit(old) == unit
 }
 
 /// The shipped unit, with `ExecStart` pointing at `binary`.

@@ -101,7 +101,7 @@ impl Daemon {
         match repo.rename_item(&req.kind, &req.name, &req.to) {
             Ok(()) => {
                 if let Err(e) = self.reconcile(eng) {
-                    self.set_error(format!("reconciling after renaming {} to {item}: {e}", req.name));
+                    self.set_sync_error(format!("reconciling after renaming {} to {item}: {e}", req.name));
                 }
                 Ok(crate::local_api::RenameItemResponse { item })
             }

@@ -134,6 +134,36 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
   await waitFor(() => expect(screen.queryByRole('list', { name: 'Clashing items' })).toBeNull());
 });
 
+it('stops saying Blocked once the Machine no longer is, after a Pull that was', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+    Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'] });
+    daemon.status.server_baseline = 'b4se11ne0000';
+  } });
+  await heading('Draft');
+  await user.click(await screen.findByRole('button', { name: 'Pull Baseline' }));
+  await screen.findByText('Pull blocked');
+  expect(screen.getByRole('list', { name: 'Clashing items' })).toBeTruthy();
+  // Restored here or with the CLI: the Daemon finished the pull by itself.
+  Object.assign(daemon.status.report, { blocked: false, clashes: [] });
+  await notify('status');
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Clashing items' })).toBeNull());
+});
+
+it('says when there was nothing to push, and why a push after a commit failed', async () => {
+  const { daemon, user } = launch('standalone-origin', { hash: '#/draft' });
+  await heading('Draft');
+  daemon.override('push', () => Promise.resolve({ pushed: false }));
+  await user.click(await screen.findByRole('button', { name: 'Push' }));
+  expect(await screen.findByText('Nothing to push')).toBeTruthy();
+
+  daemon.override('push', () => Promise.reject({ message: 'origin is unreachable' }));
+  await user.click(screen.getByRole('button', { name: 'Commit (2)' }));
+  const commit = await dialog('Commit to local repository');
+  await user.click(commit.getByRole('checkbox', { name: 'Push after commit' }));
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  expect(await screen.findByText('origin is unreachable')).toBeTruthy();
+});
+
 it('pushes unpushed work and clears the notes an interrupted Keep mine left', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
     daemon.status.keep_report = [

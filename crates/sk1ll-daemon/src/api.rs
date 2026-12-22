@@ -29,10 +29,10 @@ use crate::local_api::endpoints as ep;
 use crate::local_api::{
     API_HEADER, API_VERSION, AddImportRequest, CommitMessage, CommitRequest, CommitResponse, ConflictTarget,
     ConflictView, DiffView, DraftEntry, Endpoint, Event, Fresh, HarnessApplied, HarnessChangeRequest, HarnessChoice,
-    HarnessPreview, HarnessSettings, HarnessView, ImportName, ImportUpdated, InstructionPreview, ItemQuery, ItemView,
-    ItemsQuery, JoinApiRequest, PullKeepRequest, PullKeepResult, PullResult, PushResult, ResolveImportRequest,
-    ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled, StatusView,
-    SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
+    HarnessPreview, HarnessSettings, HarnessView, ImportName, ImportUpdated, ImportsUpdated, InstructionPreview,
+    ItemQuery, ItemView, ItemsQuery, JoinApiRequest, PullKeepRequest, PullKeepResult, PullResult, PushResult,
+    ResolveImportRequest, ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled,
+    StatusView, SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
 };
 
 type St = State<Arc<Daemon>>;
@@ -524,7 +524,7 @@ async fn add_import(State(d): St, Json(req): Json<AddImportRequest>) -> Result<J
     Ok(Json(d.add_import(req).await?))
 }
 
-async fn update_imports(State(d): St, Json(req): Json<UpdateImportsRequest>) -> Result<Json<Vec<ImportUpdated>>> {
+async fn update_imports(State(d): St, Json(req): Json<UpdateImportsRequest>) -> Result<Json<ImportsUpdated>> {
     Ok(Json(d.update_imports(req).await?))
 }
 

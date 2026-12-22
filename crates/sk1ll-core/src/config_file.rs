@@ -129,8 +129,9 @@ impl Drop for Staged {
 /// Writes `bytes` into a new file at `path`, a staging name of the
 /// caller's own: whatever is there (a crash leftover, or a symlink to
 /// anywhere) is unlinked, never followed, and the file is created only if
-/// nothing took the name meanwhile.
-pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+/// nothing took the name meanwhile. With a `mode`, it is private until it
+/// is written, then has exactly that mode.
+pub(crate) fn write_new(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<()> {
     match fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(path),
         _ => {}
@@ -138,9 +139,16 @@ pub(crate) fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::custom_flags(&mut options, libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(if mode.is_some() { 0o600 } else { 0o666 });
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
     let mut file = options.open(path).at(path)?;
     file.write_all(bytes).at(path)?;
+    if let Some(mode) = mode {
+        set_mode(&file, mode).at(path)?;
+    }
     file.sync_all().at(path)
 }
 

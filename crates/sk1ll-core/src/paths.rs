@@ -1,7 +1,7 @@
 //! Where sk1ll keeps its own files outside the repo and the harnesses: its
 //! state directory (the recovery area's index and placement records, the
-//! machine lock, a pending Harness rename) and its cache directory (import
-//! sources, the Assignment). Each is what the process was configured with
+//! machine lock, a pending Harness rename, the Assignment) and its cache
+//! directory (import sources). Each is what the process was configured with
 //! ([`use_dirs`], which the daemon and the CLI call with their `Config`),
 //! else `SK1LL_STATE_DIR` / `SK1LL_CACHE_DIR`, else the platform's default.
 //! An empty variable counts as unset. Tests point them at temporary

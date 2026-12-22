@@ -33,6 +33,7 @@ use sk1ll_proto::{
 };
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use tokio_util::sync::CancellationToken;
 
 pub use config::Config;
 use error::{ApiError, Result};
@@ -52,6 +53,8 @@ pub struct Server {
     baseline: Mutex<Baseline>,
     /// Held across a whole push: receive-pack and the pass after it.
     push_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Stops the pushes each machine has running or in line, for its removal.
+    push_stops: Mutex<HashMap<String, CancellationToken>>,
     /// Reject pushes until restart if a backend may still be writing refs.
     push_degraded: AtomicBool,
     imports: Mutex<ImportsView>,
@@ -183,6 +186,7 @@ impl Server {
             next_conn: AtomicU64::new(1),
             baseline: Mutex::new(baseline),
             push_lock: Arc::default(),
+            push_stops: Mutex::default(),
             push_degraded: AtomicBool::new(false),
             imports: Mutex::default(),
             imports_due: Notify::new(),
@@ -364,14 +368,25 @@ impl Server {
 
     /// Removes `machine` (logged) and revokes its session. Holds the push
     /// lock, so a push either rechecks its token after the removal and is
-    /// refused, or finishes before the machine goes. The
+    /// refused, or finishes before the machine goes. The machine's own pushes
+    /// are stopped, so a slow one can't hold up its removal. The
     /// session is revoked under the DB lock that sessions register under, and
     /// only if it holds the removed token.
     /// The guard moves onto the database work's thread before that waits
     /// for the database, so dropping this future (a caller that disconnects)
     /// can't let a push in before the removal commits.
     async fn remove_machine(self: &Arc<Self>, caller: Caller, machine: String) -> Result<()> {
-        let push = self.lock_push().await;
+        {
+            let (caller, machine) = (caller.clone(), machine.clone());
+            self.db(move |conn| caller.current(conn)?.require_machine(&machine)).await?;
+        }
+        // In line first: a push the machine starts from here on waits behind
+        // the removal, and those it started before are stopped.
+        let (push, ()) = tokio::join!(biased; self.lock_push(), async {
+            if let Some(stop) = lock(&self.push_stops).remove(&machine) {
+                stop.cancel();
+            }
+        });
         let (server, author, now) = (self.clone(), caller.author().to_string(), now());
         blocking(move || {
             let _push = push;
@@ -454,6 +469,14 @@ impl Server {
             acquire.await
         };
         acquire.await
+    }
+
+    /// Cancelled once `caller`'s machine is being removed.
+    fn push_stop(&self, caller: &Caller) -> CancellationToken {
+        match caller {
+            Caller::Admin => CancellationToken::new(),
+            Caller::Machine { id, .. } => lock(&self.push_stops).entry(id.clone()).or_default().clone(),
+        }
     }
 
     async fn inventory_lock(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {

@@ -42,7 +42,7 @@ impl Daemon {
     pub(super) fn assignment_placement_outcome(&self, result: Result<Vec<String>>) -> Vec<String> {
         let errors = result.unwrap_or_else(|e| {
             let message = crate::auth::redact(&format!("applying the saved Assignment: {e}"));
-            self.set_error(message.clone());
+            self.set_sync_error(message.clone());
             vec![message]
         });
         errors.into_iter().map(|error| crate::auth::redact(&error)).collect()
@@ -128,7 +128,7 @@ impl Daemon {
         let snapshot =
             AssignmentSnapshot { revision: update.revision, assignment: update.assignment.clone(), registration: None };
         update.errors = self.apply_assignment(eng, snapshot).unwrap_or_else(|e| {
-            self.set_error(format!("applying the saved Assignment: {e}"));
+            self.set_sync_error(format!("applying the saved Assignment: {e}"));
             vec![crate::auth::redact(&e.to_string())]
         });
         if let Some(current) = self.applied()

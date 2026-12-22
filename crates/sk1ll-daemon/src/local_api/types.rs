@@ -551,6 +551,14 @@ pub struct ImportUpdated {
     pub changed: bool,
 }
 
+/// `POST /imports/update`: each import re-vendored into the draft, and each
+/// that couldn't be fetched, which stays as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportsUpdated {
+    pub updated: Vec<ImportUpdated>,
+    pub failed: Vec<sk1ll_proto::ImportError>,
+}
+
 /// `POST /imports/resolve`: what a pasted link leads to. Fetches it into the
 /// import cache; the repo is not changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

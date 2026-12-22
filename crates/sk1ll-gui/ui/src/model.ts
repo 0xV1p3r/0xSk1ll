@@ -1,4 +1,4 @@
-import type { Assignment, StatusView, CachedAssignmentSnapshot as AssignmentSnapshot, HarnessAssignment, ItemId, ItemRef, ItemView, MachineReport, MachineRow, MachineStatus, PullResult, ToggleChange } from './types';
+import type { Assignment, StatusView, CachedAssignmentSnapshot as AssignmentSnapshot, HarnessAssignment, ItemId, ItemRef, ItemView, MachineReport, MachineRow, MachineStatus, PullResult, PushResult, ToggleChange } from './types';
 
 export const needsAttention = (machine: MachineRow) => ['offline', 'blocked', 'conflict'].includes(machine.status);
 export const statusOrder: MachineStatus[] = ['offline', 'blocked', 'conflict', 'behind', 'drafting', 'in_sync'];
@@ -16,6 +16,8 @@ export function pullToast(result: PullResult) {
     : result.pending ? 'An interrupted pull still needs to finish.' : "The new Baseline clashes with this Machine's Draft.";
   return { title: 'Pull blocked', description };
 }
+/** A push that had nothing to send succeeded too. */
+export const pushToast = (result: PushResult) => ({ title: result.pushed ? 'Push complete' : 'Nothing to push' });
 // Shared vocabulary so every screen names the same things the same way.
 export const terms = { explicit: 'Explicit', inherited: 'Inherited', inheritedLong: 'Inherited from the Harness default', search: 'Search Skills and Rules' } as const;
 export function headline(offline: boolean, report: MachineReport | null, baseline: string | null): MachineStatus {
