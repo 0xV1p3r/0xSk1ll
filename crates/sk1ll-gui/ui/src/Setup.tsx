@@ -1,5 +1,5 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Check, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -29,11 +29,14 @@ export function CopyCommand({ command }: { command: string }) {
   return <div><div className="flex items-center gap-2"><pre className="min-w-0 flex-1 overflow-auto rounded-md border bg-muted px-3 py-2 font-mono text-xs">{command}</pre><Button variant="outline" size="sm" aria-label={`Copy ${command}`} onClick={() => { void (async () => { try { await navigator.clipboard.writeText(command); setCopied(true); setError(''); } catch (e) { setError(errorMessage(e)); } })(); }}>{copied ? 'Copied' : 'Copy'}</Button></div><span role="status" className="sr-only">{copied ? 'Command copied' : ''}</span><ErrorNotice error={error} /></div>;
 }
 // Every pre-app screen: one centred card with the wordmark.
-function Frame({ title, description, step, children, wide = false }: { title: string; description: ReactNode; step?: string; children: ReactNode; wide?: boolean }) {
+function Frame({ title, description, step, children, wide = false, focusTitle = !!step }: { title: string; description: ReactNode; step?: string; children: ReactNode; wide?: boolean; focusTitle?: boolean }) {
+  // Each step, and each page after joining, replaces the button that led to it, so its title takes the focus.
+  const heading = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (focusTitle) heading.current?.focus(); }, [focusTitle, step]);
   return <main className="relative grid min-h-svh place-items-center bg-muted/40 p-6">
     <div className="absolute top-4 right-4"><ThemeSelector /></div>
     <Card className={cn('w-full', wide ? 'max-w-xl' : 'max-w-lg')}>
-      <CardHeader><Wordmark />{step && <p className="text-xs text-muted-foreground">{step}</p>}<CardTitle className="text-xl">{title}</CardTitle>
+      <CardHeader><Wordmark />{step && <p className="text-xs text-muted-foreground">{step}</p>}<CardTitle ref={heading} tabIndex={-1} className="text-xl outline-none">{title}</CardTitle>
         <CardDescription>{description}</CardDescription></CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">{children}</CardContent>
     </Card>
@@ -92,7 +95,7 @@ export function ConnectionPage({ socket, error, apiMismatch = false }: { socket:
 }
 
 export function RestartingPage() {
-  return <Frame title="Joining the Fleet" description="The Daemon is restarting with this Machine's Fleet credentials.">
+  return <Frame focusTitle title="Joining the Fleet" description="The Daemon is restarting with this Machine's Fleet credentials.">
     <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />Restarting the Daemon…</Badge>
   </Frame>;
 }
@@ -142,16 +145,18 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
   }, () => setStep('details'));
   const [path, setPath] = useState<SetupPath>('local');
   if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
+    <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setStep('harnesses'); }}>
     <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine is used</legend>
       {setupPaths.map(option => <label key={option.value} className="flex cursor-pointer gap-3 rounded-lg border p-3 has-checked:border-primary has-checked:bg-accent/50 has-focus-visible:ring-3 has-focus-visible:ring-ring">
-        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => setPath(option.value)} className="mt-0.5 accent-primary outline-none" />
+        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => setPath(option.value)} className="mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-control-border bg-card outline-none checked:border-[5px] checked:border-primary" />
         <span className="flex flex-col gap-0.5"><span className="font-medium">{option.title}</span><span className="text-muted-foreground">{option.description}</span></span>
       </label>)}
     </fieldset>
     <a className="self-start text-sm underline underline-offset-4" href="https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server" target="_blank" rel="noreferrer"
       onClick={event => { if (isTauri()) { event.preventDefault(); void docs.run(api.openFleetDeploymentDocs); } }}>Deploy the Server</a>
     <ErrorNotice error={docs.error} />
-    <div><Button onClick={() => setStep('harnesses')}>Continue</Button></div>
+    <div><Button type="submit">Continue</Button></div>
+    </form>
   </Frame>;
   if (step === 'harnesses') return <Frame wide step="Step 2 of 3" title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
     <HarnessStep revision={harnessRevision} toggle={harnessSave} onFound={onFound} declined={declined} setDeclined={setDeclined} />
@@ -244,7 +249,7 @@ export function StartingAssignment({ status, onDone, openMatrix }: { status: Sta
   // What turning everything on could not do, shown before leaving this screen. A retry that fails before writing keeps it.
   const [left, setLeft] = useState<{ errors: string[]; empty: boolean }>();
   const connected = status.connection === 'connected';
-  return <Frame wide title="Choose the starting Assignment" description={`${status.machine_id} joined the Fleet. Its Harnesses start with every Skill and Rule off.`}>
+  return <Frame focusTitle wide title="Choose the starting Assignment" description={`${status.machine_id} joined the Fleet. Its Harnesses start with every Skill and Rule off.`}>
     {!connected && <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />Connecting to the Server…</Badge>}
     <div className="flex flex-col gap-2">
       <Button className="self-start" disabled={!connected || run.pending} onClick={() => void run.run(async () => {

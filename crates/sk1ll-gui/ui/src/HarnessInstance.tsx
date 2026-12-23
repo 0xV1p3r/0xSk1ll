@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, useDialogExit } from '@/components/ui/dialog';
 import { toolName } from './harnessKinds';
 import type { HarnessChange, HarnessChoice } from './types';
 
@@ -58,7 +58,8 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
     // The Daemon starts it from the preset as this Machine has it: its paths in the preset's folder move to this one.
     onSubmit({ op: 'add', name, preset: kind, home: folder }, copy ? preset.name : undefined);
   };
-  return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
+  const { close, ...exit } = useDialogExit(onClose);
+  return <Dialog {...exit} onOpenChange={next => { if (!next) close(); }}>
     <DialogContent><DialogHeader><DialogTitle>Add another {tool} config folder</DialogTitle>
       <DialogDescription>Another config folder of {tool}, for a second account say, is a Harness of its own with {preset.name}'s settings under that folder. It is saved in machine.toml; the next step shows what sync will do.</DialogDescription></DialogHeader>
       <form onSubmit={e => { e.preventDefault(); submit(); }}><FieldGroup>
@@ -70,6 +71,6 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
           <FieldLabel htmlFor="instance-copy" className="font-normal">Copy assignment from {preset.name}</FieldLabel></Field>
         <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts as any new Harness does (on a Fleet, with everything off).'}</FieldDescription>
         <FieldError>{error}</FieldError>
-        <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit" disabled={suggesting}>Preview change</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button type="submit" disabled={suggesting}>Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;
 }

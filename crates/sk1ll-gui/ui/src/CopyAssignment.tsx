@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, useDialogExit } from '@/components/ui/dialog';
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { NativeSelect } from '@/components/ui/native-select';
 import { api, errorMessage, errorStatus } from './api';
@@ -64,7 +64,8 @@ export function CopyAssignment({ target, expected, targetHarnesses, sources, clo
     }
   };
 
-  return <Dialog open onOpenChange={open => { if (!open && !busy) close(); }}>
+  const { close: leave, ...exit } = useDialogExit(close);
+  return <Dialog {...exit} onOpenChange={open => { if (!open && !busy) leave(); }}>
     <DialogContent showCloseButton={!busy}>
       <DialogTitle>Copy Assignment from…</DialogTitle>
       <DialogDescription>Copy to {target}. Replace copies defaults and explicit toggles. Merge fills unset toggles and keeps the target defaults.</DialogDescription>
@@ -93,7 +94,7 @@ export function CopyAssignment({ target, expected, targetHarnesses, sources, clo
       {currentPreview && <p role="status">{currentPreview.result.count} {currentPreview.result.count === 1 ? 'change' : 'changes'} to item toggles and defaults</p>}
       <ErrorNotice error={error} />
       <DialogFooter>
-        <Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>
+        <Button variant="outline" disabled={busy} onClick={leave}>Cancel</Button>
         <Button disabled={busy || !source || !harnesses.length || currentPreview?.result.count === 0}
           onClick={() => void submit()}>{currentPreview ? 'Copy Assignment' : 'Preview changes'}</Button>
       </DialogFooter>

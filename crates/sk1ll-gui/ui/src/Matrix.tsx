@@ -310,7 +310,6 @@ function AuthorityMatrix({ revision, status, target, openLog }: MatrixProps) {
         <span className="inline-flex items-center gap-1.5"><CheckboxSwatch explicit={false} enabled /><CheckboxSwatch explicit={false} enabled={false} />{terms.inheritedLong}</span>
       </div>
     </PanelToolbar>
-    {!standalone && <OrphanToggles revision={revision} machine={data.fleet.machines.find(row => row.id === status.machine_id)} changed={() => void resource.refresh()} />}
     <span id="default-hint" className="sr-only">{defaultHint}</span>
     {groups.length > 0 && <div className="overflow-hidden [&_[data-slot=table-container]]:max-h-[max(24rem,calc(100svh-9rem))] [&_[data-slot=table-container]]:scroll-pt-[4.5rem]"><Table aria-label="Assignment matrix" stickyFirstColumn>
       <TableHeader><TableRow className="bg-muted hover:bg-muted">
@@ -320,7 +319,7 @@ function AuthorityMatrix({ revision, status, target, openLog }: MatrixProps) {
           {g.loaded ? <Button size="icon-xs" variant="ghost" className="text-muted-foreground aria-expanded:bg-transparent aria-expanded:text-muted-foreground aria-expanded:hover:bg-muted" aria-expanded={!g.collapsed} aria-label={`${g.machine.id} Harnesses`}
             onClick={() => setCollapsed(old => g.collapsed ? old.filter(id => id !== g.machine.id) : [...old, g.machine.id])}>
             <ChevronRight className={cn('transition-transform', !g.collapsed && 'rotate-90')} /></Button> : <span aria-hidden className="size-6" />}
-          {g.machine.id}{g.machine.id === status.machine_id && <Badge variant="outline" className="border-primary/20 bg-brand-soft text-brand-ink">This Machine</Badge>}
+          {g.machine.id}{g.machine.id === status.machine_id && <Badge variant="brand">This Machine</Badge>}
           {!standalone && g.loaded && data.fleet.machines.length > 1 &&
             (g.machine.id === status.machine_id || data.fleet.machines.find(machine => machine.id === status.machine_id)?.scope !== 'self') &&
             menu(`Actions for ${g.machine.id}`, [{ label: 'Copy Assignment from…', run: () => {
@@ -330,12 +329,12 @@ function AuthorityMatrix({ revision, status, target, openLog }: MatrixProps) {
           {g.offline && <span className="inline-flex items-center gap-1.5 text-xs font-normal text-muted-foreground"><span aria-hidden className="size-2 rounded-full border-[1.5px] border-muted-foreground" />Offline</span>}
         </div></TableHead>)}
       </TableRow><TableRow className="bg-muted hover:bg-muted">
-        {segments(c => <TableHead key={`${c.machine}/${c.harness}`} scope="col" className={cn(headEdge, 'top-10 h-8 min-w-28 first:pl-2 font-mono text-xs font-normal text-muted-foreground')}><div className="flex items-center justify-between gap-1"><span className="inline-flex items-center gap-1">{c.harness}<HarnessKindBadge harness={{ name: c.harness, kind: kindOf(c.machine, c.harness) }} /></span>{menu(`Actions for ${c.machine} / ${c.harness}`, [
+        {segments(c => <TableHead key={`${c.machine}/${c.harness}`} scope="col" className={cn(headEdge, 'top-9 h-8 min-w-28 first:pl-2 font-mono text-xs font-normal text-muted-foreground')}><div className="flex items-center justify-between gap-1"><span className="inline-flex items-center gap-1">{c.harness}<HarnessKindBadge harness={{ name: c.harness, kind: kindOf(c.machine, c.harness) }} /></span>{menu(`Actions for ${c.machine} / ${c.harness}`, [
           { label: 'Enable all visible items', run: () => columnBulk(c, true) },
           { label: 'Disable all visible items', run: () => columnBulk(c, false) },
         ], !!pending.get(c.machine) || !items.some(item => available(item, c.machine)))}</div></TableHead>,
-        g => g.loaded ? <TableHead key={`${g.machine.id}/collapsed`} scope="col" className={cn(headEdge, 'top-10 h-8 text-xs font-normal text-muted-foreground')}>{count(g.harnesses.length, 'Harness', 'Harnesses')}</TableHead>
-          : <TableHead key={`${g.machine.id}/unavailable`} scope="col" className={cn(headEdge, 'top-10 h-auto min-w-56 py-1.5 text-xs font-normal whitespace-normal')}>
+        g => g.loaded ? <TableHead key={`${g.machine.id}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{count(g.harnesses.length, 'Harness', 'Harnesses')}</TableHead>
+          : <TableHead key={`${g.machine.id}/unavailable`} scope="col" className={cn(headEdge, 'top-9 h-auto min-w-56 py-1.5 text-xs font-normal whitespace-normal')}>
             <div role="alert" className="flex items-start justify-between gap-2"><span className="min-w-0 break-words text-destructive-foreground">Assignment not loaded: {own(data.failed, g.machine.id)}</span>
               <Button size="xs" variant="outline" className="shrink-0" disabled={retrying.has(g.machine.id)} aria-label={`Retry loading the Assignment of ${g.machine.id}`}
                 onClick={() => void retry(g.machine.id)}><Pending pending={retrying.has(g.machine.id)}>Retry</Pending></Button></div></TableHead>)}
@@ -347,7 +346,7 @@ function AuthorityMatrix({ revision, status, target, openLog }: MatrixProps) {
             <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={`About the default for new ${kind}s`} />}><Info /></TooltipTrigger>
               <TooltipContent className="max-w-64">{defaultHint}</TooltipContent></Tooltip></div></TableHead>
           {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><label className="flex min-h-8 cursor-pointer items-center justify-center pr-7">
-            <Switch.Root className="inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border/45 p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75 data-disabled:cursor-not-allowed data-disabled:opacity-50"
+            <Switch.Root className="inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75 data-disabled:cursor-not-allowed data-disabled:opacity-50"
               checked={harnessOf(assignment(c.machine), c.harness)[kind === 'skill' ? 'new_skills_default' : 'new_rules_default']}
               disabled={!!pending.get(c.machine)} aria-label={`Default for new ${kind}s in ${c.machine} / ${c.harness}`} aria-describedby="default-hint"
               onCheckedChange={enabled => void write(c.machine, [{ harness: c.harness,
@@ -377,10 +376,12 @@ function AuthorityMatrix({ revision, status, target, openLog }: MatrixProps) {
         </TableRow>)}
       </TableBody>
     </Table></div>}
-    {!items.length && <Nothing title={search || kindFilter !== 'all' ? 'No matching items' : 'No Skills or Rules'}>
+    {!items.length && <Nothing className="rounded-none border-0" title={search || kindFilter !== 'all' ? 'No matching items' : 'No Skills or Rules'}>
       {search || kindFilter !== 'all' ? 'Change the search or kind filter to see more items.' : "Add a Skill or Rule to this Machine's Draft to get started."}</Nothing>}
-    {!groups.length && <Nothing title={selected.length ? 'No Harnesses' : 'No Machines selected'}>
+    {!groups.length && <Nothing className="rounded-none border-0" title={selected.length ? 'No Harnesses' : 'No Machines selected'}>
       {selected.length ? 'No Harnesses reported. Check the Machine configuration in Settings.' : 'Choose Machines above to show their Harnesses.'}</Nothing>}
+    {/* Below the table: it loads later, and must not push the checkboxes down under the pointer. */}
+    {!standalone && <OrphanToggles revision={revision} machine={data.fleet.machines.find(row => row.id === status.machine_id)} changed={() => void resource.refresh()} />}
     </Panel>
   </>;
 }
@@ -392,7 +393,7 @@ function OrphanToggles({ revision, machine, changed }: { revision: number; machi
   if (orphans.length === 0) return resource.error ? <ErrorNotice error={resource.error} /> : null;
   const self = machine?.scope === 'self';
   const clearable = self ? orphans.filter(orphan => orphan.machine === machine.id) : orphans;
-  return <PanelToolbar>
+  return <PanelToolbar className="border-t border-b-0">
     <span className="text-sm">{orphans.length} {orphans.length === 1 ? 'toggle' : 'toggles'} for items that no longer exist</span>
     {clearable.length > 0 && <Confirm label="Clear" title="Clear orphan toggles?"
       description={self ? 'Clear these orphan toggles for this Machine.' : 'Clear these orphan toggles across the Fleet.'}

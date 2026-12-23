@@ -69,10 +69,10 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
       <Action className="h-8" label="Check now" disabled={batchPending} action={async () => setData(await api.checkImports())} />
       {(data?.updates.length ?? 0) >= 2 && <Action label="Update all into Draft" disabled={batchPending} action={updateAll} />}
       <div className="ml-auto"><AddImport initiallyOpen={openAdd} changed={changed} reviewDraft={reviewDraft} /></div></PanelToolbar>
-    {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-green-600" />}<span>{result.name}: {result.error ? `Failed: ${result.error}` : 'Updated into Draft.'}</span></li>)}</ul>}
+    {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${result.error}` : 'Updated into Draft.'}</span></li>)}</ul>}
     <InDraft name={updated} reviewDraft={reviewDraft} />
     <ErrorNotice error={error} />{loading && !data && <Loading rows={2} />}
-    {data && (!rows.length ? <Nothing title="No Imports yet">Add an Import to bring Skills from a git source into the Draft.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
+    {data && (!rows.length ? <Nothing className="rounded-none border-0" title="No Imports yet">Add an Import to bring Skills from a git source into the Draft.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
       <TableHeader><TableRow>{['Import'].map(label => <TableHead key={label}>{label}</TableHead>)}<TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
       <TableBody>{rows.map(entry => {
         const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name), skipped = data.skipped?.find(s => s.name === entry.name);
@@ -87,7 +87,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
             : update ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="info">Update available</Badge><code className="font-mono text-xs text-muted-foreground">{shortSha(update.locked)} → {shortSha(update.upstream)}</code></div>
             : skipped ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="secondary">Not checked by Server</Badge><span className="break-words text-xs text-muted-foreground" title={skipped.reason}>{skipped.reason}. Check now checks it from this Machine.</span></div>
             : <Badge variant={data.checked_at === null ? 'secondary' : 'success'}>{data.checked_at === null ? 'Not checked' : 'Up to date'}</Badge>}</div>
-          <p className="mt-1 break-all text-xs text-muted-foreground">Source: {entry.source} · Ref: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Locked commit: <code title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
+          <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Source: {entry.source} · Ref: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Locked commit: <code className="whitespace-nowrap" title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
           {update && <UpstreamChanges key={`${update.locked}:${update.upstream}`} update={update} />}
           {refusal && <p role="alert" className="mt-1 text-sm text-destructive">This Import has local edits. Fork it to keep them, or overwrite them with the upstream version.</p>}</TableCell>
           <TableCell className="align-top"><div className="flex justify-end gap-2 [&_button]:h-8">{update && !refusal && <Action disabled={batchPending} label="Update into Draft" ariaLabel={`Update ${entry.name} into Draft`} action={async () => {
@@ -103,7 +103,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
                 description={`This replaces your local edits with upstream commit ${shortSha(update?.upstream)} in this Machine’s Draft.`}
                 action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />
             </>}
-            <Confirm disabled={batchPending} label="Remove" triggerVariant="outline" ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={`Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
+            <Confirm disabled={batchPending} label="Remove" ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={`Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
               action={() => api.removeImport(entry.name)} onDone={() => { setUpdated(`${entry.name} removal`); setData(previous => previous && { ...previous, imports: rows.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name), skipped: previous.skipped?.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
       })}</TableBody></Table></div>)}
     </Panel>

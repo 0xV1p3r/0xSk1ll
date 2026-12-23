@@ -7,8 +7,28 @@ import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
 
-function Dialog({ ...props }: DialogPrimitive.Root.Props) {
-  return <DialogPrimitive.Root data-slot="dialog" {...props} />
+const DialogOpen = React.createContext(true)
+
+// Keeps a closing dialog's last content through its exit animation, although its state is usually cleared by then.
+const FrozenWhenClosed = React.memo(
+  function FrozenWhenClosed({ children }: { open: boolean; children: React.ReactNode }) {
+    return children
+  },
+  (_, next) => !next.open
+)
+
+function Dialog({ children, ...props }: Omit<DialogPrimitive.Root.Props, "children"> & { children?: React.ReactNode }) {
+  return (
+    <DialogPrimitive.Root data-slot="dialog" {...props}>
+      <DialogOpen.Provider value={props.open ?? true}>{children}</DialogOpen.Provider>
+    </DialogPrimitive.Root>
+  )
+}
+
+// For a dialog its parent mounts on demand: `close` plays the exit animation, then `onClosed` lets the parent unmount it.
+function useDialogExit(onClosed: () => void) {
+  const [open, setOpen] = React.useState(true)
+  return { open, close: () => setOpen(false), onOpenChangeComplete: (open: boolean) => { if (!open) onClosed() } }
 }
 
 function DialogTrigger({ ...props }: DialogPrimitive.Trigger.Props) {
@@ -31,7 +51,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-black/10 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
+        "fixed inset-0 isolate z-50 bg-black/30 dark:bg-black/60 duration-100 supports-backdrop-filter:backdrop-blur-xs data-open:animate-in data-open:fade-in-0 data-closed:animate-out data-closed:fade-out-0",
         className
       )}
       {...props}
@@ -47,18 +67,19 @@ function DialogContent({
 }: DialogPrimitive.Popup.Props & {
   showCloseButton?: boolean
 }) {
+  const open = React.useContext(DialogOpen)
   return (
     <DialogPortal>
       <DialogOverlay />
       <DialogPrimitive.Popup
         data-slot="dialog-content"
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] overflow-y-auto -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground ring-1 ring-foreground/10 duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
+          "fixed top-1/2 left-1/2 z-50 grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh-2rem)] w-full max-w-[calc(100%-2rem)] overflow-y-auto scroll-pb-20 -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-xl ring-1 ring-control-edge duration-100 outline-none sm:max-w-sm data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95",
           className
         )}
         {...props}
       >
-        {children}
+        <FrozenWhenClosed open={open}>{children}</FrozenWhenClosed>
         {showCloseButton && (
           <DialogPrimitive.Close
             data-slot="dialog-close"
@@ -102,7 +123,7 @@ function DialogFooter({
     <div
       data-slot="dialog-footer"
       className={cn(
-        "-mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-muted/50 p-4 sm:flex-row sm:justify-end",
+        "sticky -bottom-4 z-10 -mx-4 -mb-4 flex flex-col-reverse gap-2 rounded-b-xl border-t bg-[color-mix(in_srgb,var(--muted)_50%,var(--popover))] p-4 sm:flex-row sm:justify-end",
         className
       )}
       {...props}
@@ -157,4 +178,5 @@ export {
   DialogPortal,
   DialogTitle,
   DialogTrigger,
+  useDialogExit,
 }

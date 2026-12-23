@@ -14,7 +14,7 @@ import type { ConflictView, RecoveryState } from './types';
 function ConflictDiff({ entry, displaced }: { entry: ConflictView; displaced: boolean }) {
   const load = useCallback(() => api.conflictDiff(displaced ? { id: entry.id! } : { harness: entry.harness, name: entry.name }), [entry.id, entry.harness, entry.name, displaced]);
   const { data, error, loading } = useResource(load, 0);
-  return <div className="mt-1.5 flex flex-col gap-1.5"><p className="text-xs text-muted-foreground">− {displaced ? 'Recovered content' : 'Harness edit'} / + Draft</p>
+  return <div className="mt-1.5 flex flex-col gap-1.5"><p className="text-xs text-muted-foreground">{displaced ? `− Recovered content${entry.adoptable ? ' (Adopt uses this)' : ''} / + Draft` : `− Harness edit${entry.adoptable ? ' (Adopt keeps this)' : ''} / + Draft (Overwrite keeps this)`}</p>
     <ErrorNotice error={error} />{loading && <Loading rows={2} />}
     {data?.target && <p className="text-xs break-all">Draft destination <code className="font-mono">{data.target}</code></p>}
     {data && <DiffView diff={data.diff} label="Conflict diff" />}</div>;
@@ -71,11 +71,11 @@ function Conflict({ entry, displaced, changed, adopted, expanded }: {
           adopted(name);
           toast({ title: `${name} adopted into Draft`, description: path });
         }} onDone={changed} />}
-      <Confirm label={displaced ? 'Discard' : 'Overwrite'} triggerVariant="outline"
+      <Confirm label={displaced ? 'Discard' : 'Overwrite'}
         ariaLabel={`${displaced ? 'Discard' : 'Overwrite'} ${entry.name} in ${entry.harness}`} title={`${displaced ? 'Discard' : 'Overwrite'} ${entry.name} in ${entry.harness}?`}
         description={displaced ? <>Permanently remove recovered content for {entry.name} from {entry.harness} at <code className="font-mono break-all">{entry.path ?? entry.dest}</code>. The Draft is unchanged.</>
-          : <>Replace {entry.name} in {entry.harness} at <code className="font-mono break-all">{entry.dest}</code> with the content in this Machine's Draft and Baseline.</>}
-        action={() => displaced ? api.discardDisplaced(entry.id!) : api.overwrite(target)} onDone={() => { toast({ title: `${entry.name} ${displaced ? 'discarded' : 'overwritten'}` }); changed(); }}
+          : <>Replace {entry.name} in {entry.harness} at <code className="font-mono break-all">{entry.dest}</code> with the content in this Machine's Draft and Baseline. Your Harness edit moves to Recovered content, where you can still Adopt it.</>}
+        action={() => displaced ? api.discardDisplaced(entry.id!) : api.overwrite(target)} onDone={() => { toast({ title: `${entry.name} ${displaced ? 'discarded' : 'overwritten'}`, description: displaced ? undefined : 'Your edit is kept in Recovered content.' }); changed(); }}
         disabled={displaced && !entry.id} />
     </CardFooter>
   </Card>;

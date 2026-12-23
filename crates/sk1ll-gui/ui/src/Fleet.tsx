@@ -103,15 +103,15 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
     {data && <>
       {(!!error || !live) && <Notice title="Showing last available Fleet data">Server updates are unavailable, so Machine reports may be out of date.
         Read from the Daemon {ago(updatedAt ?? null).toLowerCase()}.</Notice>}
-      <div className="@container min-w-0"><div className="grid min-w-0 items-start gap-3.5 @min-[1000px]:grid-cols-[minmax(0,1fr)_320px]">
+      <div className="@container min-w-0"><div className="grid min-w-0 items-start gap-3.5 @min-[900px]:grid-cols-[minmax(0,1fr)_260px] @min-[1100px]:grid-cols-[minmax(0,1fr)_320px]">
         <div className="flex min-w-0 flex-col gap-3.5">
           <Panel label="Fleet health" className="gap-0 border py-0 ring-0">
             <PanelToolbar><SectionTitle id="fleet-health-title">Fleet health</SectionTitle>
               <div className="ml-auto flex items-center gap-2 text-xs"><span className="text-muted-foreground">baseline</span><code className="font-mono text-foreground">{shortSha(data.baseline)}</code></div></PanelToolbar>
             <div className="flex flex-col gap-2.5 p-3.5">
-              <div role="img" aria-label={machines.length ? `Fleet health: ${health.map(group => `${group.count} ${statusLabels[group.status]}`).join(', ')}. ${machines.length} Machines total.` : 'Fleet health: No Machines.'} className="flex h-12 gap-1 overflow-hidden rounded-lg bg-muted">
+              <div role="img" aria-label={machines.length ? `Fleet health: ${health.map(group => `${group.count} ${statusLabels[group.status]}`).join(', ')}. ${machines.length} Machines total.` : 'Fleet health: No Machines.'} className="flex h-2.5 gap-0.5 overflow-hidden rounded-full bg-muted">
                 {health.filter(group => group.count > 0).map(group => <span key={group.status} aria-hidden className={statusColor[group.status]} style={{ flex: group.count }} />)}</div>
-              <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs text-muted-foreground sm:grid-cols-3 xl:grid-cols-6">{health.map(group => <span key={group.status} className={cn('flex items-center gap-2', !group.count && 'opacity-40')}><span aria-hidden className={cn('size-2 rounded-xs', statusColor[group.status])} /><b className="text-xl font-semibold text-foreground tabular-nums">{group.count}</b>{statusLabels[group.status]}</span>)}</div>
+              <div className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs text-muted-foreground sm:grid-cols-3 xl:grid-cols-6">{health.map(group => <span key={group.status} className="flex items-center gap-2"><span aria-hidden className={cn('size-2 rounded-xs', statusColor[group.status], !group.count && 'opacity-40')} /><b className={cn('text-xl tabular-nums', group.count ? 'font-semibold text-foreground' : 'font-normal')}>{group.count}</b>{statusLabels[group.status]}</span>)}</div>
             </div>
           </Panel>
           <Panel label="Machines" className="@container/machines min-w-0 gap-0 border py-0 ring-0">
@@ -133,7 +133,7 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
           const expanded = open.includes(machine.id);
           return <Fragment key={machine.id}>
             <TableRow data-state={expanded ? 'selected' : undefined} className="h-14 cursor-pointer" onClick={() => toggle(machine.id)}>
-              <TableCell className="relative pl-4"><span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', statusColor[machine.status])} /><div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"><span className="max-w-full truncate font-medium" title={machine.id}>{machine.id}</span>{machine.id === machineId && <Badge variant="info" className="shrink-0">This Machine</Badge>}{machine.scope === 'self' && <Badge variant="secondary" className="shrink-0" title={scopeSummary.self}>Self-only</Badge>}</div>
+              <TableCell className="relative pl-4"><span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', statusColor[machine.status])} /><div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"><span className="max-w-full truncate font-medium" title={machine.id}>{machine.id}</span>{machine.id === machineId && <Badge variant="brand" className="shrink-0">This Machine</Badge>}{machine.scope === 'self' && <Badge variant="secondary" className="shrink-0" title={scopeSummary.self}>Self-only</Badge>}</div>
                 <p className="mt-0.5 line-clamp-2 whitespace-normal text-xs text-muted-foreground" title={guidance(machine, machine.id === machineId)}>{guidance(machine, machine.id === machineId)}</p></TableCell>
               <TableCell><StatusBadge status={machine.status} /></TableCell>
               <TableCell className="hidden @min-[620px]/machines:table-cell"><code className={cn('font-mono text-xs text-muted-foreground', machine.report && machine.report.baseline !== data.baseline && 'text-warning-foreground')}>{shortSha(machine.report?.baseline)}</code></TableCell>

@@ -7,6 +7,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { api, errorStatus } from './api';
 import { useMutation } from './hooks';
+import { toast } from './toast';
 import { Details, DiffView, ErrorNotice, Notice } from './shared';
 import { unifiedDiff } from './textDiff';
 import type { ContentQuery, FileContent } from './types';
@@ -83,6 +84,7 @@ function FileEditor({ file, query, changed, guard, reload, exit, setEditing: set
       guard('clean');
       reload({ ...base, text, fingerprint: null, size: new TextEncoder().encode(text).length });
       exit();
+      toast({ title: `${file.path} saved in Draft` });
       changed();
     }
   });

@@ -1,12 +1,13 @@
-import { useCallback, useState, type ReactNode } from 'react';
-import { FileCog, FolderPlus, Plus } from 'lucide-react';
+import { useCallback, useState } from 'react';
+import { FileCog, MoreHorizontal, Plus } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect } from '@/components/ui/native-select';
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, useDialogExit } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from './toast';
 import { api, errorStatus } from './api';
@@ -33,9 +34,12 @@ export const harnessNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const placesPath = (value: string) => value === '' || value.startsWith('~/') || value.startsWith('/');
 const loadCandidates = () => api.harnessCandidates();
 
-// The Harnesses of this Machine, switched and edited in its machine.toml. `actions` adds per-Harness controls.
-export function HarnessPanel({ revision, editorId, changed, actions }: {
-  revision: number; editorId?: string; changed: () => void; actions?: (harness: HarnessChoice) => ReactNode;
+// The Mode column gives way in a narrow window so the actions stay in view; Edit still shows the mode.
+const wideOnly = 'hidden @min-[800px]/harnesses:table-cell';
+
+// The Harnesses of this Machine, switched and edited in its machine.toml.
+export function HarnessPanel({ revision, editorId, changed, previewInstructions }: {
+  revision: number; editorId?: string; changed: () => void; previewInstructions: (harness: string) => void;
 }) {
   const settings = useResource(api.harnessSettings, revision);
   // Other config folders of a tool that this app's environment points at (CLAUDE_CONFIG_DIR, ...), not Harnesses yet.
@@ -47,6 +51,7 @@ export function HarnessPanel({ revision, editorId, changed, actions }: {
   const [instanceOf, setInstanceOf] = useState<HarnessChoice>();
   const [copyFrom, setCopyFrom] = useState<string>();
   const open = useMutation();
+  const edit = (h: HarnessChoice) => setEditing({ name: h.name, harness: h.harness, existing: true });
   const all = settings.data?.harnesses ?? [];
   const visible = all.filter(h => showAll || h.enabled || h.installed || h.configured);
   const hidden = all.length - visible.length;
@@ -55,25 +60,31 @@ export function HarnessPanel({ revision, editorId, changed, actions }: {
       <p className="text-sm text-muted-foreground">Saved in {settings.data ? <code className="font-mono text-xs break-all">{settings.data.path}</code> : <code className="font-mono">machine.toml</code>}. Every change is previewed before it is applied.</p></div>
       <div className="flex gap-2"><Button variant="outline" size="sm" disabled={!editorId || open.pending} title={editorId ? undefined : 'Choose a preferred editor below first'}
         onClick={() => void open.run(() => api.openMachineConfig(editorId!))}><FileCog data-icon="inline-start" /><Pending pending={open.pending}>Open configuration</Pending></Button>
-        <Button size="sm" onClick={() => setEditing({ name: '', existing: false, harness: { kind: null, home: null, skills: null, instructions: null, instructions_format: 'block', mode: 'symlink' } })}><Plus data-icon="inline-start" />Add Harness</Button></div></div>
+        <Button size="sm" variant="outline" onClick={() => setEditing({ name: '', existing: false, harness: { kind: null, home: null, skills: null, instructions: null, instructions_format: 'block', mode: 'symlink' } })}><Plus data-icon="inline-start" />Add Harness</Button></div></div>
     <ErrorNotice error={settings.error || open.error} />
     {settings.loading && !settings.data && <Loading rows={2} />}
-    {settings.data && <div className="overflow-hidden rounded-lg border"><Table aria-label="Harnesses on this Machine"><TableHeader><TableRow>
-      {['Sync', 'Harness', 'Skills', 'Rules', 'Mode', 'Origin', ''].map((label, i) => <TableHead key={i}>{label}</TableHead>)}
+    {settings.data && <div className="@container/harnesses overflow-hidden rounded-lg border"><Table aria-label="Harnesses on this Machine"><TableHeader><TableRow>
+      {['Sync', 'Harness', 'Skills', 'Rules', 'Mode', 'Origin', ''].map((label, i) => <TableHead key={i} className={label === 'Mode' ? wideOnly : undefined}>{label}</TableHead>)}
     </TableRow></TableHeader><TableBody>{visible.map(h => <TableRow key={h.name}>
       <TableCell><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center"><Checkbox checked={h.enabled} aria-label={`Sync into ${h.name}`}
         onCheckedChange={on => setChange({ op: on ? 'enable' : 'disable', name: h.name })} /></label></TableCell>
       <TableCell className="font-medium">{h.name}</TableCell><TableCell><Path value={h.harness.skills} /></TableCell>
       <TableCell><Path value={h.harness.instructions} />
         <p className="text-xs text-muted-foreground">{h.harness.instructions && (h.harness.instructions_format === 'block' ? 'Single file' : 'Rule files')}</p></TableCell>
-      <TableCell>{h.harness.mode === 'symlink' ? 'Symbolic link' : 'Copy'}</TableCell>
+      <TableCell className={wideOnly}>{h.harness.mode === 'symlink' ? 'Symbolic link' : 'Copy'}</TableCell>
       <TableCell><Badge variant="secondary">{harnessOrigin(h)}</Badge>
-        {h.available && <p className="text-xs text-muted-foreground">{h.enabled ? 'Its skills directory is available.' : 'Available: off until you enable it.'}</p>}</TableCell>
-      <TableCell className="whitespace-normal"><div className="flex flex-wrap justify-end gap-1">{actions?.(h)}
-        {h.available && <Button variant="ghost" size="sm" aria-label={h.enabled ? `Sync ${h.name}'s skills directory too` : `Enable ${h.name}`} onClick={() => setChange({ op: 'enable', name: h.name })}>{h.enabled ? 'Add skills' : 'Enable'}</Button>}
-        {h.preset && <Button variant="ghost" size="sm" aria-label={`Add another config folder for ${h.name}`} onClick={() => setInstanceOf(h)}><FolderPlus data-icon="inline-start" />Add another config folder</Button>}
-        <Button variant="ghost" size="sm" aria-label={`Edit ${h.name}`} onClick={() => setEditing({ name: h.name, harness: h.harness, existing: true })}>Edit</Button>
-        {h.configured && <Button variant="ghost" size="sm" aria-label={`${h.preset ? 'Reset' : 'Remove'} ${h.name}`} onClick={() => setChange({ op: 'remove', name: h.name })}>{h.preset ? 'Reset' : 'Remove'}</Button>}</div></TableCell>
+        {h.available && <p className="max-w-36 whitespace-normal text-xs text-muted-foreground @min-[800px]/harnesses:max-w-none">{h.enabled ? 'Its skills directory is available.' : 'Available: off until you enable it.'}</p>}</TableCell>
+      <TableCell><div className="flex items-center justify-end gap-1">
+        {h.available ? <Button variant="outline" size="sm" aria-label={h.enabled ? `Sync ${h.name}'s skills directory too` : `Enable ${h.name}`} onClick={() => setChange({ op: 'enable', name: h.name })}>{h.enabled ? 'Add skills' : 'Enable'}</Button>
+          : <Button variant="outline" size="sm" aria-label={`Edit ${h.name}`} onClick={() => edit(h)}>Edit</Button>}
+        <DropdownMenu><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`Actions for ${h.name}`} />}><MoreHorizontal /></DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-max"><DropdownMenuGroup>
+            {h.available && <DropdownMenuItem onClick={() => edit(h)}>Edit</DropdownMenuItem>}
+            {h.enabled && h.harness.instructions && <DropdownMenuItem onClick={() => previewInstructions(h.name)}>Preview instructions</DropdownMenuItem>}
+            {h.preset && <DropdownMenuItem onClick={() => setInstanceOf(h)}>Add another config folder</DropdownMenuItem>}
+          </DropdownMenuGroup>{h.configured && <><DropdownMenuSeparator /><DropdownMenuGroup>
+            <DropdownMenuItem variant="destructive" onClick={() => setChange({ op: 'remove', name: h.name })}>{h.preset ? 'Reset to preset' : 'Remove'}</DropdownMenuItem>
+          </DropdownMenuGroup></>}</DropdownMenuContent></DropdownMenu></div></TableCell>
     </TableRow>)}</TableBody></Table></div>}
     {!!candidates.data?.length && <section aria-label="Found in the environment" className="flex flex-col gap-2"><div><h4 className="text-sm font-medium">Config folders found in the environment</h4>
       <p className="text-sm text-muted-foreground">Another config folder of a tool, set by a variable in this app's environment. It is synced into only once you enable it.</p></div>
@@ -87,7 +98,7 @@ export function HarnessPanel({ revision, editorId, changed, actions }: {
       onClose={() => setEditing(undefined)} onSubmit={next => { setEditing(undefined); setChange(next); }} />}
     {instanceOf && <InstanceDialog preset={instanceOf} taken={all.map(h => h.name)} onClose={() => setInstanceOf(undefined)}
       onSubmit={(next, from) => { setInstanceOf(undefined); setCopyFrom(from); setChange(next); }} />}
-    {change && <ChangeDialog change={change} copyFrom={copyFrom} onClose={() => { setChange(undefined); setCopyFrom(undefined); }} onApplied={() => { setChange(undefined); setCopyFrom(undefined); void settings.refresh(); void candidates.refresh(); changed(); }} />}
+    {change && <ChangeDialog change={change} preset={all.find(h => h.name === change.name)?.preset} copyFrom={copyFrom} onClose={() => { setChange(undefined); setCopyFrom(undefined); }} onApplied={() => { setChange(undefined); setCopyFrom(undefined); void settings.refresh(); void candidates.refresh(); changed(); }} />}
   </div>;
 }
 
@@ -101,6 +112,7 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
   const [format, setFormat] = useState(initial.harness.instructions_format);
   const [mode, setMode] = useState(initial.harness.mode);
   const [error, setError] = useState('');
+  const { close, ...exit } = useDialogExit(onClose);
   const submit = () => {
     const [s, i] = [skills.trim(), instructions.trim()];
     if (!initial.existing && !harnessNamePattern.test(name)) return setError('Use lowercase letters, digits, - and _ (at most 64), starting with a letter or digit.');
@@ -110,7 +122,7 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
     // A preset or preset instance keeps its kind and config directory; the dialog edits the rest.
     onSubmit({ op: 'set', name, harness: { kind: initial.harness.kind, home: initial.harness.home, skills: s || null, instructions: i || null, instructions_format: format, mode } });
   };
-  return <Dialog open onOpenChange={next => { if (!next) onClose(); }}>
+  return <Dialog {...exit} onOpenChange={next => { if (!next) close(); }}>
     <DialogContent><DialogHeader><DialogTitle>{initial.existing ? `Edit ${initial.name}` : 'Add a Harness'}</DialogTitle>
       <DialogDescription>{preset ? 'Changes to a preset are saved as an override in machine.toml. Reset returns it to the built-in paths.'
         : initial.harness.kind ? `Another ${toolName(initial.harness.kind)} config folder (${initial.harness.home}): it keeps its preset and folder, and changes here are saved as overrides in machine.toml.`
@@ -125,18 +137,18 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
         <Field><FieldLabel htmlFor="harness-mode">Place skills as</FieldLabel><NativeSelect id="harness-mode" value={mode} onChange={e => setMode(e.target.value as HarnessPaths['mode'])}>
           <option value="symlink">Symbolic links to the repo</option><option value="copy">Marked copies</option></NativeSelect></Field>
         <FieldError>{error}</FieldError>
-        <DialogFooter><Button type="button" variant="outline" onClick={onClose}>Cancel</Button><Button type="submit">Preview change</Button></DialogFooter>
+        <DialogFooter><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button type="submit">Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;
 }
 
-const changeTitle = (change: HarnessChange) => ({
-  enable: `Turn on ${change.name}?`, disable: `Turn off ${change.name}?`, set: `Save ${change.name}?`, add: `Save ${change.name}?`, remove: `Remove ${change.name} from machine.toml?`,
+const changeTitle = (change: HarnessChange, preset: boolean) => ({
+  enable: `Turn on ${change.name}?`, disable: `Turn off ${change.name}?`, set: `Save ${change.name}?`, add: `Save ${change.name}?`, remove: preset ? `Reset ${change.name} to its preset?` : `Remove ${change.name} from machine.toml?`,
 })[change.op];
 
 // The confirmation step: what sk1ll placed where the change stops syncing, and what sync does next. A disable or
 // remove can take that content out first (Take out), or leave it in place, unmanaged. With `copyFrom`, the changed
 // Harness first gets that Harness's Assignment, and the preview plans with it.
-export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change: HarnessChange; copyFrom?: string; onClose: () => void; onApplied: () => void }) {
+export function ChangeDialog({ change, preset = false, copyFrom, onClose, onApplied }: { change: HarnessChange; preset?: boolean; copyFrom?: string; onClose: () => void; onApplied: () => void }) {
   const copy = copyFrom ? { copy_assignment_from: copyFrom } : {};
   const load = useCallback(() => api.previewHarness(copyFrom ? { change, copy_assignment_from: copyFrom } : { change }), [change, copyFrom]);
   const preview = useResource(load, 0);
@@ -144,6 +156,9 @@ export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change:
   const [notTakenOut, setNotTakenOut] = useState<HarnessTakenOut>();
   const apply = useMutation();
   const takeOut = useMutation();
+  const [applied, setApplied] = useState(false);
+  const { close, ...exit } = useDialogExit(() => (applied ? onApplied : onClose)());
+  const finish = () => { setApplied(true); close(); };
   const refreshPreview = () => {
     preview.setData(undefined);
     return preview.refresh();
@@ -152,7 +167,7 @@ export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change:
   const edited = preview.data?.placed.filter(p => p.kind === 'conflict').length ?? 0;
   const offersTakeOut = (change.op === 'disable' || change.op === 'remove') && managed > 0 && !!preview.data?.before;
   const busy = apply.pending || takeOut.pending;
-  const verb = change.op === 'remove' ? 'remove' : 'turn off';
+  const verb = change.op === 'remove' ? preset ? 'reset' : 'remove' : 'turn off';
   const ready = !!preview.data?.fingerprint && !preview.error && !preview.loading && !busy;
   const conflictAware = async <T,>(run: () => Promise<T>) => {
     try {
@@ -165,17 +180,17 @@ export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change:
   const applyChange = () => void apply.run(() => conflictAware(() => api.applyHarness({ change, fingerprint: preview.data?.fingerprint, ...copy })), result => {
     if (result.errors.length) return setFailed(result.errors);
     toast({ title: 'Harness changed', description: 'The Harnesses are synced.' });
-    onApplied();
+    finish();
   });
   const takeOutAndApply = () => void takeOut.run(() => conflictAware(() => api.takeOutHarness({ change, fingerprint: preview.data?.fingerprint })), result => {
     if (!result.applied) return setNotTakenOut(result);
     setNotTakenOut(undefined);
     if (result.errors.length) return setFailed(result.errors);
-    toast({ title: change.op === 'remove' ? `Removed ${change.name}` : `Turned off ${change.name}`, description: `Took out ${result.taken_out.length} placed ${result.taken_out.length === 1 ? 'item' : 'items'}.` });
-    onApplied();
+    toast({ title: change.op === 'remove' ? `${preset ? 'Reset' : 'Removed'} ${change.name}` : `Turned off ${change.name}`, description: `Took out ${result.taken_out.length} placed ${result.taken_out.length === 1 ? 'item' : 'items'}.` });
+    finish();
   });
-  return <Dialog open onOpenChange={next => { if (!next && !busy) onClose(); }}>
-    <DialogContent showCloseButton={!busy} className="sm:max-w-2xl"><DialogHeader><DialogTitle>{changeTitle(change)}</DialogTitle>
+  return <Dialog {...exit} onOpenChange={next => { if (!next && !busy) close(); }}>
+    <DialogContent showCloseButton={!busy} className="sm:max-w-2xl"><DialogHeader><DialogTitle>{changeTitle(change, preset)}</DialogTitle>
       <DialogDescription>{preview.data ? <>Changes <code className="font-mono text-xs break-all">{preview.data.path}</code>, then syncs.{offersTakeOut ? ' Take out removes what sk1ll placed here first; Leave in place keeps it, unmanaged.' : ' It never removes anything.'}</> : 'Checking what this change does…'}</DialogDescription></DialogHeader>
       {copyFrom && <p className="text-sm">First {change.name} gets {copyFrom}'s Assignment: both defaults and every Skill and Rule toggle. Then sync places what it turns on.</p>}
       <ErrorNotice error={preview.error} title="This change can't be made" />
@@ -185,7 +200,7 @@ export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change:
           {preview.data.warnings?.map(warning => <p key={warning} role="status" className="text-sm text-muted-foreground">{warning}</p>)}
           {preview.data.placed.length === 0 ? !preview.data.warnings?.length && <p className="text-sm text-muted-foreground">{preview.data.before ? 'Nothing that sk1ll placed is left behind by this change.' : 'Nothing: sk1ll does not sync into this Harness yet.'}</p> : <>
             <p className="text-sm text-muted-foreground">{offersTakeOut
-              ? `Take out turns ${change.name}'s items off in the Assignment, so sync removes what it placed (into Recovery, as any removal), and only then ${change.op === 'remove' ? 'removes' : 'turns off'} the Harness.${edited > 0 ? ` ${edited} edited by hand ${edited === 1 ? 'stays' : 'stay'} either way.` : ''}`
+              ? `Take out turns ${change.name}'s items off in the Assignment, so sync removes what it placed (into Recovery, as any removal), and only then ${change.op === 'remove' ? preset ? 'resets' : 'removes' : 'turns off'} the Harness.${edited > 0 ? ` ${edited} edited by hand ${edited === 1 ? 'stays' : 'stay'} either way.` : ''}`
               : `These stay where they are, no longer managed by sk1ll.${edited > 0 ? ` ${edited} edited by hand.` : ''}`}</p>
             <Placements rows={preview.data.placed} placed /></>}
         </section>
@@ -199,8 +214,8 @@ export function ChangeDialog({ change, copyFrom, onClose, onApplied }: { change:
         <ul className="mt-1 list-disc pl-5 text-destructive">{[...notTakenOut.errors, ...(notTakenOut.left ?? []).map(p => `Still placed: ${p.dest}`)].map(e => <li key={e} className="break-all">{e}</li>)}</ul></section>}
       {failed && <section aria-label="What failed" className="text-sm"><p className="font-medium">machine.toml was changed, but not everything went through:</p>
         <ul className="mt-1 list-disc pl-5 text-destructive">{failed.map(e => <li key={e} className="break-all">{e}</li>)}</ul></section>}
-      <DialogFooter>{failed ? <Button onClick={onApplied}>Done</Button> : <>
-        <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+      <DialogFooter>{failed ? <Button onClick={finish}>Done</Button> : <>
+        <Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>
         {(apply.error || takeOut.error || preview.error) && !preview.loading && !busy && <Button variant="outline" onClick={() => void refreshPreview()}>Preview again</Button>}
         {offersTakeOut ? <>
           <Button variant="outline" disabled={!ready} onClick={applyChange}><Pending pending={apply.pending}>Leave in place and {verb}</Pending></Button>

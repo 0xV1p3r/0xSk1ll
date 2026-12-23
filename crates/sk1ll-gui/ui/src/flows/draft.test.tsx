@@ -109,7 +109,8 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
   const restore = clashes.getByRole('button', { name: 'Restore rule:style' });
   await waitFor(() => expect(isDisabled(restore)).toBe(false));
   await user.click(restore);
-  await dialog('Restore 1 selected item?');
+  const blocked = await dialog('Restore 1 selected item?');
+  expect(blocked.getByText(/Your version is kept in Recovery/)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
   await user.click(clashes.getByRole('button', { name: 'Keep mine: rule:style' }));

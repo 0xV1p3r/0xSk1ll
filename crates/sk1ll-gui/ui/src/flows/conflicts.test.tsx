@@ -42,6 +42,8 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
   expect(confirm.getByText(/Permanently remove recovered content for notes/)).toBeTruthy();
   await user.click(confirm.getByRole('button', { name: 'Discard' }));
   expect(await screen.findByText('No Conflicts')).toBeTruthy();
+  // The confirmed button is gone with its entry, so the focus moves to the screen's heading.
+  await waitFor(() => expect(document.activeElement).toBe(title));
   expect(screen.getByText("Every Harness matches this Machine's Draft.")).toBeTruthy();
   expect(daemon.sent('discard_displaced')).toEqual([{ id: 'd-1' }]);
 

@@ -12,7 +12,7 @@ export const matrixCheckbox = (explicit: boolean, enabled: boolean) => cn('size-
   ? 'before:absolute before:-top-[3px] before:-right-[3px] before:size-2 before:rounded-full before:bg-foreground before:ring-2 before:ring-card'
   : 'border-[1.5px] border-dashed bg-transparent data-checked:bg-transparent', !explicit && (enabled
   ? 'border-primary/70 data-checked:border-primary/70 data-checked:text-brand-ink dark:border-primary/60 dark:data-checked:border-primary/60'
-  : 'border-control-border/80'));
+  : 'border-control-border'));
 
 const withEntry = <V,>(map: ReadonlyMap<string, V>, key: string, value: V | undefined) => {
   const next = new Map(map);

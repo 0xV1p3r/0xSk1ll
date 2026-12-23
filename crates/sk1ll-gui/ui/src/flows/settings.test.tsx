@@ -1,7 +1,7 @@
 // Settings: this Machine's details and diagnostics, its editor, rejoining a Fleet, and its Harnesses in machine.toml.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
-import { checked, dialog, heading, isDisabled, launch, nav } from './harness';
+import { checked, dialog, harnessAction, heading, isDisabled, launch, nav } from './harness';
 import type { HarnessChoice, HarnessPreview, PlacementView } from '../types';
 
 // A Harness added to machine.toml by hand.
@@ -104,9 +104,17 @@ it('labels each Harness\'s origin, tucks away presets not on this Machine, and v
   await user.click(screen.getByRole('button', { name: 'Show 1 more preset' }));
   expect(row('gemini').getByText('Not detected')).toBeTruthy();
   // Presets reset to their built-in paths; only a custom Harness can be removed.
-  expect(screen.getByRole('button', { name: 'Reset codex' })).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Remove codex' })).toBeNull();
-  expect(screen.getByRole('button', { name: 'Remove agents' })).toBeTruthy();
+  const actions = async (name: string) => {
+    await user.click(screen.getByRole('button', { name: `Actions for ${name}` }));
+    const labels = (await screen.findAllByRole('menuitem')).map(entry => entry.textContent);
+    await user.keyboard('{Escape}');
+    return labels;
+  };
+  expect(await actions('codex')).toEqual(['Preview instructions', 'Add another config folder', 'Reset to preset']);
+  expect(await actions('agents')).toContain('Remove');
+  await harnessAction(user, 'codex', 'Reset to preset');
+  await dialog('Reset codex to its preset?');
+  await user.keyboard('{Escape}');
 
   await user.click(screen.getByRole('button', { name: 'Enable kiro' }));
   expect(await screen.findByRole('dialog', { name: 'Turn on kiro?' })).toBeTruthy();
@@ -158,7 +166,7 @@ it('lists config folders found in the environment and enables one as a preset in
 it('adds another config folder of a preset as an instance with its Assignment, shown with its kind in Settings, the matrix and Fleet', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings' });
   await heading('Settings');
-  await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
+  await harnessAction(user, 'claude', 'Add another config folder');
   const form = await dialog('Add another Claude Code config folder');
   // The Daemon names it after the folder, as it names one found in the environment; copying claude's Assignment is the default.
   await user.type(form.getByLabelText('Config folder'), '~/.Claude Work/');
@@ -215,7 +223,7 @@ it('starts another config folder from the preset as this Machine has it: its own
     claude.harness = { ...claude.harness, skills: '/home/dev/.claude/team-skills', instructions: '~/.config/claude/CLAUDE.md', mode: 'copy' };
   } });
   await heading('Settings');
-  await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
+  await harnessAction(user, 'claude', 'Add another config folder');
   const form = await dialog('Add another Claude Code config folder');
   await user.type(form.getByLabelText('Config folder'), '~/.claude-work');
   await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude-work'));
@@ -233,7 +241,7 @@ it('starts another config folder from the preset as this Machine has it: its own
 it('waits for the name of the folder last chosen before it previews', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings' });
   await heading('Settings');
-  await user.click(await screen.findByRole('button', { name: 'Add another config folder for claude' }));
+  await harnessAction(user, 'claude', 'Add another config folder');
   const form = await dialog('Add another Claude Code config folder');
   await user.type(form.getByLabelText('Config folder'), '~/.claude_a');
   await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_a'));
@@ -258,7 +266,7 @@ it('waits for the name of the folder last chosen before it previews', async () =
 it('starts another config folder of a preset that is off without copying its Assignment', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings' });
   await heading('Settings');
-  await user.click(await screen.findByRole('button', { name: 'Add another config folder for kiro' }));
+  await harnessAction(user, 'kiro', 'Add another config folder');
   const form = await dialog('Add another Kiro config folder');
   // kiro is off, so it has no Assignment of its own to start from.
   expect(checked(form.getByRole('checkbox', { name: 'Copy assignment from kiro' }))).toBe(false);
@@ -316,7 +324,7 @@ const preview = (harnesses: HarnessChoice[]): HarnessPreview => ({ fingerprint: 
 it('asks for a fresh preview when machine.toml changed meanwhile, lists what failed after applying, and refuses an invalid change', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
   await heading('Settings');
-  await user.click(await screen.findByRole('button', { name: 'Remove agents' }));
+  await harnessAction(user, 'agents', 'Remove');
   const change = await dialog('Remove agents from machine.toml?');
   expect(await change.findByRole('button', { name: 'Take out and remove' })).toBeTruthy();
   expect(change.getByRole('button', { name: 'Leave in place and remove' })).toBeTruthy();

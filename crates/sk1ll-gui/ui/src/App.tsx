@@ -52,6 +52,8 @@ export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as
 const visibleScreens = (status: StatusView) => (Object.keys(screens) as Screen[]).filter(name => status.mode !== 'standalone' || (name !== 'Fleet' && name !== 'Assignment log'));
 const screenLabel = (name: Screen, status: StatusView) => status.mode === 'standalone' && name === 'Assignment matrix' ? 'Assignment' : name;
 const connectionLabel = (connection: StatusView['connection']) => { const text = connection.replaceAll('_', ' '); return text.charAt(0).toUpperCase() + text.slice(1); };
+// Toasts have the dialog role too, so look for the dialog component.
+const openDialogs = () => [...document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"]')];
 const sidebarKey = 'sk1ll-sidebar-open';
 function storedSidebar() {
   try { const value = localStorage.getItem(sidebarKey); return value === 'true' ? true : value === 'false' ? false : null; } catch { return null; }
@@ -170,7 +172,8 @@ export function App() {
   useEffect(() => { checkAtStartup(); }, []);
   const navigate = useCallback((next: Screen, machine?: string) => {
     if (!canLeaveFile(fileEditState.current)) return false;
-    navigated.current = true;
+    // Already there: no screen change will move the focus.
+    if (next === screen) requestAnimationFrame(() => { if (document.activeElement === document.body) heading.current?.focus(); }); else navigated.current = true;
     setMatrixTarget(undefined);
     setFleetTarget(previous => machine ? { id: machine, visit: (previous?.visit ?? 0) + 1 } : undefined);
     setOpenAdd(0);
@@ -181,7 +184,13 @@ export function App() {
     if (next === 'Imports') void refreshImports();
     if (next === 'Library' && ready) void refreshSkills();
     return true;
-  }, [ready, standalone, refreshSkills, refreshFleet, refreshImports]);
+  }, [ready, screen, standalone, refreshSkills, refreshFleet, refreshImports]);
+  const rejoin = () => {
+    if (!navigate('Settings')) return;
+    // After Settings has rendered and taken the focus.
+    requestAnimationFrame(() => requestAnimationFrame(() => { const field = document.getElementById('join-code'); field?.scrollIntoView?.({ block: 'center' }); field?.focus(); }));
+  };
+  const rejoinLabel = screen === 'Settings' ? 'Enter join code' : 'Rejoin in Settings';
   useEffect(() => {
     const hashchange = () => { const next = screenFromHash(window.location.hash); if (next !== screen && !navigate(next)) window.history.replaceState(null, '', screenHash(screen)); };
     window.addEventListener('hashchange', hashchange);
@@ -196,7 +205,7 @@ export function App() {
     };
     const keydown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); setPaletteOpen(value => !value); }
-      if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !document.querySelector('[role="dialog"]')) {
+      if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length) {
         const input = document.querySelector<HTMLInputElement>('#main input[type="search"], #main input[aria-label*="Search"], #main input[placeholder*="Search"]');
         if (input) { event.preventDefault(); input.focus(); }
       }
@@ -208,6 +217,25 @@ export function App() {
     // Move keyboard and screen-reader focus to the new screen after navigation.
     if (navigated.current) { navigated.current = false; heading.current?.focus(); }
   }, [screen]);
+  useEffect(() => {
+    // An action often removes the control that ran it. Without this, focus falls to the body and the keyboard starts over.
+    let last: Element | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const remember = (event: FocusEvent) => { last = event.target as Element; };
+    const observer = new MutationObserver(() => {
+      if (!last || last.isConnected || timer) return;
+      // Give a closing dialog or the screen itself the chance to place the focus first.
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (last?.isConnected) return;
+        last = null;
+        if (document.activeElement === document.body) (openDialogs().at(-1) ?? heading.current)?.focus({ preventScroll: true });
+      }, 150);
+    });
+    document.addEventListener('focusin', remember);
+    observer.observe(document.body, { childList: true, subtree: true });
+    return () => { document.removeEventListener('focusin', remember); observer.disconnect(); clearTimeout(timer); };
+  }, []);
   useEffect(() => {
     let alive = true;
     let eventTimer: ReturnType<typeof setTimeout> | undefined;
@@ -319,12 +347,12 @@ export function App() {
           {screen === 'Settings' && <Button className="ml-auto" size="sm" disabled={!canSync} onClick={() => setSyncOpen(true)}>Sync now</Button>}</div>
           {screens[screen].description && <p className="text-sm text-muted-foreground">{screen === 'Draft' && status.revoked ? "This Machine's Draft is private. The Daemon has stopped managing its Harnesses until this Machine rejoins." : screen === 'Draft' && status.awaiting_assignment ? "This Machine's Draft is private. Harnesses stay unchanged until the Server sends an Assignment." : standalone && screen === 'Draft' ? 'Commit saves selected Draft items to the local repository.' : standalone && screen === 'Settings' ? 'Harnesses, local repository, and Fleet membership for this Machine.' : screens[screen].description}</p>}</div>
         {status.revoked && <Notice title="Machine revoked" tone="destructive">This Machine was removed from the Fleet. The Daemon has stopped managing its Harnesses.
-          <div><Button variant="outline" size="sm" className="mt-2" onClick={() => navigate('Settings')}>Rejoin in Settings</Button></div></Notice>}
-        {status.awaiting_assignment && <Notice title="Awaiting Assignment">The Daemon has no Assignment snapshot. Harnesses are left alone until the Server sends one.</Notice>}
+          <div><Button variant="outline" size="sm" className="mt-2" onClick={rejoin}>{rejoinLabel}</Button></div></Notice>}
+        {status.awaiting_assignment && <Notice title="Awaiting Assignment">This Machine hasn't received its Assignment from the Server yet. Its Harnesses stay unchanged until it arrives. You can keep editing and committing your Draft. If this lasts, check the Server connection in Settings.</Notice>}
         {status.connection === 'auth_rejected' && <Notice title="Server authentication rejected" tone="destructive">The Daemon is using its cached Assignment and keeps reconnecting.
           {status.last_error && <p className="font-mono text-xs">{status.last_error}</p>}
           <p>If this Machine was removed or its credential rotated, create a join code on another Machine and rejoin.</p>
-          <div><Button variant="outline" size="sm" className="mt-2" onClick={() => navigate('Settings')}>Rejoin in Settings</Button></div></Notice>}
+          <div><Button variant="outline" size="sm" className="mt-2" onClick={rejoin}>{rejoinLabel}</Button></div></Notice>}
         <AppUpdateNotice canLeave={canLeaveForUpdate} />
         <VersionNotices status={status} app={appVersion} update={<UpdateToServerRelease canLeave={canLeaveForUpdate} />} />
         <ErrorNotice error={error} />
@@ -334,7 +362,7 @@ export function App() {
               ? <>Conflict in <code className="font-mono">{conflict.item.replace(/^(skill|rule):/, '')}</code></>
               : `${status.report.conflicts.length} conflicts`}
           </AlertTitle>
-          <Button size="sm" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
+          <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
         </Alert>}
         {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} status={status} entries={skills.data} machines={fleet.data?.machines.length} scope={ownScope(fleet.data, status.machine_id)}
           addImport={() => { navigate('Imports'); setOpenAdd(n => n + 1); }} newSkill={() => setSkillsHandoff({ create: 'skill' })}
