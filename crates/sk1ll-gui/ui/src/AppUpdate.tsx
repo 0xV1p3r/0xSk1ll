@@ -1,6 +1,7 @@
 import { ArrowDownToLine, ChevronDown } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { checkAutomatically, checkForUpdate, installUpdate, progressLabel, setCheckAutomatically, skippedVersions, skipVersion, useAppUpdate } from './updateStore';
 import { ErrorNotice, Pending } from './shared';
@@ -52,7 +53,7 @@ export function AppUpdateSettings({ canLeave }: { canLeave: () => boolean }) {
   const { supported, checking, checked, update, error } = useAppUpdate();
   if (supported === false) return <p className="text-sm text-muted-foreground">This build can't update itself. Install the release .deb to get updates in the app.</p>;
   return <div className="flex flex-col items-start gap-2 text-sm">
-    <label className="flex items-center gap-2"><input type="checkbox" defaultChecked={checkAutomatically()} onChange={event => setCheckAutomatically(event.target.checked)} />Check for updates when the app starts</label>
+    <label className="flex items-center gap-2"><Checkbox defaultChecked={checkAutomatically()} onCheckedChange={setCheckAutomatically} />Check for updates when the app starts</label>
     <div className="flex flex-wrap items-center gap-2">
       <Button variant="outline" size="sm" disabled={checking} onClick={() => void checkForUpdate()}><Pending pending={checking}>Check now</Pending></Button>
       <span role="status" className="text-muted-foreground">{checking ? 'Checking…' : update ? `${update.version} is available` : checked && !error ? 'Up to date' : ''}</span>

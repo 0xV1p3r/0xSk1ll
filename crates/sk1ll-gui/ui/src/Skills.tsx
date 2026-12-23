@@ -103,7 +103,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
           </div></TableCell>
         </TableRow>;
       })}</TableBody>
-    </Table> : <Nothing title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={!entries.length && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{entries.length ? 'Choose another Type or name.' : 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'}</Nothing>}</Panel>
+    </Table> : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={!entries.length && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{entries.length ? 'Choose another Type or name.' : 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'}</Nothing>}</Panel>
     <Dialog open={!!creating} onOpenChange={open => { if (!open && !creation.pending) setCreating(undefined); }}><DialogContent><DialogHeader><DialogTitle>New {creating === 'rule' ? 'Rule' : 'Skill'}</DialogTitle><DialogDescription>Create an item in Draft.</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !creation.pending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => { setSelected({ key: `${creating}:${name}` }); setSearch(''); setFilter('all'); setCreating(undefined); toast({ title: `${creating === 'rule' ? 'Rule' : 'Skill'} created` }); }); }}>
       <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">Enter a name for your new {creating === 'rule' ? 'Rule' : 'Skill'}.</p>}</Field>
@@ -266,8 +266,13 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
       </DialogHeader>
       <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
-          <Button variant="outline" size="sm" onClick={() => { if (!canLeave()) return; setRenameTo(entry.name); setRenaming(true); }}>Rename…</Button>
-          <Confirm label="Delete…" confirmLabel="Delete" triggerVariant="outline" title={`Delete ${entry.name}?`} description={connection === 'standalone' ? "This removes it from this Machine's Draft. Commit saves the deletion to the local repository." : "This removes it from this Machine's Draft. The deletion reaches other Machines after you commit and push it and they sync."} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => { toast({ title: `${entry.name} deleted in Draft` }); close(); changed(); }} />
+          <Button variant="outline" onClick={() => { if (!canLeave()) return; setRenameTo(entry.name); setRenaming(true); }}>Rename…</Button>
+          <Confirm label="Delete…" confirmLabel="Delete" size="default" title={`Delete ${entry.name}?`} description={connection === 'standalone' ? "This removes it from this Machine's Draft. Commit saves the deletion to the local repository." : "This removes it from this Machine's Draft. The deletion reaches other Machines after you commit and push it and they sync."} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
+            // A never-committed item leaves nothing in Draft to go back to.
+            const restorable = entry.draft !== 'added' || entry.in_baseline;
+            toast({ title: `${entry.name} deleted in Draft`, ...restorable && { description: 'Restore it in Draft to undo.', action: { label: 'Review in Draft', run: reviewDraft } } });
+            close(); changed();
+          }} />
         </>}
         {(entry.draft || fileSaved) && <Button ref={reviewButton} variant="outline" size="default" onClick={reviewDraft}>Review in Draft</Button>}
         {entry.draft !== 'deleted' && <>
@@ -365,7 +370,7 @@ function Usage({ entry, status, fleet }: { entry: ContentEntry; status: StatusVi
         {item && item !== entry.item && <span title={`Named ${splitItem(item).name} there`}>as {splitItem(item).name}</span>}
         {report?.baseline ? <code title={report.baseline} className="text-muted-foreground">{shortSha(report.baseline)}</code> : <span className="text-muted-foreground">—</span>}
         {item && report?.drafts.includes(item) && <Badge variant="drafting">Draft</Badge>}
-        {item && report?.unpushed.includes(item) && <Badge variant="secondary">Unpushed</Badge>}
+        {item && report?.unpushed.includes(item) && <Badge variant="info">Unpushed</Badge>}
         {item && report?.clashes.includes(item) && <Badge variant="warning">Blocked</Badge>}
       </div>
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">

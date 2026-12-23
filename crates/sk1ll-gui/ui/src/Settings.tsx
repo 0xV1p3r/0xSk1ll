@@ -4,6 +4,7 @@ import { useCallback, useRef, useState } from 'react';
 import { LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible';
@@ -105,15 +106,15 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
       ]} /></div>
       <div className="border-t p-3.5">
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={notifications.data ?? false}
+          <Checkbox checked={notifications.data ?? false}
             disabled={notifications.data === undefined || notifications.loading || saveNotifications.pending}
-            onChange={event => { const enabled = event.target.checked; void saveNotifications.run(() => api.setNotifications(enabled), notifications.setData); }} />
+            onCheckedChange={enabled => { void saveNotifications.run(() => api.setNotifications(enabled), notifications.setData); }} />
           Desktop notifications
         </label>
         <ErrorNotice error={notifications.error || saveNotifications.error} />
       </div>
       <HarnessPanel revision={revision} editorId={preferred ?? editorData.data?.preferred_editor} changed={changed}
-        actions={h => h.enabled && h.harness.instructions && <Button size="sm" variant="ghost" onClick={() => setPreviewHarness(h.name)}>Preview instructions</Button>} />
+        previewInstructions={setPreviewHarness} />
       {previewHarness && <InstructionsDialog harness={previewHarness} onClose={() => setPreviewHarness(undefined)} />}
     </Panel>
     <Panel label="Fleet membership"><PanelToolbar><SectionTitle>Fleet membership</SectionTitle></PanelToolbar>

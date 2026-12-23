@@ -1,5 +1,5 @@
 import { act, render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+import userEvent, { type UserEvent } from '@testing-library/user-event';
 import { emit } from '@tauri-apps/api/event';
 import { App } from '../App';
 import { installMock, type MockDaemon, type MockOptions } from '../dev/mock';
@@ -28,3 +28,8 @@ export const isDisabled = (element: HTMLElement) => (element as HTMLButtonElemen
 export const toastButton = (name: string) => within(screen.getByRole('region', { name: 'Notifications' })).getAllByText(name, { selector: 'button' }).at(-1)!;
 // The current screen, without the sidebar, header and toasts.
 export const main = () => within(document.getElementById('main')!);
+// Picks an entry of a Harness's actions menu in Settings.
+export async function harnessAction(user: UserEvent, harness: string, action: string) {
+  await user.click(await screen.findByRole('button', { name: `Actions for ${harness}` }));
+  await user.click(await screen.findByRole('menuitem', { name: action }));
+}

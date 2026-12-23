@@ -169,3 +169,13 @@ it('finishes a slow status read and queues one more during a stream of events', 
   expect(daemon.sent('status')).toHaveLength(2);
   expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeTruthy();
 });
+
+it('takes a revoked Machine straight to the join code, also from Settings itself', async () => {
+  const { user } = launch('revoked');
+  await heading('Library');
+  await user.click(await screen.findByRole('button', { name: 'Rejoin in Settings' }));
+  await heading('Settings');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Join code')));
+  await user.click(screen.getByRole('button', { name: 'Enter join code' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Join code')));
+});

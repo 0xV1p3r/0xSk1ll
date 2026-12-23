@@ -26,7 +26,7 @@ function DraftItem({ item, change, paths, diff, checked, toggle, disabled, open,
   return <Collapsible open={open} onOpenChange={onOpenChange} className="min-w-0 max-w-full px-4 py-3">
     <div className="flex flex-wrap items-center gap-3">
       <Checkbox aria-label={`Select ${item}`} checked={checked} onCheckedChange={toggle} disabled={disabled} />
-      <span className="text-sm font-medium">{item.replace(/^(skill|rule|other):/, '')}</span><KindBadge kind={item === 'manifest' ? 'manifest' : item.split(':')[0]} /><ChangeBadge change={change} />{unpushed && <Badge variant="secondary">Unpushed</Badge>}<span className="text-xs tabular-nums" aria-label={`+${additions} / −${deletions}`}><span className={additions ? 'text-success-foreground' : 'text-muted-foreground'}>+{additions}</span>{' / '}<span className={deletions ? 'text-destructive-foreground' : 'text-muted-foreground'}>−{deletions}</span></span>
+      <span className="text-sm font-medium">{item.replace(/^(skill|rule|other):/, '')}</span><KindBadge kind={item === 'manifest' ? 'manifest' : item.split(':')[0]} /><ChangeBadge change={change} />{unpushed && <Badge variant="info">Unpushed</Badge>}<span className="text-xs tabular-nums" aria-label={`+${additions} / −${deletions}`}><span className={additions ? 'text-success-foreground' : 'text-muted-foreground'}>+{additions}</span>{' / '}<span className={deletions ? 'text-destructive-foreground' : 'text-muted-foreground'}>−{deletions}</span></span>
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={paths.join(', ')}>{paths.join(', ')}</span>
       <CollapsibleTrigger render={<Button variant="ghost" size="default" className="group/diff" aria-label={`Diff for ${item}`} />}>
         <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />Diff</CollapsibleTrigger>
@@ -84,6 +84,8 @@ export function Draft({ revision, status, changed }: { revision: number; status:
   const all = !!data?.length && items.length === data.length;
   const blocked = status.report.blocked || status.report.clashes.length > 0;
   const clashes = status.report.clashes;
+  // The Daemon keeps the machine's version of a clashing item in recovery when it is restored.
+  const restoreKept = restoreReview?.items.filter(item => clashes.includes(item)) ?? [];
   const keepNames = itemNames(keep?.all ? clashes : keep?.items ?? []);
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
   const pullAction = noOrigin ? <Button variant="outline" disabled>Pull</Button> : <Action label="Pull Baseline" action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
@@ -99,14 +101,14 @@ export function Draft({ revision, status, changed }: { revision: number; status:
       <ul className="flex flex-col gap-1" aria-label="Clashing items">{clashes.map(item => <li key={item} className="flex flex-wrap items-center gap-2">
         <span className="flex min-w-0 flex-1 items-center gap-2"><span className="truncate font-medium">{splitItem(item).name}</span><KindBadge kind={splitItem(item).kind} /></span>
         <Button size="sm" variant="outline" disabled={noOrigin || mutation.pending} aria-label={`Keep mine: ${item}`} onClick={event => { keepTrigger.current = event.currentTarget; setKeep({ items: [item], all: false }); }}>Keep mine</Button>
-        <Button size="sm" variant="outline" className="enabled:text-destructive-foreground" aria-label={`Restore ${item}`} disabled={!data?.some(entry => entry.item === item) || reviewDisabled}
+        <Button size="sm" variant="destructive-outline" aria-label={`Restore ${item}`} disabled={!data?.some(entry => entry.item === item) || reviewDisabled}
           onClick={event => { if (data) { restoreTrigger.current = event.currentTarget; setRestore({ review: captureReview(data, [item]), all: false }); } }}>Restore</Button>
       </li>)}</ul>
       <div className="flex flex-wrap gap-2">{clashes.length > 1 && <Button size="sm" disabled={noOrigin || mutation.pending} onClick={event => { keepTrigger.current = event.currentTarget; setKeep({ items: [], all: true }); }}>Keep mine for all</Button>}{pullAction}</div></Notice>}
     {kept && !!kept.kept?.length && <Notice title="Kept your version">
       Your version of {itemNames(kept.kept)} is back on top of {kept.pull.state === 'updated' ? `Baseline ${kept.pull.to}` : 'the new Baseline'} as Draft, replacing the other Machine's change. Review its diff below (or run <code className="font-mono text-xs">sk1ll diff {kept.kept.join(' ')}</code>), then Commit.
       <div><Button variant="ghost" onClick={() => setKept(undefined)}>Dismiss</Button></div></Notice>}
-    <Panel label="Draft"><PanelToolbar>
+    <Panel label="Draft">{(standalone || data?.length !== 0 || (status.report.behind && !blocked)) && <PanelToolbar>
       {standalone && <><Button variant="outline" disabled={noOrigin || push.pending} onClick={pushNow}>Push</Button>{pullAction}{noOrigin && <span className="text-xs text-muted-foreground">Push and Pull require an origin git remote.</span>}</>}
       {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || prefill.pending || reviewDisabled}
         onClick={() => {
@@ -116,17 +118,17 @@ export function Draft({ revision, status, changed }: { revision: number; status:
           void prefill.run(() => api.commitMessage(review.items), value => setCommit({ review, message: value.message }));
         }}>
         <Pending pending={prefill.pending}><ArrowUpFromLine data-icon="inline-start" />Commit {items.length > 0 ? `(${items.length})` : ''}</Pending></Button>
-      <Button variant="outline" className="enabled:text-destructive-foreground" disabled={!items.length || reviewDisabled}
+      <Button variant="destructive-outline" disabled={!items.length || reviewDisabled}
         onClick={event => { if (data) { restoreTrigger.current = event.currentTarget; setRestore({ review: captureReview(data, items), all: false }); } }}>Restore selected</Button></>}
-      {!!data?.length && <><Button variant="outline" className="enabled:text-destructive-foreground" disabled={reviewDisabled} onClick={event => { restoreTrigger.current = event.currentTarget; setRestore({ review: captureReview(data, data.map(entry => entry.item), true), all: true }); }}>Restore all</Button>
+      {!!data?.length && <><Button variant="destructive-outline" disabled={reviewDisabled} onClick={event => { restoreTrigger.current = event.currentTarget; setRestore({ review: captureReview(data, data.map(entry => entry.item), true), all: true }); }}>Restore all</Button>
       <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button></>}
       {status.report.behind && !blocked && <div className="ml-auto">{pullAction}</div>}
-    </PanelToolbar><ErrorNotice error={error} /><ErrorNotice error={prefill.error} />
+    </PanelToolbar>}<ErrorNotice error={error} /><ErrorNotice error={prefill.error} />
     <ErrorNotice error={push.error} />
-    {unpushed.length > 0 && <div ref={result && !result.pushed ? completion : undefined} tabIndex={-1} className="border-b px-3.5 py-3 outline-none"><Alert role="status" className="border-info/30 bg-brand-soft px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto]"><ArrowUpFromLine /><AlertTitle>{unpushed.length} unpushed {unpushed.length === 1 ? 'item' : 'items'}</AlertTitle><AlertDescription className="col-start-2 min-w-0"><ul className="mt-1 flex flex-wrap gap-1" aria-label="Unpushed items">{unpushed.map(item => <li className="max-w-full truncate rounded border bg-background/40 px-1.5 py-0.5 font-mono text-xs text-foreground/85" key={item} title={item}>{item.replace(/^(skill|rule|other):/, '')}</li>)}</ul>{result && !result.pushed && !resultHidden && <><p>Commit complete: <code className="font-mono text-xs">{result.sha}</code></p>{result.push_error && <p>{result.push_error}</p>}<Button variant="ghost" onClick={() => setResultHidden(true)}>Dismiss commit result</Button></>}</AlertDescription><div className="col-start-3 row-span-2 row-start-1 self-center pl-2"><Button size="sm" disabled={noOrigin || push.pending} onClick={pushNow}>Push now</Button></div></Alert></div>}
+    {unpushed.length > 0 && <div ref={result && !result.pushed ? completion : undefined} tabIndex={-1} className="border-b px-3.5 py-3 outline-none"><Alert role="status" className="border-info/30 bg-brand-soft px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto]"><ArrowUpFromLine /><AlertTitle>{unpushed.length} unpushed {unpushed.length === 1 ? 'item' : 'items'}</AlertTitle><AlertDescription className="col-start-2 min-w-0"><ul className="mt-1 flex flex-wrap gap-1" aria-label="Unpushed items">{unpushed.map(item => <li className="max-w-full truncate rounded border bg-background/40 px-1.5 py-0.5 font-mono text-xs text-foreground/85" key={item} title={item}>{item.replace(/^(skill|rule|other):/, '')}</li>)}</ul>{result && !result.pushed && !resultHidden && <><p>Commit complete: <code className="font-mono text-xs">{result.sha}</code></p>{result.push_error && <p>{result.push_error}</p>}<Button variant="ghost" onClick={() => setResultHidden(true)}>Dismiss commit result</Button></>}</AlertDescription><div className="col-start-3 row-span-2 row-start-1 self-center pl-2"><Button size="sm" variant={data?.length ? 'outline' : 'default'} disabled={noOrigin || push.pending} onClick={pushNow}>Push now</Button></div></Alert></div>}
     {pull && pull.state !== 'blocked' && !kept?.kept?.length && <Notice title="Pull complete">{pull.state === 'updated' ? `Baseline ${pull.to}` : 'Already on the latest Baseline.'}</Notice>}
     {result?.pushed && !resultHidden && <div ref={completion} tabIndex={-1} className="outline-none"><Notice title="Commit complete"><code className="font-mono text-xs">{result.sha}</code><p>{standalone ? 'Pushed to origin.' : 'Pushed to the Server.'}</p><Button variant="ghost" onClick={() => setResultHidden(true)}>Dismiss</Button></Notice></div>}
-    {loading && !data && <Loading />}{data?.length === 0 && <Nothing title="Draft is clean">This Machine has no Draft changes.</Nothing>}
+    {loading && !data && <Loading />}{data?.length === 0 && <Nothing className="rounded-none border-0" title="Draft is clean">This Machine has no Draft changes.</Nothing>}
     {!!data?.length && <FieldSet className="min-w-0 w-full max-w-full gap-0"><FieldLegend className="sr-only">Draft items</FieldLegend>
       <div className="divide-y divide-border">
         <div className="flex items-center gap-3 bg-muted/50 px-4 py-2 text-sm">
@@ -141,8 +143,8 @@ export function Draft({ revision, status, changed }: { revision: number; status:
       </div>
     </FieldSet>}</Panel>
     <Dialog open={!!commit} onOpenChange={open => { if (!open && !mutation.pending) setCommit(undefined); }}>
-      <DialogContent finalFocus={() => completion.current ?? commitTrigger.current} showCloseButton={!mutation.pending}><DialogHeader><DialogTitle>{standalone ? 'Commit to local repository' : 'Commit to Baseline'}</DialogTitle>
-        <DialogDescription>{commitReview?.items.length ? `${commitReview.items.length} Draft ${commitReview.items.length === 1 ? 'item' : 'items'} selected. Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
+      <DialogContent className="sm:max-w-2xl" finalFocus={() => completion.current ?? commitTrigger.current} showCloseButton={!mutation.pending}><DialogHeader><DialogTitle>{standalone ? 'Commit to local repository' : 'Commit to Baseline'}</DialogTitle>
+        <DialogDescription>{commitReview?.items.length ? `${commitReview.items.length} Draft ${commitReview.items.length === 1 ? 'item' : 'items'} selected. Expand an item to review its diff.${standalone ? '' : ' Commit also pushes to the Server when connected, so other Machines pick it up.'}` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
         {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled}
           accept={() => setCommit(value => value && { ...value, review: confirmReview(commitReview) })} />}
         <ErrorNotice error={error} />
@@ -176,9 +178,11 @@ export function Draft({ revision, status, changed }: { revision: number; status:
         </DialogFooter></DialogContent>
     </Dialog>
     <Dialog open={!!restore} onOpenChange={open => { if (!open && !mutation.pending) setRestore(undefined); }}>
-      <DialogContent finalFocus={restoreTrigger} showCloseButton={!mutation.pending}><DialogHeader>
+      <DialogContent className="sm:max-w-2xl" finalFocus={restoreTrigger} showCloseButton={!mutation.pending}><DialogHeader>
         <DialogTitle>Restore {restore?.all ? 'all Draft items' : plural(restoreCount, 'selected item')}?</DialogTitle>
-        <DialogDescription>Return {restoreReview?.items.length ? itemNames(restoreReview.items) : 'no items'} to Baseline. Draft changes to {restoreCount === 1 ? 'this item' : 'these items'} will be lost.</DialogDescription>
+        <DialogDescription>Return {restoreReview?.items.length ? itemNames(restoreReview.items) : 'no items'} to Baseline. {!restoreKept.length ? `Draft changes to ${restoreCount === 1 ? 'this item' : 'these items'} will be lost.`
+          : restoreKept.length === restoreCount ? 'Your version is kept in Recovery, where you can still Adopt it.'
+          : `Draft changes will be lost, except to ${itemNames(restoreKept)}, which are kept in Recovery.`}</DialogDescription>
       </DialogHeader>
         {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled}
           accept={() => setRestore(value => value && { ...value, review: confirmReview(restoreReview) })} />}

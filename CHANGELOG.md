@@ -49,6 +49,15 @@ break compatibility.
 - The desktop app opens on Library in both modes. Open a skill or rule and
   expand **Where it’s used** to see each machine’s last sync, baseline,
   local changes and conflicts. The Fleet badge counts machines needing attention.
+- A design pass over the app: clearer layers and buttons in dark mode, a focus
+  ring that is visible in light mode, one look for destructive actions, wider
+  dialogs for reviewing diffs with their buttons always in view, and Assignment
+  log and Harness tables that fit the default window. A Harness's less common
+  actions are in its **…** menu.
+- The app keeps the keyboard focus after an action removes the control that ran
+  it, the command palette scrolls to the selected entry, results show above open
+  dialogs, and failures stay until dismissed. **Rejoin in Settings** goes to the
+  join code.
 - Refresh ignores stale replies. Searching the Assignment log from a later page
   waits for the new query before resetting the page.
 

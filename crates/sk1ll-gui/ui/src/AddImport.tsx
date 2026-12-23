@@ -32,10 +32,13 @@ export function AddImport({ changed, reviewDraft, initiallyOpen = false }: {
   const [open, setOpen] = useState(!!initiallyOpen);
   // A new truthy request (a counter from App) reopens the dialog on a mounted screen.
   useEffect(() => { if (initiallyOpen) setOpen(true); }, [initiallyOpen]);
+  // The form keeps its state until the exit animation is over, then starts afresh.
+  const [shown, setShown] = useState(open);
+  if (open && !shown) setShown(true);
   const trigger = useRef<HTMLButtonElement>(null);
   const busy = useRef(false);
   return <><Button ref={trigger} onClick={() => setOpen(true)}>Add Import</Button>
-    <Dialog open={open} onOpenChange={value => { if (!busy.current) setOpen(value); }}>{open && <AddImportForm finalFocus={trigger} busy={busy} changed={changed}
+    <Dialog open={open} onOpenChange={value => { if (!busy.current) setOpen(value); }} onOpenChangeComplete={value => { if (!value) setShown(false); }}>{shown && <AddImportForm finalFocus={trigger} busy={busy} changed={changed}
       reviewDraft={() => { setOpen(false); reviewDraft(); }} />}</Dialog></>;
 }
 function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {

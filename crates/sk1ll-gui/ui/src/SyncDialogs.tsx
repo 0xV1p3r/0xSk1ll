@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { Tabs } from '@base-ui/react/tabs';
 import { Button } from '@/components/ui/button';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogExit } from '@/components/ui/dialog';
 import { api, errorMessage } from './api';
 import { useMutation, useResource } from './hooks';
 import { DiffView, ErrorNotice, Loading, Pending } from './shared';
@@ -10,7 +10,8 @@ import { toast } from './toast';
 export function InstructionsDialog({ harness, onClose }: { harness: string; onClose: () => void }) {
   const load = useCallback(() => api.renderInstructions(harness), [harness]);
   const preview = useResource(load, 0);
-  return <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
+  const { close, ...exit } = useDialogExit(onClose);
+  return <Dialog {...exit} onOpenChange={open => { if (!open) close(); }}>
     <DialogContent className="sm:max-w-3xl">
       <DialogHeader><DialogTitle>Preview instructions for {harness}</DialogTitle>
         <DialogDescription>See the proposed files and how they compare with what is on disk.</DialogDescription></DialogHeader>
@@ -46,7 +47,8 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
   const actions = preview.data?.actions;
   const changedPlacement = preview.data?.changed;
   const completed = preview.data?.completed?.length ?? 0;
-  return <Dialog open onOpenChange={open => { if (!open && !apply.pending) onClose(); }}>
+  const { close, ...exit } = useDialogExit(onClose);
+  return <Dialog {...exit} onOpenChange={open => { if (!open && !apply.pending) close(); }}>
     <DialogContent showCloseButton={!apply.pending} className="sm:max-w-2xl">
       <DialogHeader><DialogTitle>Sync now</DialogTitle>
         <DialogDescription>Review the changes before syncing. Resolve any remaining conflicts in Conflicts.</DialogDescription></DialogHeader>
@@ -74,7 +76,7 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
         </ul> : <p>No changes to sync.</p>}
       </>}
       <DialogFooter>
-        <Button variant="outline" disabled={apply.pending} onClick={onClose}>Cancel</Button>
+        <Button variant="outline" disabled={apply.pending} onClick={close}>Cancel</Button>
         <Button disabled={preview.loading || !preview.data?.fingerprint || !actions?.some(action => action.kind !== 'conflict') || apply.pending}
           onClick={() => void apply.run(async () => {
             try {
@@ -93,7 +95,7 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
               return;
             }
             changed();
-            onClose();
+            close();
           })}><Pending pending={apply.pending}>Apply</Pending></Button>
       </DialogFooter>
     </DialogContent>

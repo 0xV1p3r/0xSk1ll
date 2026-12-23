@@ -136,16 +136,16 @@ export function Action({ label, action, onDone, disabled = false, variant = 'out
     {announceDone && <span role="status" className="sr-only">{done ? doneLabel : ''}</span>}
     <ErrorNotice error={mutation.error} /></div>;
 }
-export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, variant = 'destructive', triggerVariant = variant }: {
+export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, variant = 'destructive', triggerVariant = variant === 'destructive' ? 'destructive-outline' : variant, size = 'sm' }: {
   label: string; title: string; description: ReactNode; body?: ReactNode; action: () => Promise<unknown>;
   onDone: () => void; disabled?: boolean; typed?: string; ariaLabel?: string; confirmLabel?: string;
-  variant?: 'destructive' | 'default'; triggerVariant?: 'destructive' | 'default' | 'outline';
+  variant?: 'destructive' | 'default'; triggerVariant?: 'destructive-outline' | 'default' | 'outline'; size?: 'sm' | 'default';
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
   const mutation = useMutation();
   return <Dialog open={open} onOpenChange={value => { if (!mutation.pending) { if (value) setText(''); setOpen(value); } }}>
-    <DialogTrigger render={<Button variant={triggerVariant} size="sm" aria-label={ariaLabel} disabled={disabled} />}>{label}</DialogTrigger>
+    <DialogTrigger render={<Button variant={triggerVariant} size={size} aria-label={ariaLabel} disabled={disabled} />}>{label}</DialogTrigger>
     <DialogContent showCloseButton={!mutation.pending}><DialogHeader><DialogTitle>{title}</DialogTitle>
       <DialogDescription>{description}</DialogDescription></DialogHeader>
       {body}
