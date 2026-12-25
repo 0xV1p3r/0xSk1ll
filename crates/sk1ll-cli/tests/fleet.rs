@@ -18,8 +18,8 @@ use sk1ll_core::{Assignment, ItemRef};
 use sk1ll_testkit::{Machine, outcome, server::Server, write};
 
 use common::{
-    RunningDaemon, command, command_for, failure, item_id, join_fleet, joined, other_repo, path, run, run_on, runtime,
-    with_harnesses, with_pdf,
+    RunningDaemon, command, command_at_defaults, command_for, failure, item_id, join_fleet, joined, other_repo, path,
+    run, run_on, runtime, with_harnesses, with_pdf,
 };
 
 /// A joined Machine's Assignment changes at the server, through the engine's
@@ -74,6 +74,34 @@ fn sync_uses_the_authoritative_assignment_and_requires_a_snapshot() {
     let err = run(&repo, &["sync"]).expect_err("a joined machine needs its authoritative assignment");
     assert!(err.contains("waiting for the server's assignment"), "{err}");
     assert!(!skills.join("pdf").exists());
+}
+
+/// A Fleet Machine's file from 0.3.0 is only a mirror: whatever it holds,
+/// the snapshot decides, and it can't come back once the Machine has left.
+#[test]
+fn a_fleet_machines_old_mirror_never_overrides_its_snapshot() {
+    for valid in [true, false] {
+        let repo = with_pdf();
+        let pdf = item_id(&repo, ItemRef::Skill("pdf".into()));
+        let owner = joined(&repo, "http://127.0.0.1:1");
+        let mut assignment = Assignment::fleet();
+        assignment.set_skill("h", &pdf, false);
+        let snapshot = sk1ll_proto::AssignmentSnapshot { revision: 7, assignment, registration: None };
+        let stored = repo.daemon_state().with_file_name("daemon-assignment.json");
+        sk1ll_daemon::state::save_snapshot(&stored, &snapshot, Some(&owner)).unwrap();
+        let old = repo.home.cache_dir().join("assignment.json");
+        write(&old, if valid { "{}" } else { "{ not json" });
+        let sync = || outcome(command_at_defaults(&repo, &["sync"]).output().unwrap());
+
+        sync().unwrap();
+        assert!(!repo.root().join("h/pdf").exists(), "valid: {valid}");
+        let mirror = repo.home.state_dir().join("assignment.json");
+        assert_eq!(Assignment::load(&mirror).unwrap(), snapshot.assignment);
+        // Standalone again, it goes on from the mirror, as 0.3.0 did.
+        fs::remove_file(repo.daemon_state()).unwrap();
+        sync().unwrap();
+        assert!(!repo.root().join("h/pdf").exists() && !old.exists(), "valid: {valid}");
+    }
 }
 
 /// A joined Machine reads another repo as a standalone one (`draft`), and

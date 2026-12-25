@@ -23,8 +23,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::config_file::{Staged, existing_mode, sync_dir};
 use crate::instructions::write_file;
-use crate::{Error, ItemId, Result};
+use crate::real_path::real_path;
+use crate::{Error, IoExt, ItemId, Result};
 
 pub const ASSIGNMENT_FILE: &str = "assignment.json";
 
@@ -219,6 +221,38 @@ impl Assignment {
     /// nowhere else, so it is no cache.
     pub fn default_path() -> Result<PathBuf> {
         Ok(crate::paths::state_dir()?.join(ASSIGNMENT_FILE))
+    }
+
+    /// Moves the Assignment file from `old`, where sk1ll kept it up to 0.3.0
+    /// (its cache directory), to `new`; under the machine lock. Nothing
+    /// happens without a file at `old`, or if both names are one file.
+    ///
+    /// An existing `new` always wins. Otherwise `old` must hold a valid
+    /// Assignment, and `new` gets its exact bytes: staged beside `new` (the
+    /// two may be on different filesystems), synced, and published only
+    /// while nothing is there. Only then is `old` renamed to
+    /// `assignment.json.migrated`: kept for the user, but never read again,
+    /// so deleting `new` later can't bring old toggles back. A stop anywhere
+    /// leaves `old` in place, and the next call finishes the move.
+    pub fn move_from(old: &Path, new: &Path) -> Result<()> {
+        let missing = |path: &Path| path.try_exists().map(|found| !found).at(path);
+        if missing(old)? || real_path(old)? == real_path(new)? {
+            return Ok(());
+        }
+        if missing(new)?
+            && let (Some(bytes), _) = Self::observe(old)?
+        {
+            if let Some(dir) = new.parent() {
+                std::fs::create_dir_all(dir).at(dir)?;
+            }
+            // Not placed: something took the name meanwhile, and wins, unless
+            // it is a dangling link, which would read as everything enabled.
+            if !Staged::write(new, &bytes, existing_mode(old))?.place_new()? && missing(new)? {
+                return Err(Error::Invalid(format!("{} is a broken symlink; fix or remove it", new.display())));
+            }
+        }
+        std::fs::rename(old, old.with_extension("json.migrated")).at(old)?;
+        sync_dir(old)
     }
 
     /// Loads `path`; a missing file is the all-enabled default.

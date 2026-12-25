@@ -29,6 +29,7 @@ pub(crate) fn daemon_config(cli: &Cli) -> Result<Config> {
     }
     if let Some(p) = &cli.assignment {
         cfg.assignment = p.clone();
+        cfg.assignment_chosen = true;
     }
     if let Some(p) = &cli.daemon_socket {
         cfg.socket = p.clone();

@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
+use sk1ll_core::assignment::ASSIGNMENT_FILE;
 use sk1ll_core::{Assignment, MachineConfig};
 
 /// How often a full reconcile runs by default (see [`Config::full_reconcile_every`]).
@@ -20,6 +21,10 @@ pub struct Config {
     /// Assignment cache (`SK1LL_ASSIGNMENT`, default `~/.local/state/sk1ll/assignment.json`).
     /// Authoritative in standalone; a mirror of the server snapshot when joined.
     pub assignment: PathBuf,
+    /// `assignment` was chosen (`SK1LL_ASSIGNMENT`, `--assignment`), so a
+    /// file at sk1ll 0.3.0's default is not this Machine's
+    /// ([`Config::old_assignment_path`]).
+    pub assignment_chosen: bool,
     /// sk1ll's own state directory (`SK1LL_STATE_DIR`, default
     /// `$XDG_STATE_HOME/sk1ll`, else the platform's data directory's
     /// `sk1ll`): the machine lock's files (`locks/`) and a pending Harness
@@ -87,6 +92,7 @@ impl Config {
             state,
             machine_config,
             assignment,
+            assignment_chosen: false,
             state_dir,
             cache_dir,
             socket,
@@ -117,6 +123,7 @@ impl Config {
         }
         if let Some(v) = var("SK1LL_ASSIGNMENT") {
             cfg.assignment = v.into();
+            cfg.assignment_chosen = true;
         }
         if let Some(v) = var("SK1LL_STATE_DIR") {
             cfg.state_dir = v.into();
@@ -144,6 +151,13 @@ impl Config {
         cfg.reconnect_min = cfg.reconnect_min.min(cfg.reconnect_max);
         cfg.debounce_max = cfg.debounce_max.max(cfg.debounce);
         Ok(cfg)
+    }
+
+    /// Where sk1ll up to 0.3.0 kept the Assignment file by default, in its
+    /// cache directory; `None` unless `assignment` is today's default.
+    pub(crate) fn old_assignment_path(&self) -> Option<PathBuf> {
+        let default = self.state_dir.join(ASSIGNMENT_FILE);
+        (!self.assignment_chosen && self.assignment == default).then(|| self.cache_dir.join(ASSIGNMENT_FILE))
     }
 
     /// The assignment snapshot the daemon applies (revision and content in
