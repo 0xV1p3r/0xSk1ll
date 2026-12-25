@@ -17,7 +17,7 @@ docker compose -f deploy/docker-compose.server.yml up -d
 
 Compose pulls `ghcr.io/0xv1p3r/sk1ll-server` at the release in `SK1LL_SERVER_VERSION`, which defaults to the version the file shipped with. Add `--build` to build the image from this checkout instead.
 
-The server listens on port 7878 and keeps `repo.git` and `server.db` in the `server-data` volume. It serves plain HTTP. The daemon accepts `https://` URLs, so put a TLS proxy in front when machines connect over an untrusted network. `GET /healthz` reports whether it is up. `sk1ll-server --healthcheck` asks it from inside the container and is the image's healthcheck. The image is Alpine with a static binary and git, about 25 MB. It has no ssh client, so the server can't check `ssh` import sources for updates.
+The server listens on port 7878 and keeps `repo.git` and `server.db` in the `server-data` volume. It serves plain HTTP. The daemon accepts `https://` URLs, so put a TLS proxy in front when machines connect over an untrusted network. `GET /healthz` reports whether it is up. `sk1ll-server --healthcheck` asks it from inside the container and is the image's healthcheck. The image, for amd64 and arm64, is Alpine with a static binary and git, about 25 MB. It has no ssh client, so the server can't check `ssh` import sources for updates.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -216,4 +216,6 @@ Join codes expire after `SK1LL_SERVER_JOIN_CODE_TTL` (default `24h`), using the 
 
 Upgrade the server and every machine to the same release. The server and the daemons exchange a protocol version on every request. Every server response also names the server's release (`sk1ll-version`). A daemon whose protocol the server doesn't speak is refused: its connection becomes `incompatible`, and its status says which release the server runs and which side to upgrade. It keeps working offline from its cache until one side is upgraded. A compatible server on an older release works, and `sk1ll status` and the app point out that it is older. The same check runs between the daemon and the CLI or app: after installing a new `sk1ll`, restart the daemon with `systemctl --user restart sk1ll-daemon`. Until then, commands that go through it say so.
 
-`sk1ll --version`, `sk1ll-server --version`, the server's `/healthz` and the app's Settings → Diagnostics (which also shows the server's release and protocol) show the release and the commit it was built from. The server upgrades its database in place on start.
+`sk1ll --version`, `sk1ll-server --version`, the server's `/healthz` and the app's Settings → Diagnostics (which also shows the server's release and protocol) show the release and the commit it was built from.
+
+The server never discards its database. If `server.db` has a schema the release doesn't know (you went back to an older release after an upgrade that changed it, or it's from 0.1.0), the server refuses to start, changes nothing and says which schema it found. Run the release that wrote it. To start over instead, move `server.db`, with any `server.db-wal` and `server.db-shm`, out of the data directory. Every Machine then has to join again, and Assignments and their log are gone, but `repo.git` keeps the content.

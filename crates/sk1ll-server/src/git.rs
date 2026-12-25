@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
@@ -556,9 +556,7 @@ pub async fn http(State(server): State<Arc<Server>>, req: Request) -> Response {
     }
     let declared = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     if declared.is_some_and(|len| len > server.config.push_max_size.saturating_add(REQUEST_SLACK)) {
-        let limit = server.config.push_max_size;
-        return (StatusCode::PAYLOAD_TOO_LARGE, format!("the push is over the server's {limit}-byte limit\n"))
-            .into_response();
+        return too_large(server.config.push_max_size);
     }
     match cgi(server, caller, path_info, req).await {
         Ok(resp) => resp,
@@ -567,6 +565,10 @@ pub async fn http(State(server): State<Arc<Server>>, req: Request) -> Response {
             (StatusCode::INTERNAL_SERVER_ERROR, "git backend failed\n").into_response()
         }
     }
+}
+
+fn too_large(limit: u64) -> Response {
+    (StatusCode::PAYLOAD_TOO_LARGE, format!("the push is over the server's {limit}-byte limit\n")).into_response()
 }
 
 fn unauthorized() -> Response {
@@ -664,12 +666,15 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
     let max = server.config.push_max;
     // The backstop for a client that ignores receive-pack's refusal, and for
     // requests other than pushes.
-    let body_cap = server.config.push_max_size.saturating_add(REQUEST_SLACK);
+    let limit = server.config.push_max_size;
+    let body_cap = limit.saturating_add(REQUEST_SLACK);
+    let over_cap = Arc::new(AtomicBool::new(false));
+    let cut_off = over_cap.clone();
     let (response_tx, response_rx) = tokio::sync::oneshot::channel();
     // This task owns the child and push guard even if the HTTP caller leaves.
     // Every exit after spawning the backend must run the push follow-up.
     tokio::spawn(async move {
-        let mut stdin = child.stdin.take().expect("piped");
+        let mut stdin = child.stdin.take();
         let mut body = req.into_body().into_data_stream();
         let mut stdout = BufReader::new(child.stdout.take().expect("piped"));
         let mut stderr = child.stderr.take().expect("piped");
@@ -680,6 +685,7 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
                 tracing::warn!("git http-backend: {}", text.trim());
             }
         });
+        let (uploaded_tx, uploaded) = tokio::sync::oneshot::channel();
         let exchange = async {
             let upload = async {
                 let mut deadline = tokio::time::Instant::now() + idle;
@@ -692,17 +698,26 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
                     let chunk = chunk.context("reading git request body")?;
                     received = received.saturating_add(chunk.len() as u64);
                     if received > body_cap {
+                        cut_off.store(true, Ordering::SeqCst);
                         bail!("git request body is over {body_cap} bytes (SK1LL_SERVER_PUSH_MAX_SIZE)");
                     }
                     if !chunk.is_empty() {
                         deadline = tokio::time::Instant::now() + idle;
-                        tokio::time::timeout_at(deadline, stdin.write_all(&chunk))
+                        let Some(pipe) = &mut stdin else { continue };
+                        let written = tokio::time::timeout_at(deadline, pipe.write_all(&chunk))
                             .await
-                            .context("git request forwarding inactivity timeout")?
-                            .context("writing git request body")?;
+                            .context("git request forwarding inactivity timeout")?;
+                        match written {
+                            // Git refused the push without reading all of it. The
+                            // rest is read and dropped, so the client gets to
+                            // git's answer, which says why.
+                            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => stdin = None,
+                            written => written.context("writing git request body")?,
+                        }
                     }
                 }
                 drop(stdin);
+                let _ = uploaded_tx.send(());
                 Ok::<_, anyhow::Error>(())
             };
             let download = async {
@@ -726,6 +741,12 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
                     }
                 }
 
+                // http-backend writes its headers before it reads the request,
+                // but a reverse proxy may stop forwarding a request once its
+                // response starts, so the response waits for the whole body.
+                // What git writes meanwhile fits in the pipe: it reports on a
+                // pack only after reading it.
+                uploaded.await.context("the git request ended early")?;
                 let (tx, rx) = tokio::sync::mpsc::channel::<std::io::Result<Bytes>>(16);
                 let stream = futures_util::stream::unfold(rx, |mut rx| async move { rx.recv().await.map(|c| (c, rx)) });
                 if response_tx.send(builder.body(Body::from_stream(stream))?).is_err() {
@@ -791,7 +812,10 @@ async fn cgi(server: Arc<Server>, caller: Caller, path_info: String, req: Reques
             server.after_push().await;
         }
     });
-    response_rx.await.context("git backend ended before a response")
+    match response_rx.await {
+        Err(_) if over_cap.load(Ordering::SeqCst) => Ok(too_large(limit)),
+        response => response.context("git backend ended before a response"),
+    }
 }
 
 pub(crate) const DEGRADED_MESSAGE: &str =

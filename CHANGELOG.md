@@ -7,6 +7,10 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- The Server image is also built for arm64.
+
 ### Changed
 
 - **Adopt into Draft** in the Library adopts right away instead of asking
@@ -20,6 +24,14 @@ break compatibility.
   "Adopt and open in VS Code" onto three lines.
 - Dialogs are wider, most of all Add Import.
 - A failed Adopt shows its error even when the skill's text is scrolled down.
+- Pushes through a reverse proxy (Caddy, nginx) no longer stall and fail at
+  random. The Server answered before it had read the whole push, and the proxy
+  then stopped forwarding it.
+- The Server no longer deletes every Machine and Assignment when `server.db` has
+  a schema it doesn't know, such as after going back to an older release. It
+  refuses to start and leaves the database as it is.
+- In the Server image, a push that was cut off could leave dead git processes
+  behind, and the Server then refused every push until it was restarted.
 
 ## [0.4.0] - 2026-12-25
 

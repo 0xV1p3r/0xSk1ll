@@ -81,7 +81,7 @@ Workflows name actions by version tag, and `.github/workflows/actions.lock` pins
 2. Date the version's section in `CHANGELOG.md`. Bump `PROTOCOL_VERSION` in `sk1ll-proto` or `API_VERSION` in `sk1ll-daemon`'s `local_api` if the server protocol or the local API changed incompatibly.
 3. Run `scripts/check-version.sh vX.Y.Z` and the checks above, then tag and push: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. `.github/workflows/release.yml` builds the Linux x86_64 and aarch64 archives and the Linux `.deb`. The `sign` job waits for your approval of the `release` environment, then signs the `.deb` for the app's updater. The workflow opens a draft release with `SHA256SUMS`, the changelog section, the `.deb.sig` and `latest.json`. A tag that isn't `vX.Y.Z` opens a pre-release. Review it and publish it.
-5. Publishing it runs `.github/workflows/server-image.yml`, which pushes the server image for the tag, and `:latest` unless it's a pre-release. A published stable release is also what installed apps update to: they read `releases/latest/download/latest.json`, which skips drafts and pre-releases.
+5. Publishing it runs `.github/workflows/server-image.yml`, which pushes the server image for the tag (amd64 and arm64), and `:latest` unless it's a pre-release. A published stable release is also what installed apps update to: they read `releases/latest/download/latest.json`, which skips drafts and pre-releases.
 
 Both workflows attest the build provenance of what they ship: `gh attestation verify <file> --repo 0xV1p3r/0xSk1ll`. 0.1.0 shipped while the repo was private, so it has no attestations.
 
