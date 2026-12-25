@@ -1979,6 +1979,37 @@ async fn a_push_that_loses_the_race_for_the_branch_is_retried() {
     assert_eq!(m.status().await.report.push_refused, None);
 }
 
+/// A push that is refused after the pull before it rebased the commit: the
+/// commit is still there under a new id, so it isn't reported as turned back.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rebased_commit_whose_push_is_refused_is_not_reported_as_turned_back() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let server = Server::start().await;
+    let (a, _b, _) = fleet_of_two(&server).await;
+    let bare = server.data().join("repo.git");
+    let peer = a.home.path().join("peer");
+    git(a.home.path(), &["clone", "--quiet", bare.to_str().unwrap(), peer.to_str().unwrap()]);
+    write(&peer, "remote-notes", "the winner");
+    git(&peer, &["add", "-A"]);
+    git(&peer, &["commit", "--quiet", "-m", "won the race"]);
+    let winner = git(&peer, &["rev-parse", "HEAD"]);
+    git(&bare, &["fetch", "--quiet", peer.to_str().unwrap(), "main:winner"]);
+    // The first push loses the race for the branch, the second is refused.
+    let hook = bare.join("hooks/pre-receive");
+    let script = "#!/bin/sh\nread -r old new ref\nif [ -e raced ]; then\n  echo \"sk1ll-server: refusing $new: no\" >&2\n  \
+                  exit 1\nfi\ntouch raced\nunset GIT_QUARANTINE_PATH\ngit update-ref refs/heads/main winner\n";
+    std::fs::write(&hook, script).unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    a.write_repo("personal/mine/SKILL.md", "mine");
+    let response = a.commit(&["mine"]).await;
+    assert_eq!(git(&a.repo(), &["rev-parse", "HEAD^"]), winner);
+    assert_ne!(a.head(), response.sha);
+    assert!(response.push_refused && !response.uncommitted && !response.pushed, "{response:?}");
+}
+
 /// What a reconcile failed at stays in the status until one is clean,
 /// whatever pulls succeed meanwhile, and is gone then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

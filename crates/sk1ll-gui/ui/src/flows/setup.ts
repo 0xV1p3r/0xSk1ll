@@ -2,6 +2,7 @@
 import { afterEach, vi } from 'vitest';
 import { cleanup, configure } from '@testing-library/react';
 import { clearMocks } from '@tauri-apps/api/mocks';
+import { resetAssignmentWrites } from '../assignments';
 import { resetAppUpdate } from '../updateStore';
 
 // A whole App renders per step: give findBy/waitFor room on a loaded machine
@@ -12,6 +13,6 @@ configure({ asyncUtilTimeout: 5000 });
 window.matchMedia = query => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {},
   addListener() {}, removeListener() {}, dispatchEvent: () => false });
 afterEach(() => {
-  cleanup(); vi.useRealTimers(); clearMocks(); resetAppUpdate(); localStorage.clear(); vi.restoreAllMocks();
+  cleanup(); vi.useRealTimers(); clearMocks(); resetAppUpdate(); resetAssignmentWrites(); localStorage.clear(); vi.restoreAllMocks();
   window.history.replaceState(null, '', '/');
 });

@@ -63,6 +63,8 @@ export const api = {
   openMachineConfig: (editorId: string) => invoke<void>('open_machine_config', { editorId }),
   daemonService: () => invoke<T.ServiceInfo>('daemon_service'),
   openFleetDeploymentDocs: () => invoke<void>('open_fleet_deployment_docs'),
+  // Opens an http(s) link in the system browser; the app refuses any other.
+  openUrl: (url: string) => invoke<void>('open_url', { url }),
   restartDaemon: () => invoke<void>('restart_daemon'),
   updaterAvailable: () => invoke<boolean>('updater_available'),
   checkUpdate: () => invoke<T.AvailableUpdate | null>('check_update'),

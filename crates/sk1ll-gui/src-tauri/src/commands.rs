@@ -338,18 +338,36 @@ fn home_spelling(path: &std::path::Path, home: Option<&std::path::Path>) -> Stri
 /// Opens the fleet deployment guide in the system browser.
 #[tauri::command]
 pub async fn open_fleet_deployment_docs() -> Result<()> {
-    let output = tauri::async_runtime::spawn_blocking(|| {
-        std::process::Command::new("xdg-open")
-            .arg("https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server")
-            .output()
-    })
-    .await
-    .map_err(|e| local_error(e.to_string()))?
-    .map_err(|e| local_error(e.to_string()))?;
+    open_in_browser("https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server".into()).await
+}
+
+/// Opens a web address in the system browser. The addresses can come from Imports and other
+/// Machines, so anything but `http` and `https` (a file, another app's scheme) is refused.
+#[tauri::command]
+pub async fn open_url(url: String) -> Result<()> {
+    let url = tauri::Url::parse(&url)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .ok_or_else(|| local_error("Only http and https links can be opened"))?;
+    // As parsed, so it is one absolute address and never an option.
+    open_in_browser(url.into()).await
+}
+
+async fn open_in_browser(url: String) -> Result<()> {
+    let output = tauri::async_runtime::spawn_blocking(move || std::process::Command::new("xdg-open").arg(url).output())
+        .await
+        .map_err(|e| local_error(e.to_string()))?
+        .map_err(|e| local_error(e.to_string()))?;
     if !output.status.success() {
         return Err(local_error(String::from_utf8_lossy(&output.stderr).trim()));
     }
     Ok(())
+}
+
+/// Not a Daemon call: what closing the window would lose (see [`crate::closing`]).
+#[tauri::command]
+pub async fn close_state<R: tauri::Runtime>(window: tauri::WebviewWindow<R>, state: crate::closing::EditState) {
+    crate::closing::answer(&window, state);
 }
 
 fn local_error(message: impl Into<String>) -> CommandError {

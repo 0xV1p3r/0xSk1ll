@@ -1,23 +1,36 @@
 #![cfg(unix)]
 
+pub mod closing;
 pub mod commands;
 pub mod editors;
 pub mod events;
 pub mod service;
 pub mod updates;
+pub mod window;
 
 use sk1ll_daemon::client::Client;
-use tauri::{Emitter, Manager};
+use tauri::{Emitter, Manager, RunEvent};
 
 pub fn run() {
     let client = Client::default_socket().expect("cannot determine the Daemon socket");
     eprintln!("sk1ll-gui: Daemon socket {}", client.socket().display());
+    let context = tauri::generate_context!();
+    let instance = window::instance_id(&context.config().identifier, client.socket());
     let builder = tauri::Builder::default()
+        // First, so a second launch leaves before it does anything else. The restart into an
+        // update releases the name before it starts the new app.
+        .plugin(
+            tauri_plugin_single_instance::Builder::new()
+                .dbus_id(instance)
+                .callback(|app, _args, _cwd| window::focus(app))
+                .build(),
+        )
         // Used only by the `pick_folder` command; the webview has no dialog permission.
         .plugin(tauri_plugin_dialog::init())
         .manage(editors::EditorCache::default())
         .manage(commands::Bridge::new(client.clone()))
         .manage(updates::Found::default())
+        .manage(closing::Closing::default())
         .setup(move |app| {
             updates::register(app.handle())?;
             let handle = app.handle().clone();
@@ -25,9 +38,14 @@ pub fn run() {
                 let _ = handle.emit(name, payload);
             }));
             app.manage(EventTask(task));
+            closing::guard(&window::open(app.handle())?);
             Ok(())
         });
-    register_commands(builder).run(tauri::generate_context!()).expect("failed to run sk1ll-gui");
+    register_commands(builder).build(context).expect("failed to run sk1ll-gui").run(|app, event| {
+        if let RunEvent::Exit = event {
+            window::remember(app);
+        }
+    });
 }
 
 /// Registers the desktop app's IPC commands on the given Tauri runtime.
@@ -90,6 +108,8 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         commands::check_update,
         commands::install_update,
         commands::open_fleet_deployment_docs,
+        commands::open_url,
+        commands::close_state,
         commands::imports,
         commands::resolve_import,
         commands::add_import,

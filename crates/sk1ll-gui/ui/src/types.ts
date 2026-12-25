@@ -72,7 +72,7 @@ export interface DraftEntry { item: ItemRef; change: 'added' | 'modified' | 'del
 export interface DiffView { item: ItemRef; diff: string; target?: string }
 export interface CommitMessage { items: ItemRef[]; message: string }
 export interface CommitRequest { items: string[]; message?: string; author?: string }
-export interface CommitResponse { sha: string; items: ItemRef[]; message: string; pushed: boolean; push_error: string | null }
+export interface CommitResponse { sha: string; items: ItemRef[]; message: string; pushed: boolean; push_error: string | null; push_refused?: boolean; uncommitted?: boolean }
 export interface RestoreRequest { items: string[]; all: boolean }
 export interface RestoreResponse { discarded: ItemRef[]; kept?: string[] }
 export type PullResult = { state: 'up_to_date' } | { state: 'updated'; from: string | null; to: string }

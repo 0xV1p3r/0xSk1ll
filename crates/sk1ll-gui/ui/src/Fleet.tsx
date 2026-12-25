@@ -1,7 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowUpFromLine, BookOpen, Check, ChevronRight, FilePenLine, TriangleAlert } from 'lucide-react';
-import { Toggle } from '@base-ui/react/toggle';
-import { ToggleGroup } from '@base-ui/react/toggle-group';
+import { ArrowUpFromLine, BookOpen, Check, ChevronRight, FilePen, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty';
@@ -12,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { useMutation, type Resource } from './hooks';
 import { api } from './api';
 import { ago, needsAttention, pushToast, shortSha, splitItem, statusLabels, statusOrder, time } from './model';
-import { Action, Confirm, Details, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, SectionTitle, StatusBadge, When } from './shared';
+import { Action, Confirm, Details, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, SectionTitle, Segmented, StatusBadge, When } from './shared';
 import { FleetAssignments } from './FleetAssignments';
 import { HarnessKindBadge } from './harnessKinds';
 import { JoinCodeButton, ownScope, scopeSummary } from './Settings';
@@ -28,6 +26,8 @@ function guidance(machine: MachineRow, local: boolean) {
   return { offline: 'Start the Daemon, or check its network path to the Server.', blocked: 'In Draft, Keep mine on the clashing items (your version goes back on top of the new Baseline, over the other change), or Restore them to take the Baseline.', conflict: 'Review Conflicts to resolve edits in your Harnesses.',
     behind: 'Pull the new Baseline once your Draft allows it.', drafting: 'Review your Draft before Commit.', in_sync: 'Up to date with the Fleet Baseline.' }[machine.status];
 }
+// The row has two lines; the expanded details carry the whole advice, with what Keep mine overwrites.
+const rowGuidance = (machine: MachineRow, local: boolean) => machine.status === 'blocked' ? 'Keep mine or Restore its clashing items.' : guidance(machine, local);
 function NextStep({ machine, navigate, changed }: {
   machine: MachineRow; navigate: (screen: 'Draft' | 'Conflicts') => void; changed: () => void;
 }) {
@@ -35,7 +35,7 @@ function NextStep({ machine, navigate, changed }: {
   return <div className="flex flex-wrap gap-2">
     {!!report?.conflicts.length && <Button size="sm" onClick={() => navigate('Conflicts')}>Review Conflicts</Button>}
     {(!!report?.drafts.length || report?.blocked) && <Button size="sm" variant="outline" onClick={() => navigate('Draft')}>Review Draft</Button>}
-    {machine.status === 'behind' && <Action label="Pull Baseline" action={api.pull} onDone={changed} />}
+    {machine.status === 'behind' && <Action label="Pull Baseline" failure="Pull failed" action={api.pull} onDone={changed} />}
   </div>;
 }
 function MachineDetails({ machine }: { machine: MachineRow }) {
@@ -71,6 +71,8 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
   const table = useRef<HTMLTableElement>(null);
   const [columns, setColumns] = useState(7);
   const toggle = (id: string) => setOpen(value => value.includes(id) ? value.filter(v => v !== id) : [...value, id]);
+  // Dragging over a row's text to copy it ends in a click too.
+  const selecting = (row: Node) => { const selection = window.getSelection(); return !!selection && !selection.isCollapsed && selection.getRangeAt(0).intersectsNode(row); };
   const machines = [...data?.machines ?? []]
     .sort((a, b) => statusOrder.indexOf(a.status) - statusOrder.indexOf(b.status) || a.id.localeCompare(b.id));
   const attention = machines.filter(needsAttention).length;
@@ -82,7 +84,7 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
   const conflicts = report?.conflicts ?? [];
   const drafts = report?.drafts.length ?? 0, unpushed = report?.unpushed.length ?? 0;
   const queue = Number(conflicts.length > 0) + Number(drafts > 0) + Number(unpushed > 0) + Number(unmanaged.length > 0);
-  const push = useMutation(changed);
+  const push = useMutation(changed, 'Push failed');
   const pushNow = () => void push.run(api.push, value => toast(pushToast(value)));
   // A selected Machine that was removed falls back to every Machine.
   useEffect(() => { if (data && selectedMachine && !data.machines.some(machine => machine.id === selectedMachine)) setSelectedMachine(undefined); }, [data, selectedMachine]);
@@ -97,7 +99,7 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
     observer.observe(node);
     return () => observer.disconnect();
   }, [visible.length]);
-  const count = (machine: MachineRow, value: ReactNode) => machine.status === 'offline' || !machine.connected ? <Tooltip><TooltipTrigger render={<span tabIndex={0} className="text-muted-foreground opacity-60" />}>{value}</TooltipTrigger><TooltipContent>As of last report {ago(machine.last_seen)} ({time(machine.last_seen)})</TooltipContent></Tooltip> : value;
+  const count = (machine: MachineRow, value: ReactNode) => machine.status === 'offline' || !machine.connected ? <Tooltip><TooltipTrigger render={<span tabIndex={0} className="text-muted-foreground" />}>{value}</TooltipTrigger><TooltipContent>As of last report {ago(machine.last_seen)} ({time(machine.last_seen)})</TooltipContent></Tooltip> : value;
   return <>
     <ErrorNotice error={error} />{loading && !data && <Loading />}
     {data && <>
@@ -116,10 +118,8 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
           </Panel>
           <Panel label="Machines" className="@container/machines min-w-0 gap-0 border py-0 ring-0">
             <PanelToolbar><SectionTitle id="fleet-machines-title">Machines</SectionTitle>
-              <ToggleGroup aria-label="Machine filter" value={selectedMachine ? [] : [filter ?? 'all']} onValueChange={value => { setSelectedMachine(undefined); if (value.length) setFilter(value[0] === 'all' ? null : value[0] as 'attention' | 'connected'); }} className="flex rounded-lg border bg-background p-0.5">
-                {([{ value: 'all', label: 'All', count: machines.length }, { value: 'attention', label: 'Attention', count: attention }, { value: 'connected', label: 'Connected', count: connected }] as const).map(option =>
-                  <Toggle key={option.value} value={option.value} aria-label={`Filter: ${option.label}`} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:text-foreground"><span>{option.label}</span><span className="text-[11px] text-muted-foreground tabular-nums">{option.count}</span></Toggle>)}
-              </ToggleGroup><div className="ml-auto"><JoinCodeButton label="Add Machine" serverUrl={serverUrl} scope={scope} compact /></div></PanelToolbar>
+              <Segmented label="Machine filter" value={selectedMachine ? null : filter ?? 'all'} onChange={value => { setSelectedMachine(undefined); setFilter(value === 'all' ? null : value); }}
+                options={[{ value: 'all', label: 'All', count: machines.length, ariaLabel: 'Filter: All' }, { value: 'attention', label: 'Attention', count: attention, ariaLabel: 'Filter: Attention' }, { value: 'connected', label: 'Connected', count: connected, ariaLabel: 'Filter: Connected' }]} /><div className="ml-auto"><JoinCodeButton label="Add Machine" serverUrl={serverUrl} scope={scope} compact /></div></PanelToolbar>
             <div className="min-w-0 p-0">
       {visible.length > 0 ? <Table ref={table} aria-label="Machines" className="table-fixed">
         <TableHeader><TableRow>
@@ -132,22 +132,22 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
         <TableBody>{visible.map(machine => {
           const expanded = open.includes(machine.id);
           return <Fragment key={machine.id}>
-            <TableRow data-state={expanded ? 'selected' : undefined} className="h-14 cursor-pointer" onClick={() => toggle(machine.id)}>
+            <TableRow data-state={expanded ? 'selected' : undefined} className="h-14 cursor-pointer" onClick={event => { if (!selecting(event.currentTarget)) toggle(machine.id); }}>
               <TableCell className="relative pl-4"><span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', statusColor[machine.status])} /><div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5"><span className="max-w-full truncate font-medium" title={machine.id}>{machine.id}</span>{machine.id === machineId && <Badge variant="brand" className="shrink-0">This Machine</Badge>}{machine.scope === 'self' && <Badge variant="secondary" className="shrink-0" title={scopeSummary.self}>Self-only</Badge>}</div>
-                <p className="mt-0.5 line-clamp-2 whitespace-normal text-xs text-muted-foreground" title={guidance(machine, machine.id === machineId)}>{guidance(machine, machine.id === machineId)}</p></TableCell>
+                <p className="mt-0.5 line-clamp-2 whitespace-normal text-xs text-muted-foreground" title={guidance(machine, machine.id === machineId)}>{rowGuidance(machine, machine.id === machineId)}</p></TableCell>
               <TableCell><StatusBadge status={machine.status} /></TableCell>
               <TableCell className="hidden @min-[620px]/machines:table-cell"><code className={cn('font-mono text-xs text-muted-foreground', machine.report && machine.report.baseline !== data.baseline && 'text-warning-foreground')}>{shortSha(machine.report?.baseline)}</code></TableCell>
               <TableCell className={cn('hidden text-right text-xs tabular-nums @min-[520px]/machines:table-cell', machine.report?.drafts.length ? 'font-semibold text-foreground' : 'text-muted-foreground')}>{count(machine, machine.report?.drafts.length ?? '—')}</TableCell>
               <TableCell className={cn('text-right text-xs tabular-nums', machine.report?.conflicts.length ? 'font-semibold text-warning-foreground' : 'text-muted-foreground')}>{count(machine, machine.report?.conflicts.length ?? '—')}</TableCell>
-              <TableCell className="hidden text-xs text-muted-foreground @min-[740px]/machines:table-cell" onClick={event => event.stopPropagation()}><When seconds={machine.last_seen} /></TableCell>
+              <TableCell className="hidden text-xs text-muted-foreground @min-[740px]/machines:table-cell"><When seconds={machine.last_seen} /></TableCell>
               <TableCell><Button variant="ghost" size="icon-xs" aria-expanded={expanded} aria-controls={`machine-${machine.id}`}
                 aria-label={`${expanded ? 'Hide' : 'Show'} details for ${machine.id}`} onClick={event => { event.stopPropagation(); toggle(machine.id); }}>
                 <ChevronRight className={cn('transition-transform', expanded && 'rotate-90')} /></Button></TableCell>
             </TableRow>
             {expanded && <TableRow id={`machine-${machine.id}`} className="bg-muted/30 hover:bg-muted/30">
-              <TableCell colSpan={columns} className="relative whitespace-normal px-4"><span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', statusColor[machine.status])} /><div className="flex min-w-0 flex-col gap-3 py-2"><MachineDetails machine={machine} />
+              <TableCell colSpan={columns} className="relative whitespace-normal px-4"><span aria-hidden className={cn('absolute inset-y-0 left-0 w-1', statusColor[machine.status])} /><div className="flex min-w-0 flex-col gap-3 py-2"><div className="flex flex-col gap-1"><p className="font-medium [overflow-wrap:anywhere]">{machine.id}</p><p className="max-w-prose text-muted-foreground">{guidance(machine, machine.id === machineId)}</p></div><MachineDetails machine={machine} />
                 {machine.id === machineId && <NextStep machine={machine} navigate={navigate} changed={changed} />}
-                {(scope !== 'self' || machine.id === machineId) && <div><Confirm label="Remove Machine" ariaLabel={`Remove ${machine.id} from the Fleet`} title={`Remove ${machine.id} from the Fleet?`} typed={machine.id}
+                {(scope !== 'self' || machine.id === machineId) && <div><Confirm label="Remove Machine" failure={`${machine.id} not removed`} ariaLabel={`Remove ${machine.id} from the Fleet`} title={`Remove ${machine.id} from the Fleet?`} typed={machine.id}
                   description={machine.id === machineId ? "This removes THIS Machine, revokes its credential, and removes its Assignment. The Daemon will stop managing its Harnesses. Content in the Baseline is kept." : "This revokes the Machine's credential and removes its Assignment. Content in the Baseline is kept."}
                   action={() => api.removeMachine(machine.id)} onDone={() => { toast({ title: 'Machine removed' }); changed(); }} /></div>}</div></TableCell>
             </TableRow>}
@@ -158,14 +158,14 @@ export function Fleet({ fleet, revision, machineId, initialMachine, serverUrl = 
           </Panel>
           <FleetAssignments registration={local?.registration} key={machineId} revision={revision} machineId={machineId} harnesses={report?.harnesses ?? []} navigate={navigate} />
         </div>
-        <Panel label="Up next" className="min-w-0 gap-0 border py-0 ring-0">
+        <Panel label="Up next" className="order-first min-w-0 @min-[900px]:order-none gap-0 border py-0 ring-0">
           <PanelToolbar><SectionTitle id="fleet-next-title">Up next</SectionTitle>{queue > 0 && <Badge variant="secondary" className="ml-auto tabular-nums">{queue}</Badge>}</PanelToolbar>
           <div className="p-0">{queue ? <ul className="divide-y">
             {!!conflicts.length && <li><button type="button" aria-label="Resolve conflict" onClick={() => navigate('Conflicts')} className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
               <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-lg bg-warning/13 text-warning-foreground"><TriangleAlert className="size-4" /></span><span className="min-w-0"><span className="block text-sm font-medium">Resolve conflict</span><span className="block truncate text-xs text-muted-foreground">{splitItem(conflicts[0].item).name} in {conflicts[0].harness}{conflicts.length > 1 ? `, plus ${conflicts.length - 1} more` : ''}</span></span><ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground" /></button></li>}
             {!!unpushed && <li className="flex items-center gap-2.5 px-3.5 py-3"><span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-ink"><ArrowUpFromLine className="size-4" /></span><span className="min-w-0"><span className="block text-sm font-medium">Push {unpushed} unpushed {unpushed === 1 ? 'item' : 'items'}</span><span className="block truncate text-xs text-muted-foreground">{splitItem(report!.unpushed[0]).name}{unpushed > 1 ? `, plus ${unpushed - 1} more` : ''}</span></span><Button size="sm" className="ml-auto" disabled={push.pending} onClick={pushNow}>{push.pending ? 'Pushing…' : 'Push'}</Button></li>}
             {!!drafts && <li><button type="button" aria-label="Review Draft" onClick={() => navigate('Draft')} className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
-              <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-ink"><FilePenLine className="size-4" /></span><span className="min-w-0"><span className="block text-sm font-medium">Review Draft</span><span className="block text-xs text-muted-foreground">{drafts} Draft {drafts === 1 ? 'item' : 'items'}</span></span><ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground" /></button></li>}
+              <span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-lg bg-brand-soft text-brand-ink"><FilePen className="size-4" /></span><span className="min-w-0"><span className="block text-sm font-medium">Review Draft</span><span className="block text-xs text-muted-foreground">{drafts} Draft {drafts === 1 ? 'item' : 'items'}</span></span><ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground" /></button></li>}
             {!!unmanaged.length && <li><button type="button" aria-label="Adopt unmanaged skills" onClick={() => navigate('Library')} className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left outline-none hover:bg-muted/50 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"><span aria-hidden className="grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-muted-foreground"><BookOpen className="size-4" /></span><span className="min-w-0"><span className="block text-sm font-medium">Adopt unmanaged skills</span><span className="block truncate text-xs text-muted-foreground">{unmanaged.length} unmanaged {unmanaged.length === 1 ? 'skill' : 'skills'} · {unmanaged[0].name}</span></span><ChevronRight aria-hidden className="ml-auto size-4 shrink-0 text-muted-foreground" /></button></li>}
           </ul> : <Empty className="py-6"><EmptyHeader><EmptyMedia variant="icon"><Check /></EmptyMedia><EmptyTitle>{discovery?.error ? 'Skill discovery failed' : discovery?.loading ? 'Checking for unmanaged skills…' : 'All caught up'}</EmptyTitle><EmptyDescription>{discovery?.error ? 'Unmanaged skills could not be listed, so this queue may be incomplete.' : 'No Draft items, unpushed items, or Conflicts reported for this Machine.'}</EmptyDescription></EmptyHeader></Empty>}{!!queue && discovery?.error && <p role="status" className="border-t px-3.5 py-2 text-xs text-warning-foreground">Unmanaged skills could not be listed.</p>}<ErrorNotice error={push.error} /></div>
         </Panel>

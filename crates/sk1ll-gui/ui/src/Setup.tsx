@@ -1,9 +1,10 @@
 import { isTauri } from '@tauri-apps/api/core';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Check, LoaderCircle } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
+import { ArrowLeft, Check, ChevronRight, LoaderCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
@@ -29,14 +30,14 @@ export function CopyCommand({ command }: { command: string }) {
   return <div><div className="flex items-center gap-2"><pre className="min-w-0 flex-1 overflow-auto rounded-md border bg-muted px-3 py-2 font-mono text-xs">{command}</pre><Button variant="outline" size="sm" aria-label={`Copy ${command}`} onClick={() => { void (async () => { try { await navigator.clipboard.writeText(command); setCopied(true); setError(''); } catch (e) { setError(errorMessage(e)); } })(); }}>{copied ? 'Copied' : 'Copy'}</Button></div><span role="status" className="sr-only">{copied ? 'Command copied' : ''}</span><ErrorNotice error={error} /></div>;
 }
 // Every pre-app screen: one centred card with the wordmark.
-function Frame({ title, description, step, children, wide = false, focusTitle = !!step }: { title: string; description: ReactNode; step?: string; children: ReactNode; wide?: boolean; focusTitle?: boolean }) {
+function Frame({ title, description, step, children, wide = false, focusTitle = !!step, theme = true }: { title: string; description: ReactNode; step?: string; children: ReactNode; wide?: boolean; focusTitle?: boolean; theme?: boolean }) {
   // Each step, and each page after joining, replaces the button that led to it, so its title takes the focus.
-  const heading = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (focusTitle) heading.current?.focus(); }, [focusTitle, step]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { if (focusTitle) heading.current?.focus(); }, [focusTitle, title]);
   return <main className="relative grid min-h-svh place-items-center bg-muted/40 p-6">
-    <div className="absolute top-4 right-4"><ThemeSelector /></div>
+    {theme && <div className="absolute top-4 right-4"><ThemeSelector /></div>}
     <Card className={cn('w-full', wide ? 'max-w-xl' : 'max-w-lg')}>
-      <CardHeader><Wordmark />{step && <p className="text-xs text-muted-foreground">{step}</p>}<CardTitle ref={heading} tabIndex={-1} className="text-xl outline-none">{title}</CardTitle>
+      <CardHeader><Wordmark />{step && <p className="text-xs text-muted-foreground">{step}</p>}<h1 ref={heading} tabIndex={-1} className="text-xl leading-snug font-medium outline-none">{title}</h1>
         <CardDescription>{description}</CardDescription></CardHeader>
       <CardContent className="flex flex-col gap-4 text-sm">{children}</CardContent>
     </Card>
@@ -49,7 +50,29 @@ const serviceCommands: Record<ServiceManager, { name: string; start: string; res
     log: 'journalctl --user -u sk1ll-daemon -n 50', processLog: 'tail -n 50 ~/.cache/sk1ll/daemon.log' },
 };
 
-export function ConnectionPage({ socket, error, apiMismatch = false }: { socket: string; error: string; apiMismatch?: boolean }) {
+type Connection = { socket: string; error: string; apiMismatch?: boolean };
+/** The connection page over the App, which stays mounted with its open dialogs and typed text until the Daemon is back. */
+export function ConnectionLayer(props: Connection) {
+  const layer = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = layer.current!, previous = document.activeElement;
+    // A modal <dialog> covers every z-index, also of what opens later, and makes the rest inert. jsdom can't show one.
+    if (dialog.showModal) dialog.showModal(); else dialog.setAttribute('open', '');
+    // Escape would close the App's dialog below.
+    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); } };
+    window.addEventListener('keydown', escape, true);
+    return () => {
+      window.removeEventListener('keydown', escape, true);
+      if (dialog.close) dialog.close(); else dialog.removeAttribute('open');
+      if (previous instanceof HTMLElement && previous !== document.body && previous.isConnected) previous.focus({ preventScroll: true });
+    };
+  }, []);
+  return createPortal(<dialog ref={layer} aria-label="Daemon connection" onCancel={event => event.preventDefault()} className="fixed inset-0 z-[100] m-0 size-full max-h-none max-w-none overflow-auto border-0 bg-background p-0 text-foreground">
+    <ConnectionPage {...props} covers /></dialog>, document.body);
+}
+
+// `covers`: shown over the App, where the theme menu would open below it.
+export function ConnectionPage({ socket, error, apiMismatch = false, covers = false }: Connection & { covers?: boolean }) {
   // Re-read after a failed restart: the unit may have stopped.
   const [serviceRevision, setServiceRevision] = useState(0);
   const service = useResource(api.daemonService, serviceRevision);
@@ -64,23 +87,23 @@ export function ConnectionPage({ socket, error, apiMismatch = false }: { socket:
     : `Installs the ${serviceName} and starts it. It starts again whenever you log in.`
     : 'Runs the Daemon in the background until you log out.';
   const log = started === 'process' ? commands?.processLog : commands?.log;
-  if (apiMismatch) return <Frame title="Restart the Daemon" description="The app and the running Daemon use different local API versions. The connection retries automatically.">
+  if (apiMismatch) return <Frame focusTitle={covers} theme={!covers} title="Restart the Daemon" description="The app and the running Daemon use different local API versions. The connection retries automatically.">
     {info?.restartable
       ? <Button className="self-start" disabled={start.pending} onClick={() => void start.run(() => api.restartDaemon().finally(() => setServiceRevision(n => n + 1)))}><Pending pending={start.pending}>Restart daemon</Pending></Button>
       : !service.loading && <><p>If you started the Daemon in a terminal, stop it there and run:</p><CopyCommand command="sk1ll daemon" />
         {commands && <><p>For a {commands.name}, run:</p><CopyCommand command={commands.restart} /></>}</>}
     <ErrorNotice error={start.error || service.error || error} />
   </Frame>;
-  return <Frame title="Daemon is not running" description="The Daemon keeps this Machine's Harnesses in step and serves this window. The connection retries automatically.">
+  return <Frame focusTitle={covers} theme={!covers} title="Daemon is not running" description="The Daemon keeps this Machine's Harnesses in step and serves this window. The connection retries automatically.">
     {info?.default_socket && info.binary && <div className="flex flex-col items-start gap-2">
       <Button disabled={start.pending || !!started} onClick={() => void start.run(api.startDaemon, setStarted)}>
         <Pending pending={start.pending}>{started ? <><Check data-icon="inline-start" />Daemon started</> : 'Start the Daemon'}</Pending></Button>
       <p className="text-xs text-muted-foreground">{how} <span className="font-mono break-all">{info.binary}</span></p>
       <div className="whitespace-pre-line"><ErrorNotice error={start.error} title="Could not start the Daemon" /></div></div>}
     {info?.default_socket && !info.binary && <Notice title="The sk1ll command is not installed">Install it, for example with <code className="font-mono">cargo install --path crates/sk1ll-cli</code> in the 0xSk1ll source, then start the Daemon here.</Notice>}
-    {slow && log && <Notice title="The Daemon has not answered yet">Check its log for the reason:<div className="mt-2"><CopyCommand command={log} /></div></Notice>}
+    {slow && log && <Notice title="The Daemon has not answered yet">Check its log for the reason:<div><CopyCommand command={log} /></div></Notice>}
     <Collapsible defaultOpen={!info || !info.default_socket || !info.binary} key={String(!!info)}>
-      <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="-ml-2" />}>Start it yourself</CollapsibleTrigger>
+      <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/start -ml-2" />}><ChevronRight data-icon="inline-start" className="transition-transform group-data-panel-open/start:rotate-90" />Start it yourself</CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-3 pt-2">
         {info && commands && <div className="flex flex-col gap-2"><span className="text-muted-foreground">Start the service</span>
           <CopyCommand command={commands.start} /></div>}
@@ -104,8 +127,9 @@ type SetupPath = 'local' | 'join' | 'create';
 const setupPaths: { value: SetupPath; title: string; description: string }[] = [
   { value: 'local', title: 'Only this Machine', description: 'Keep Skills and Rules in a local repo. You can join a Fleet later in Settings.' },
   { value: 'join', title: 'Join a Fleet', description: 'Another Machine already syncs with a Server. Create a join code on it in Settings.' },
-  { value: 'create', title: 'Join as the first Machine', description: 'Requires a deployed Server and its admin token.' },
+  { value: 'create', title: 'Start a new Fleet', description: 'Connect the first Machine to a Server you have deployed. Needs its admin token.' },
 ];
+type JoinForm = { server: string; secret: string; id: string; copyFrom: string };
 export type SetupResult = { joined: false } | { joined: true; copied: boolean };
 
 // First run: there is no skills repo yet, so the Daemon runs standalone.
@@ -144,25 +168,30 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
     }
   }, () => setStep('details'));
   const [path, setPath] = useState<SetupPath>('local');
-  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
+  // Kept here so the fields survive Back and Continue.
+  const [form, setForm] = useState<JoinForm>({ server: '', secret: '', id: '', copyFrom: '' });
+  // A join code is not an admin token: never offer one as the other.
+  const choosePath = (next: SetupPath) => { setPath(next); setForm(value => ({ ...value, secret: '' })); };
+  // Joining ends with the starting Assignment.
+  const steps = path === 'local' ? 3 : 4;
+  if (step === 'path') return <Frame wide step={`Step 1 of ${steps}`} title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
     <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setStep('harnesses'); }}>
     <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine is used</legend>
-      {setupPaths.map(option => <label key={option.value} className="flex cursor-pointer gap-3 rounded-lg border p-3 has-checked:border-primary has-checked:bg-accent/50 has-focus-visible:ring-3 has-focus-visible:ring-ring">
-        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => setPath(option.value)} className="mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-control-border bg-card outline-none checked:border-[5px] checked:border-primary" />
+      {setupPaths.map(option => <div key={option.value} className="flex flex-col rounded-lg border has-checked:border-primary has-checked:bg-accent/50 has-[input:focus-visible]:ring-3 has-[input:focus-visible]:ring-ring"><label className="flex cursor-pointer gap-3 p-3">
+        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => choosePath(option.value)} className="mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-control-border bg-card outline-none checked:border-[5px] checked:border-primary" />
         <span className="flex flex-col gap-0.5"><span className="font-medium">{option.title}</span><span className="text-muted-foreground">{option.description}</span></span>
-      </label>)}
+      </label>{option.value === 'create' && <a className="mb-3 ml-10 self-start underline underline-offset-4" href="https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server" target="_blank" rel="noreferrer"
+        onClick={event => { if (isTauri()) { event.preventDefault(); void docs.run(api.openFleetDeploymentDocs); } }}>How to deploy a Server</a>}</div>)}
     </fieldset>
-    <a className="self-start text-sm underline underline-offset-4" href="https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server" target="_blank" rel="noreferrer"
-      onClick={event => { if (isTauri()) { event.preventDefault(); void docs.run(api.openFleetDeploymentDocs); } }}>Deploy the Server</a>
     <ErrorNotice error={docs.error} />
     <div><Button type="submit">Continue</Button></div>
     </form>
   </Frame>;
-  if (step === 'harnesses') return <Frame wide step="Step 2 of 3" title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
+  if (step === 'harnesses') return <Frame wide step={`Step 2 of ${steps}`} title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
     <HarnessStep revision={harnessRevision} toggle={harnessSave} onFound={onFound} declined={declined} setDeclined={setDeclined} />
     <div className="flex gap-2"><Button variant="outline" disabled={harnessSave.pending} onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button><Button disabled={harnessSave.pending || stale} onClick={continueToDetails}>Continue</Button></div>
   </Frame>;
-  return <DetailsStep path={path} status={status} back={() => setStep('harnesses')} onDone={onDone} />;
+  return <DetailsStep path={path} form={form} setForm={setForm} status={status} back={() => setStep('harnesses')} onDone={onDone} />;
 }
 
 const loadSetupCandidates = () => api.harnessCandidates();
@@ -204,13 +233,10 @@ function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
   </div>;
 }
 
-function DetailsStep({ path, status, back, onDone }: { path: SetupPath; status: StatusView; back: () => void; onDone: (result: SetupResult) => void }) {
+function DetailsStep({ path, form, setForm, status, back, onDone }: { path: SetupPath; form: JoinForm; setForm: (form: JoinForm) => void; status: StatusView; back: () => void; onDone: (result: SetupResult) => void }) {
   const run = useMutation();
-  const [server, setServer] = useState('');
-  const [secret, setSecret] = useState('');
+  const { server, secret, id } = form;
   const [showSecret, setShowSecret] = useState(false);
-  const [id, setId] = useState('');
-  const [copyFrom, setCopyFrom] = useState('');
   const backButton = <Button type="button" variant="outline" disabled={run.pending} onClick={back}><ArrowLeft data-icon="inline-start" />Back</Button>;
   if (path === 'local') return <Frame wide step="Step 3 of 3" title="Create the skills repo" description="An empty git repo for this Machine's Skills and Rules. Commits stay on this Machine until you add an origin or join a Fleet.">
     <Details rows={[['Repository', <code className="font-mono text-xs break-all">{status.repo}</code>]]} />
@@ -218,8 +244,10 @@ function DetailsStep({ path, status, back, onDone }: { path: SetupPath; status: 
     <div className="flex gap-2">{backButton}<Button disabled={run.pending} onClick={() => void run.run(api.init, () => onDone({ joined: false }))}><Pending pending={run.pending}>Create skills repo</Pending></Button></div>
   </Frame>;
   const create = path === 'create';
+  // Offered only when joining an existing Fleet, but kept when the user goes back and picks another way.
+  const copyFrom = create ? '' : form.copyFrom;
   const secretLabel = create ? 'Admin token' : 'Join code';
-  return <Frame wide step="Step 3 of 3" title={create ? 'Join as the first Machine' : 'Join a Fleet'} description={create
+  return <Frame wide step={`Step 3 of ${copyFrom.trim() ? 3 : 4}`} title={create ? 'Start a new Fleet' : 'Join a Fleet'} description={create
     ? 'Registers this Machine as the first one on the Server. The admin token is used once to create a join code and is not saved.'
     : 'Registers this Machine with the Server and clones the Fleet\'s repo. The join code works once.'}>
     <form onSubmit={e => { e.preventDefault(); void run.run(() => api.join({
@@ -227,15 +255,15 @@ function DetailsStep({ path, status, back, onDone }: { path: SetupPath; status: 
       machine_id: id.trim() || undefined, copy_from: copyFrom.trim() || undefined,
     }), () => onDone({ joined: true, copied: !!copyFrom.trim() })); }}><FieldGroup>
       <Field><FieldLabel htmlFor="setup-server">Server URL</FieldLabel><Input id="setup-server" type="url" required value={server} disabled={run.pending}
-        onChange={e => setServer(e.target.value)} placeholder="https://skills.example.com" aria-describedby={insecureHttp(server) ? 'setup-http' : undefined} />
+        onChange={e => setForm({ ...form, server: e.target.value })} placeholder="https://skills.example.com" aria-describedby={insecureHttp(server) ? 'setup-http' : undefined} />
         {insecureHttp(server) && <FieldDescription id="setup-http">Plain HTTP sends this Machine's token unencrypted. Use https:// unless the network is trusted.</FieldDescription>}</Field>
       <Field><FieldLabel htmlFor="setup-secret">{secretLabel}</FieldLabel><div className="flex items-center gap-2"><Input id="setup-secret" autoComplete="off" required
-        type={showSecret ? 'text' : 'password'} value={secret} disabled={run.pending} onChange={e => setSecret(e.target.value)} />
+        type={showSecret ? 'text' : 'password'} value={secret} disabled={run.pending} onChange={e => setForm({ ...form, secret: e.target.value })} />
         <Button type="button" variant="outline" aria-label={`${showSecret ? 'Hide' : 'Show'} ${secretLabel.toLowerCase()}`} aria-pressed={showSecret} onClick={() => setShowSecret(value => !value)}>{showSecret ? 'Hide' : 'Show'}</Button></div>
         {create && <FieldDescription>The value of SK1LL_SERVER_ADMIN_TOKEN on the Server.</FieldDescription>}</Field>
-      <Field><FieldLabel htmlFor="setup-machine-id">Machine id</FieldLabel><Input id="setup-machine-id" value={id} placeholder={status.machine_id} disabled={run.pending} onChange={e => setId(e.target.value)} aria-describedby="setup-machine-id-hint" />
+      <Field><FieldLabel htmlFor="setup-machine-id">Machine id</FieldLabel><Input id="setup-machine-id" value={id} placeholder={status.machine_id} disabled={run.pending} onChange={e => setForm({ ...form, id: e.target.value })} aria-describedby="setup-machine-id-hint" />
         <FieldDescription id="setup-machine-id-hint">Optional. Defaults to {status.machine_id}.</FieldDescription></Field>
-      {!create && <Field><FieldLabel htmlFor="setup-copy-from">Copy Assignment from Machine</FieldLabel><Input id="setup-copy-from" value={copyFrom} placeholder="Machine id" disabled={run.pending} onChange={e => setCopyFrom(e.target.value)} aria-describedby="setup-copy-from-hint" />
+      {!create && <Field><FieldLabel htmlFor="setup-copy-from">Copy Assignment from Machine</FieldLabel><Input id="setup-copy-from" value={copyFrom} placeholder="Machine id" disabled={run.pending} onChange={e => setForm({ ...form, copyFrom: e.target.value })} aria-describedby="setup-copy-from-hint" />
         <FieldDescription id="setup-copy-from-hint">Optional. Otherwise this Machine starts with everything off, and the next step offers to turn it on.</FieldDescription></Field>}
       <FieldError>{run.error}</FieldError>
       <div className="flex gap-2">{backButton}<Button type="submit" disabled={run.pending}><Pending pending={run.pending}>Join Fleet</Pending></Button></div>
@@ -249,7 +277,7 @@ export function StartingAssignment({ status, onDone, openMatrix }: { status: Sta
   // What turning everything on could not do, shown before leaving this screen. A retry that fails before writing keeps it.
   const [left, setLeft] = useState<{ errors: string[]; empty: boolean }>();
   const connected = status.connection === 'connected';
-  return <Frame focusTitle wide title="Choose the starting Assignment" description={`${status.machine_id} joined the Fleet. Its Harnesses start with every Skill and Rule off.`}>
+  return <Frame wide step="Last step" title="Choose the starting Assignment" description={`${status.machine_id} joined the Fleet. Its Harnesses start with every Skill and Rule off.`}>
     {!connected && <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />Connecting to the Server…</Badge>}
     <div className="flex flex-col gap-2">
       <Button className="self-start" disabled={!connected || run.pending} onClick={() => void run.run(async () => {
@@ -280,9 +308,9 @@ export const gettingStartedShown = () => { try { return localStorage.getItem(get
 const hideGettingStarted = () => { try { localStorage.removeItem(gettingStartedKey); } catch { /* Storage may be unavailable. */ } };
 
 // Shown in the Library after the setup wizard until every step is done or it is dismissed.
-export function GettingStarted({ status, entries, machines, scope, addImport, newSkill, newRule, showUnmanaged, reviewDraft, reopened, onDismiss }: {
+export function GettingStarted({ status, entries, machines, scope, addImport, newSkill, newRule, showUnmanaged, reviewDraft, reopened, onDismiss, onShown }: {
   status: StatusView; entries: ContentEntry[] | undefined; machines: number | undefined; scope?: Scope;
-  reopened: boolean; onDismiss: () => void; addImport: () => void; newSkill: () => void; newRule: () => void; showUnmanaged: () => void; reviewDraft: () => void;
+  reopened: boolean; onDismiss: () => void; onShown: (shown: boolean) => void; addImport: () => void; newSkill: () => void; newRule: () => void; showUnmanaged: () => void; reviewDraft: () => void;
 }) {
   const [visible, setVisible] = useState(() => reopened || gettingStartedShown());
   const standalone = status.mode === 'standalone';
@@ -309,7 +337,10 @@ export function GettingStarted({ status, entries, machines, scope, addImport, ne
   useEffect(() => { if (known && !finished) setSawUnfinished(true); }, [known, finished]);
   const keepOpen = reopened && !sawUnfinished;
   useEffect(() => { if (visible && finished && !keepOpen) { hideGettingStarted(); setVisible(false); onDismiss(); } }, [visible, finished, keepOpen, onDismiss]);
-  if (!visible || (finished && !keepOpen)) return null;
+  const shown = visible && (!finished || keepOpen);
+  // Before paint: the empty Library drops its own buttons while these show.
+  useLayoutEffect(() => { onShown(shown); return () => onShown(false); }, [shown, onShown]);
+  if (!shown) return null;
   return <Panel label="Getting started"><PanelToolbar><SectionTitle>Getting started</SectionTitle>
     <span className="text-xs text-muted-foreground tabular-nums">{required.filter(step => step.done).length} of {required.length} done</span>
     <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { hideGettingStarted(); setVisible(false); onDismiss(); }}>Dismiss</Button></PanelToolbar>

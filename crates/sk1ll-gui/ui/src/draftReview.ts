@@ -6,7 +6,6 @@ export interface DraftSnapshotEntry extends DraftEntry { diff: string }
 export interface DraftReview {
   items: string[];
   snapshot: DraftSnapshotEntry[];
-  watchAll: boolean;
   changes: string[];
 }
 // Capture both byte fingerprints and readable diffs for each review.
@@ -14,22 +13,28 @@ export async function loadDraft(): Promise<DraftSnapshotEntry[]> {
   const entries = await api.draft();
   return Promise.all(entries.map(async entry => ({ ...entry, diff: (await api.diff(entry.item)).diff })));
 }
-export function captureReview(snapshot: DraftSnapshotEntry[], items: string[], watchAll = false): DraftReview {
-  return { items: [...items], snapshot, watchAll, changes: [] };
+export function captureReview(snapshot: DraftSnapshotEntry[], items: string[]): DraftReview {
+  return { items: [...items], snapshot, changes: [] };
 }
+const kinds: Record<string, string> = { skill: 'Skill', rule: 'Rule', other: 'File' };
+/** An item's name, with its kind when another of `items` has the same name. */
+export function itemLabel(item: string, items: string[]): string {
+  const { kind, name } = splitItem(item);
+  return items.some(other => other !== item && splitItem(other).name === name) ? `${name} (${kinds[kind] ?? kind})` : name;
+}
+export const itemLabels = (items: string[]) => items.map(item => itemLabel(item, items)).join(', ');
 export function reconcileReview(review: DraftReview, snapshot: DraftSnapshotEntry[]): DraftReview {
   const previous = new Map(review.snapshot.map(entry => [entry.item, entry]));
   const current = new Map(snapshot.map(entry => [entry.item, entry]));
-  const watched = review.watchAll ? new Set([...previous.keys(), ...current.keys()]) : new Set(review.items);
   const changes = [...review.changes];
-  for (const item of watched) {
+  for (const item of review.items) {
     const before = previous.get(item), after = current.get(item);
     const signature = (entry: DraftSnapshotEntry | undefined) => entry && JSON.stringify([
       entry.change, [...entry.paths].sort(), entry.fingerprint, entry.diff,
     ]);
     if (signature(before) === signature(after)) continue;
-    const reason = !after ? 'no longer in Draft' : !before ? 'added to Draft' : 'Draft content changed';
-    const change = `${splitItem(item).name}: ${reason}`;
+    const reason = !after ? 'no longer in Draft' : 'Draft content changed';
+    const change = `${itemLabel(item, review.items)}: ${reason}`;
     if (!changes.includes(change)) changes.push(change);
   }
   return { ...review, snapshot, changes };

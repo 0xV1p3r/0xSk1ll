@@ -655,6 +655,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           return delay({ applied: true, taken_out: preview.placed.filter(p => p.kind === 'remove'), harnesses: setupHarnesses, errors: [] } satisfies T.HarnessTakenOut, 600);
         return delay({ harnesses: setupHarnesses, errors: [] }, 600);
       }
+      case 'open_url':
       case 'open_fleet_deployment_docs':
       case 'open_machine_config': return delay(undefined);
       case 'restart_daemon': return delay(undefined);
@@ -716,8 +717,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const snapshot = assignments[entry.machine];
         if (entry.before === null && entry.kind !== 'skill' && entry.kind !== 'rule')
           return Promise.reject({ status: 409, message: `log entry ${entry.id} has no earlier value to restore` });
-        applyChange(snapshot, { harness: entry.harness, kind: entry.kind, item_id: entry.item_id ?? undefined, enabled: entry.before },
+        const applied = applyChange(snapshot, { harness: entry.harness, kind: entry.kind, item_id: entry.item_id ?? undefined, enabled: entry.before },
           copied.has(entry.id) ? [] : existingFor(entry.machine));
+        const { revision: current, ...unchanged } = snapshot;
+        if (!applied) return delay({ revision: current, assignment: structuredClone(unchanged), entries: [] } satisfies T.AssignmentUpdate, 500);
         assignmentChanged(entry.machine);
         const restored: T.LogEntry = { ...entry, id: Math.max(...log.map(e => e.id)) + 1, at: Math.floor(Date.now() / 1000), author: status.machine_id,
           before: entry.after, after: entry.before, cause: { type: 'undo', entry: entry.id } };

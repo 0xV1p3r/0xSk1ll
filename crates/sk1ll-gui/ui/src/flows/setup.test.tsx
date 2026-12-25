@@ -169,7 +169,8 @@ it('joins a Fleet: warns about plain HTTP, waits out the Daemon restart, then tu
   await user.type(screen.getByLabelText('Join code'), 'ONCE');
   await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
 
-  expect(await screen.findByText('Choose the starting Assignment')).toBeTruthy();
+  expect(await screen.findByRole('heading', { name: 'Choose the starting Assignment', level: 1 })).toBeTruthy();
+  expect(screen.getByText('Last step')).toBeTruthy();
   expect(daemon.sent('join')).toEqual([{ request: { server_url: 'https://skills.example.com', code: 'ONCE' } }]);
   daemon.override('set_harness_assignment', args => args.harness === 'codex' ? Promise.reject({ message: 'Server unreachable' }) : undefined);
   await user.click(screen.getByRole('button', { name: 'Turn everything on' }));
@@ -195,7 +196,20 @@ it('joins with an Assignment copied from another Machine, skipping the starting 
 
 it('starts a new Fleet as its first Machine with the admin token, keeping the wizard while the join fails', async () => {
   const { daemon, user } = launch('standalone-first-run');
-  await user.type(await toJoin(user, /Join as the first Machine/), 'https://skills.example.com');
+  const back = async () => { await user.click(screen.getByRole('button', { name: 'Back' })); await screen.findByRole('heading', { name: 'Choose Harnesses', level: 1 }); };
+  await user.type(await toJoin(user, /Join a Fleet/), 'https://skills.example.com');
+  await user.type(screen.getByLabelText('Join code'), 'ONCE');
+  // Back and Continue keep the fields, except a join code when the admin token is asked for instead.
+  await back();
+  await user.click(screen.getByRole('button', { name: 'Continue' }));
+  expect((await screen.findByLabelText('Join code') as HTMLInputElement).value).toBe('ONCE');
+  await back();
+  await user.click(screen.getByRole('button', { name: 'Back' }));
+  expect(await screen.findByRole('heading', { name: 'Set up this Machine', level: 1 })).toBeTruthy();
+  expect(screen.getByRole('link', { name: 'How to deploy a Server' })).toBeTruthy();
+  expect((await toJoin(user, /Start a new Fleet/) as HTMLInputElement).value).toBe('https://skills.example.com');
+  expect(screen.getByText('Step 3 of 4')).toBeTruthy();
+  expect((screen.getByLabelText('Admin token') as HTMLInputElement).value).toBe('');
   await user.type(screen.getByLabelText('Admin token'), 'wrong');
   await user.type(screen.getByLabelText('Machine id'), 'first');
   expect(screen.queryByLabelText('Copy Assignment from Machine')).toBeNull();

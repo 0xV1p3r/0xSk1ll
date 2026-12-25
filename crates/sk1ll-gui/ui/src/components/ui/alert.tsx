@@ -8,6 +8,7 @@ const alertVariants = cva(
     variants: {
       variant: {
         default: "bg-card text-card-foreground",
+        success: "border-success/35 bg-[color-mix(in_oklch,var(--success)_7%,var(--card))] text-success-foreground",
         warning: "border-warning/35 bg-[color-mix(in_oklch,var(--warning)_8%,var(--card))] text-warning-foreground",
         destructive:
           "border-destructive/35 bg-[color-mix(in_oklch,var(--destructive)_7%,var(--card))] text-destructive-foreground *:data-[slot=alert-description]:text-destructive-foreground *:[svg]:text-current",
@@ -55,7 +56,7 @@ function AlertDescription({
     <div
       data-slot="alert-description"
       className={cn(
-        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&_p:not(:last-child)]:mb-4",
+        "text-sm text-balance text-muted-foreground md:text-pretty [&_a]:underline [&_a]:underline-offset-3 [&_a]:hover:text-foreground [&:not(.flex)>:is(p,ul,ol,dl,div,pre,button)]:mt-2",
         className
       )}
       {...props}

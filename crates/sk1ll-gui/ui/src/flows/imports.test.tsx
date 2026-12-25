@@ -1,6 +1,6 @@
 // Bringing Skills in from git sources: adding Imports, and taking their upstream updates into the Draft.
 import { expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, main, nav } from './harness';
 import type { AddImportRequest } from '../types';
 
@@ -33,7 +33,17 @@ it('checks Imports, previews upstream commits, and updates one into the Draft ag
   expect(daemon.sent('update_import')).toEqual([{ name: 'anthropic-skills', expected: 'c0ffee123456' }, { name: 'anthropic-skills', expected: 'deadbeef0000' }]);
   expect(daemon.sent('check_imports')).toHaveLength(1);
 
-  await user.click(screen.getByRole('button', { name: 'Remove internal-skills' }));
+  // A check that fails after the user left names itself.
+  let fail!: () => void;
+  daemon.override('check_imports', () => new Promise((_, reject) => { fail = () => reject({ message: 'Server unavailable' }); }));
+  await user.click(screen.getByRole('button', { name: 'Check now' }));
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await heading('Library');
+  await act(async () => fail());
+  expect(await screen.findByText('Import check failed')).toBeTruthy();
+  daemon.restore('check_imports');
+  await user.click(nav().getByRole('button', { name: /^Imports/ }));
+  await user.click(await screen.findByRole('button', { name: 'Remove internal-skills' }));
   const remove = await dialog('Remove internal-skills?');
   await user.click(remove.getByRole('button', { name: 'Remove' }));
   expect(await main().findByText('internal-skills removal is in the Draft')).toBeTruthy();
@@ -136,6 +146,15 @@ it('stops a batch on request, and counts a Skill that landed despite an error re
   await user.click(await screen.findByRole('button', { name: 'Add Import' }));
   const add = await dialog('Add Import');
   await user.type(add.getByLabelText('Link'), 'github:example/skills');
+  // A slow lookup can be given up; its late reply is ignored.
+  let reply!: () => void;
+  daemon.override('resolve_import', () => new Promise(resolve => { reply = () => resolve({ source: 'github:late/reply', git_ref: 'main', commit: 'c0ffee', candidates: [] }); }));
+  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  expect(add.getByRole('button', { name: 'Close' })).toBeTruthy();
+  await user.click(add.getByRole('button', { name: 'Cancel' }));
+  expect(document.activeElement).toBe(add.getByLabelText('Link'));
+  await act(async () => reply());
+  expect(add.queryByText('github:late/reply')).toBeNull();
   daemon.override('resolve_import', () => Promise.reject({ message: 'Fetch failed' }));
   await user.click(add.getByRole('button', { name: 'Resolve' }));
   expect((await add.findByRole('alert')).textContent).toContain('credentials');

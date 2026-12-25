@@ -152,22 +152,27 @@
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; transition-delay: 0s !important; }
 }
 
+/* On the root element while the theme changes, so controls don't fade over from the old one. */
+.theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }
+
 /* Unified diff rows: a line-number gutter, a sign column, then the text. Colours tint the row; the text stays readable. */
 .diff > div > div { padding-right: 0.75rem; white-space: pre; }
-.diff [data-n] { display: inline-block; box-sizing: content-box; width: var(--diff-gutter, 2ch); padding: 0 0.5rem; text-align: right; color: var(--muted-foreground); opacity: 0.7; user-select: none; }
+.diff [data-n] { display: inline-block; box-sizing: content-box; width: var(--diff-gutter, 2ch); padding: 0 0.5rem; text-align: right; color: var(--muted-foreground); user-select: none; }
 .diff [data-n]::before { content: attr(data-n); }
 .diff [data-n] + [data-n] { border-right: 1px solid var(--border); margin-right: 0.5rem; }
 .diff [data-kind="add"] { background: color-mix(in oklch, var(--success) 10%, transparent); }
 .diff [data-kind="add"] { color: color-mix(in oklch, var(--success-foreground) 55%, var(--foreground)); }
-.diff [data-kind="add"] [data-n] { color: var(--success-foreground); opacity: 1; }
+.diff [data-kind="add"] [data-n] { color: var(--success-foreground); }
 .diff [data-kind="delete"] { background: color-mix(in oklch, var(--destructive) 9%, transparent); }
 .diff [data-kind="delete"] { color: color-mix(in oklch, var(--destructive-foreground) 55%, var(--foreground)); }
-.diff [data-kind="delete"] [data-n] { color: var(--destructive-foreground); opacity: 1; }
+.diff [data-kind="delete"] [data-n] { color: var(--destructive-foreground); }
 .diff [data-kind="note"] { color: var(--muted-foreground); }
 .diff [data-kind="hunk"], .diff [data-kind="file"] { padding: 0.125rem 0.75rem; color: var(--muted-foreground); background: var(--muted); border-block: 1px solid var(--border); }
 .diff [data-kind="file"] { font-family: var(--font-sans); font-weight: 500; color: var(--foreground); }
 .diff > div > :first-child:is([data-kind="hunk"], [data-kind="file"]) { border-top: 0; }
 .diff [data-kind="file"] + [data-kind="hunk"] { border-top: 0; }
+
+.diff mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
 
 .skill-markdown { overflow-wrap: anywhere; line-height: 1.7; }
 .skill-markdown > * + * { margin-top: 0.75rem; }
@@ -196,3 +201,8 @@
 /* Opaque equivalent of the row's translucent bg-muted/50, so the sticky cell matches while still covering scrolled content. */
 [data-sticky-first] tbody > tr:is(:hover, :has([aria-expanded="true"])) > :first-child:not([colspan]) { background: color-mix(in srgb, var(--muted) 50%, var(--table-surface, var(--background))); }
 [data-sticky-first] tbody > tr[data-state="selected"] > :first-child:not([colspan]) { background: var(--muted); }
+/* Cells paint over a focused row's own outline, so they draw the ring; the outline remains for forced colours. */
+[data-slot="table-row"]:focus-visible { outline-color: transparent; }
+[data-slot="table-row"]:focus-visible > * { box-shadow: inset 0 2px var(--ring), inset 0 -2px var(--ring); }
+[data-slot="table-row"]:focus-visible > :first-child { box-shadow: inset 2px 0 var(--ring), inset 0 2px var(--ring), inset 0 -2px var(--ring); }
+[data-slot="table-row"]:focus-visible > :last-child { box-shadow: inset -2px 0 var(--ring), inset 0 2px var(--ring), inset 0 -2px var(--ring); }

@@ -94,6 +94,19 @@ export function mergeAssignments<S extends StampedSnapshot>(current: Record<stri
 export function itemStateLabel(item: Pick<ItemView, 'in_baseline' | 'unpushed'>): string | undefined {
   return item.unpushed ? 'Unpushed' : !item.in_baseline ? 'Draft only' : undefined;
 }
+const searchable = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
+const matchTier = (text: string, query: string) => text === query ? 4 : text.startsWith(query) ? 3
+  : !text.includes(query) ? 0 : new RegExp(`[^\\p{L}\\p{N}]${query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`, 'u').test(text) ? 2 : 1;
+/** How well `fields` match a search: 0 is no match, higher is better, and an empty search matches everything alike.
+ *  Every word must occur in some field; the first field (the name) outweighs all others. */
+export function searchScore(query: string, ...fields: (string | null | undefined)[]): number {
+  const wanted = searchable(query);
+  if (!wanted) return 1;
+  const texts = fields.map(field => searchable(field ?? ''));
+  const best = (part: string) => Math.max(0, ...texts.map((text, i) => matchTier(text, part) * (i ? 1 / i : 10)));
+  const words = wanted.split(' ').map(best);
+  return words.includes(0) ? 0 : best(wanted) + words.reduce((sum, score) => sum + score, 0) / words.length;
+}
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 export function ago(seconds: number | null, now = Date.now() / 1000): string {
   if (seconds === null) return 'Never';

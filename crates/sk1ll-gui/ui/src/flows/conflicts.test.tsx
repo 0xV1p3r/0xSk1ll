@@ -1,7 +1,7 @@
 // Resolving what a Harness edit or a replaced file left: Harness conflicts and recovered content.
 import { expect, it } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
-import { dialog, heading, launch, nav } from './harness';
+import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('resolves a Harness conflict from the Library banner and discards recovered content only after confirming', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/library' });
@@ -14,15 +14,22 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
   await waitFor(() => expect(document.activeElement).toBe(title));
   expect(screen.queryByRole('button', { name: 'Resolve' })).toBeNull();
 
-  // Up to three entries open their diffs; only the Harness conflict says when it was edited.
+  // Up to three entries open their diffs, unless nothing changed in them; only the Harness conflict says when it was edited.
   expect(screen.getByRole('heading', { name: 'Harness conflicts', level: 2 })).toBeTruthy();
   expect(screen.getByRole('heading', { name: 'Recovered content', level: 2 })).toBeTruthy();
-  expect(screen.getAllByRole('button', { name: 'Hide diff' })).toHaveLength(2);
-  expect((await screen.findAllByLabelText('Conflict diff'))[0].textContent).toContain('-Harness content');
+  expect(screen.getByRole('heading', { name: 'code-review', level: 3 })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Hide diff for code-review in codex' })).toBeTruthy();
+  // The Harness edit is what's new, against the Draft.
+  const diff = await screen.findByLabelText('Conflict diff');
+  expect([...diff.querySelectorAll('[data-kind=add], [data-kind=delete]')].map(row => row.textContent)).toEqual(['-Draft content', '+Harness content']);
+  expect(screen.getByText('+ Harness edit (Adopt keeps this)')).toBeTruthy();
+  expect(screen.getByText('− Draft (Overwrite keeps this)')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Show diff for notes in claude' }));
+  expect(await screen.findByText('+ Recovered content (Adopt keeps this)')).toBeTruthy();
   expect(screen.getAllByText(/^Edited/)).toHaveLength(1);
   expect(screen.getByText('/home/dev/.local/share/sk1ll/recovered/d-1')).toBeTruthy();
   expect(document.querySelector('time')?.getAttribute('tabindex')).toBe('0');
-  expect(daemon.sent('conflict_diff')).toEqual(expect.arrayContaining([{ request: { harness: 'codex', name: 'code-review' } }, { request: { id: 'd-1' } }]));
+  await waitFor(() => expect(daemon.sent('conflict_diff')).toEqual(expect.arrayContaining([{ request: { harness: 'codex', name: 'code-review' } }, { request: { id: 'd-1' } }])));
 
   await user.click(screen.getByRole('button', { name: 'Overwrite code-review in codex' }));
   let confirm = await dialog('Overwrite code-review in codex?');
@@ -49,7 +56,30 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
 
   await user.click(screen.getByRole('button', { name: 'Review Draft' }));
   await heading('Draft');
-  expect(await screen.findByRole('checkbox', { name: 'Select skill:code-review' })).toBeTruthy();
+  // Straight to the adopted item, with its diff open.
+  const adopted = await screen.findByRole('button', { name: 'Diff for skill:code-review' });
+  await waitFor(() => expect(document.activeElement).toBe(adopted));
+  expect(adopted.getAttribute('aria-expanded')).toBe('true');
+});
+
+it('asks for another look when the diff changes under an open dialog, which another resolved conflict leaves open', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+    daemon.conflicts.unshift({ ...daemon.conflicts[0], name: 'deploy', items: ['skill:deploy'] });
+  } });
+  await heading('Conflicts');
+  await waitFor(() => expect(screen.getAllByLabelText('Conflict diff')).toHaveLength(2));
+  await user.click(screen.getByRole('button', { name: 'Overwrite code-review in codex' }));
+  const confirm = await dialog('Overwrite code-review in codex?');
+  daemon.conflicts.shift();
+  daemon.override('conflict_diff', () => Promise.resolve({ item: 'skill:code-review', diff: '@@ -1 +1 @@\n-Newer edit\n+Draft content\n' }));
+  await notify('status');
+  expect(await confirm.findByText('Content changed. Review required')).toBeTruthy();
+  expect(isDisabled(confirm.getByRole('button', { name: 'Overwrite' }))).toBe(true);
+  await user.click(confirm.getByRole('button', { name: 'Review updated diff' }));
+  expect(confirm.getByLabelText('Conflict diff').textContent).toContain('+Newer edit');
+  daemon.override('overwrite', () => Promise.reject({ message: 'Permission denied' }));
+  await user.click(confirm.getByRole('button', { name: 'Overwrite' }));
+  expect(await confirm.findByText('Overwrite failed')).toBeTruthy();
 });
 
 it('keeps diffs closed when four or more entries need review, loading each on demand', async () => {
@@ -58,7 +88,7 @@ it('keeps diffs closed when four or more entries need review, loading each on de
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'scratch' });
   } });
   await heading('Conflicts');
-  const toggles = await screen.findAllByRole('button', { name: 'Show diff' });
+  const toggles = await screen.findAllByRole('button', { name: /^Show diff for / });
   expect(toggles).toHaveLength(5);
   expect(toggles[0].getAttribute('aria-expanded')).toBe('false');
   expect(daemon.sent('conflict_diff')).toEqual([]);

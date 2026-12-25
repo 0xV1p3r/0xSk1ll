@@ -36,7 +36,7 @@ export function JoinCodeButton({ label, serverUrl, variant = 'outline', scope: o
   const [scope, setScope] = useState<Scope>('fleet');
   const quote = (arg: string) => /^[a-zA-Z0-9_:/.-]+$/.test(arg) ? arg : "'" + arg.replaceAll("'", "'\\''") + "'";
   const command = serverUrl && joinCode ? `sk1ll join ${quote(serverUrl)} ${quote(joinCode.code)}` : null;
-  const createCode = useMutation();
+  const createCode = useMutation(undefined, 'Join code not created');
   const trigger = useRef<HTMLButtonElement>(null);
   const selfOnly = 'This Machine joined with a Self-only join code, so it can manage only itself and cannot create join codes. Ask a Machine with Fleet scope, or the Server admin.';
   if (own === 'self' && compact) return <p className="max-w-sm text-right text-xs text-muted-foreground">{selfOnly}</p>;
@@ -54,12 +54,12 @@ export function JoinCodeButton({ label, serverUrl, variant = 'outline', scope: o
     <Dialog open={joinCode !== undefined} onOpenChange={open => { if (!open) setJoinCode(undefined); }}>
       <DialogContent finalFocus={trigger}><DialogHeader><DialogTitle>Join code</DialogTitle>
         <DialogDescription>Copy this single-use code now. It cannot be shown again{joinCode && <> and expires {time(joinCode.expires_at)}.</>}
-          {' '}On the new Machine, enter the code under Settings → Join / rejoin this Machine{command ? ', or run the command below.' : '.'}</DialogDescription></DialogHeader>
+          {' '}On the new Machine, open 0xSk1ll and choose Join a Fleet (in Settings if it is already set up){command ? ', or run the command below.' : '.'}</DialogDescription></DialogHeader>
         <code className="rounded-md border bg-muted px-3 py-2 font-mono text-base break-all select-all">{joinCode?.code}</code>
         <p className="text-sm text-muted-foreground"><span className="font-medium text-foreground">{(joinCode?.scope ?? 'fleet') === 'fleet' ? 'Whole Fleet' : 'Only itself'}.</span> {scopeSummary[joinCode?.scope ?? 'fleet']}</p>
-        <Action className="h-8" label="Copy code" doneLabel="Copied" action={() => navigator.clipboard.writeText(joinCode?.code ?? '')} />
+        <Action size="default" label="Copy code" doneLabel="Copied" action={() => navigator.clipboard.writeText(joinCode?.code ?? '')} />
         {command && <><code className="rounded-md border bg-muted px-3 py-2 font-mono text-sm break-all select-all">{command}</code>
-          <Action className="h-8" label="Copy command" doneLabel="Copied" action={() => navigator.clipboard.writeText(command)} /></>}
+          <Action size="default" label="Copy command" doneLabel="Copied" action={() => navigator.clipboard.writeText(command)} /></>}
       </DialogContent></Dialog>
   </div>;
 }
@@ -70,6 +70,7 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
 }) {
   const [previewHarness, setPreviewHarness] = useState<string>();
   const standalone = status.mode === 'standalone';
+  // The copied text has the Repository too; on screen it is listed once, under This Machine.
   const diagnostics: [string, string | number][] = [
     ['Mode', standalone ? 'Standalone' : 'Joined'], ['App version', appVersion],
     ...(status.version ? [['Daemon version', status.version] as [string, string]] : []),
@@ -79,9 +80,9 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
     ['Socket', socket], ['Assignment revision', status.assignment_revision],
   ];
   if (status.auth_rejected_since !== null) diagnostics.push(['Auth rejected since', time(status.auth_rejected_since)]);
-  const saveEditor = useMutation();
+  const saveEditor = useMutation(undefined, 'Preferred editor not saved');
   const notifications = useResource(api.notificationsEnabled, revision);
-  const saveNotifications = useMutation();
+  const saveNotifications = useMutation(undefined, 'Desktop notifications not changed');
   const [preferred, setPreferred] = useState<string>();
   const [refresh, setRefresh] = useState(0);
   const loadEditors = useCallback(() => api.editors(refresh > 0), [refresh]);
@@ -96,21 +97,22 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
   const [copyFrom, setCopyFrom] = useState('');
   const alreadyJoined = !!status.server_url && status.connection !== 'auth_rejected' && !status.revoked;
   const [confirming, setConfirming] = useState(false);
-  const join = useMutation(changed);
+  const join = useMutation(changed, 'Join failed');
   const connection = status.connection.replaceAll('_', ' ');
-  return <>
+  return <div className="flex min-w-0 flex-col gap-3.5">
     <Panel label="This Machine"><PanelToolbar><SectionTitle>This Machine</SectionTitle></PanelToolbar>
       <div className="p-3.5"><Details rows={[
         ['Machine id', status.machine_id], ['Server', status.server_url || 'Not configured'], ['Connection', <span className="capitalize">{connection}</span>],
-        ['Repo', <Path value={status.repo} />],
+        ['Repository', <Path value={status.repo} />],
       ]} /></div>
       <div className="border-t p-3.5">
         <label className="flex items-center gap-2 text-sm">
-          <Checkbox checked={notifications.data ?? false}
+          <Checkbox checked={notifications.data ?? false} aria-describedby="notifications-hint"
             disabled={notifications.data === undefined || notifications.loading || saveNotifications.pending}
             onCheckedChange={enabled => { void saveNotifications.run(() => api.setNotifications(enabled), notifications.setData); }} />
           Desktop notifications
         </label>
+        <p id="notifications-hint" className="mt-1 pl-6 text-sm text-muted-foreground">Sent when a Baseline pull is Blocked, a Harness has new Conflicts, an Import check fails, the Server rejects this Machine's credential, or this Machine is removed from the Fleet.</p>
         <ErrorNotice error={notifications.error || saveNotifications.error} />
       </div>
       <HarnessPanel revision={revision} editorId={preferred ?? editorData.data?.preferred_editor} changed={changed}
@@ -122,7 +124,7 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
       <div className="px-3.5 pt-3.5"><h3 className="text-sm font-medium">{standalone ? 'Join a Fleet' : 'Join / rejoin this Machine'}</h3><p className="text-sm text-muted-foreground">Join uses a single-use join code. Rejoin replaces this Machine's credentials and restarts its Daemon.</p></div>
       <div className="p-3.5"><Collapsible key={String(alreadyJoined)} defaultOpen={!alreadyJoined}>
           {alreadyJoined && <><p className="mb-3 text-sm text-muted-foreground">This Machine is joined. Rejoin to replace its credentials.</p><CollapsibleTrigger render={<Button variant="outline" />}>Rejoin this Machine…</CollapsibleTrigger></>}
-          <CollapsibleContent><form onSubmit={e => { e.preventDefault(); setConfirming(true); }}><FieldGroup>
+          <CollapsibleContent><form onSubmit={e => { e.preventDefault(); join.reset(); setConfirming(true); }}><FieldGroup>
           <Field><FieldLabel htmlFor="server-url">Server URL</FieldLabel><Input id="server-url" type="url" required aria-describedby={join.error ? 'join-error' : undefined} value={server} disabled={join.pending}
             onChange={e => setServer(e.target.value)} placeholder="https://skills.example.com" /></Field>
           <Field><FieldLabel htmlFor="join-with">Join with</FieldLabel><NativeSelect id="join-with" value={credential} disabled={join.pending} onChange={e => setCredential(e.target.value as 'code' | 'admin')} aria-describedby="join-with-hint">
@@ -140,7 +142,7 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
           <div><Button type="submit" disabled={join.pending}><Pending pending={join.pending}>Join / rejoin</Pending></Button></div>
         </FieldGroup></form></CollapsibleContent></Collapsible>
         <Dialog open={confirming} onOpenChange={open => { if (!join.pending) setConfirming(open); }}>
-          <DialogContent showCloseButton={!join.pending}><DialogHeader><DialogTitle>Join this Machine to the Server?</DialogTitle>
+          <DialogContent busy={join.pending}><DialogHeader><DialogTitle>Join this Machine to the Server?</DialogTitle>
             <DialogDescription>This replaces {status.machine_id}'s credentials and restarts its Daemon.</DialogDescription></DialogHeader>
             <Details rows={[['Server', <span className="break-all">{server}</span>], ['Machine id', id || status.machine_id], ['Credential', secretLabel],
               ['Assignment', copyFrom ? `Copied from ${copyFrom}` : 'Not copied']]} />
@@ -174,10 +176,9 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
     <Panel label="Diagnostics"><PanelToolbar><SectionTitle>Diagnostics</SectionTitle>
       <div className="ml-auto"><Action label="Copy diagnostics" doneLabel="Copied" action={() => navigator.clipboard.writeText(
         [...diagnostics, ...(status.last_error ? [['Last error', status.last_error]] : [])].map(([label, value]) => `${label}: ${value}`).join('\n')
-      )} /></div></PanelToolbar><div className="p-3.5"><Details rows={diagnostics.map(([label, value]) => [label,
+      )} /></div></PanelToolbar><div className="p-3.5"><Details rows={diagnostics.filter(([label]) => label !== 'Repository').map(([label, value]) => [label,
         label === 'Socket' ? <code className="font-mono text-xs break-all">{value}</code>
           : label === 'Auth rejected since' ? <When seconds={status.auth_rejected_since} /> : value,
       ])} />{status.last_error && <div className="mt-3"><ErrorNotice error={status.last_error} /></div>}</div></Panel>
-
-  </>;
+  </div>;
 }

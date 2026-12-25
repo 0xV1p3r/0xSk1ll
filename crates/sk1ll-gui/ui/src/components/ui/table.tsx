@@ -27,7 +27,7 @@ function Table({ className, stickyFirstColumn = false, ...props }: React.Compone
     return () => observer.disconnect()
   }, [update, stickyFirstColumn, props.children])
   return (
-    <div ref={frame} data-slot="table-frame" data-sticky-first={stickyFirstColumn || undefined} className="relative min-w-0">
+    <div ref={frame} data-slot="table-frame" data-sticky-first={stickyFirstColumn || undefined} className="relative isolate min-w-0">
       <div
         ref={scroll}
         data-slot="table-container"
@@ -103,7 +103,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "h-9 px-2 text-left align-middle font-medium whitespace-nowrap first:pl-3.5 last:pr-3.5 [&:has([role=checkbox])]:pr-0",
+        "h-9 px-2 text-left align-middle font-medium whitespace-nowrap first:pl-3.5 last:pr-3.5",
         className
       )}
       {...props}
@@ -116,7 +116,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "p-2 align-middle whitespace-nowrap first:pl-3.5 last:pr-3.5 [&:has([role=checkbox])]:pr-0",
+        "p-2 align-middle whitespace-nowrap first:pl-3.5 last:pr-3.5",
         className
       )}
       {...props}

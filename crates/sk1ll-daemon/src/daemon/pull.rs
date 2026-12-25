@@ -318,10 +318,9 @@ impl Daemon {
                 match self.push_pending().await {
                     Ok(_) => response.pushed = true,
                     Err(e) => {
-                        response.push_refused =
-                            self.lifecycle().push_refused().is_some_and(|r| r.commit == response.sha);
-                        let root = self.repo_root();
-                        response.uncommitted = !plumbing::is_ancestor(root, &response.sha, "HEAD").unwrap_or(true);
+                        let (sha, items) = (response.sha.clone(), response.items.clone());
+                        (response.push_refused, response.uncommitted) =
+                            self.blocking(move |d, _| d.after_failed_push(&sha, &items)).await.unwrap_or_default();
                         response.push_error = Some(crate::auth::redact(&e.to_string()));
                     }
                 }
@@ -340,6 +339,18 @@ impl Daemon {
         .await?;
         self.retry_stopped_pull().await;
         Ok(response)
+    }
+
+    /// Whether the server refused the commit `sha` of `items` for good, and
+    /// whether the pull before the push turned it back into Draft changes.
+    /// That pull may also have rebased it, which only changes its id.
+    fn after_failed_push(&self, sha: &str, items: &[ItemRef]) -> Result<(bool, bool)> {
+        let root = self.repo_root();
+        let moved = !plumbing::is_ancestor(root, sha, "HEAD")?;
+        let uncommitted = moved && Repo::open_git_only(root)?.draft()?.iter().any(|d| items.contains(&d.item));
+        let head = plumbing::rev(root, "HEAD")?;
+        let refused = self.lifecycle().push_refused().is_some_and(|r| Some(&r.commit) == head.as_ref());
+        Ok((refused && !uncommitted, uncommitted))
     }
 
     pub(super) fn commit_locally(&self, eng: &mut Engine, req: CommitRequest) -> Result<CommitResponse> {

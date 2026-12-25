@@ -4,7 +4,9 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogTitle, us
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { NativeSelect } from '@/components/ui/native-select';
 import { api, errorMessage, errorStatus } from './api';
-import { ErrorNotice } from './shared';
+import { ErrorNotice, KindBadge, Pending } from './shared';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { plural } from './model';
 import type { AssignmentCopyPreview, AssignmentUpdate, Expected, MachineAssignmentCopy } from './types';
 
 interface Props {
@@ -17,6 +19,7 @@ interface Props {
   copied: (update: AssignmentUpdate) => void;
 }
 
+const shown = (value: boolean | null) => value === null ? 'Default' : value ? 'On' : 'Off';
 export function CopyAssignment({ target, expected, targetHarnesses, sources, close, copied, refreshed }: Props) {
   const id = useId();
   const [latest, setLatest] = useState<Expected>();
@@ -66,7 +69,7 @@ export function CopyAssignment({ target, expected, targetHarnesses, sources, clo
 
   const { close: leave, ...exit } = useDialogExit(close);
   return <Dialog {...exit} onOpenChange={open => { if (!open && !busy) leave(); }}>
-    <DialogContent showCloseButton={!busy}>
+    <DialogContent busy={busy} className="sm:max-w-lg">
       <DialogTitle>Copy Assignment from…</DialogTitle>
       <DialogDescription>Copy to {target}. Replace copies defaults and explicit toggles. Merge fills unset toggles and keeps the target defaults.</DialogDescription>
       <FieldGroup className="gap-4">
@@ -91,12 +94,20 @@ export function CopyAssignment({ target, expected, targetHarnesses, sources, clo
         </NativeSelect>
       </Field>)}
       </FieldGroup>
-      {currentPreview && <p role="status">{currentPreview.result.count} {currentPreview.result.count === 1 ? 'change' : 'changes'} to item toggles and defaults</p>}
+      {currentPreview && <p role="status">{plural(currentPreview.result.count, 'change')} to item toggles and defaults</p>}
+      {!!currentPreview?.result.changes.length && <div className="max-h-64 overflow-auto rounded-md border"><Table aria-label="Changes">
+        <TableHeader><TableRow><TableHead>Harness</TableHead><TableHead>Item</TableHead><TableHead>Change</TableHead></TableRow></TableHeader>
+        <TableBody>{currentPreview.result.changes.map(({ harness, kind, item_id, name, before, after }) => <TableRow key={JSON.stringify([harness, kind, item_id])}>
+          <TableCell>{harness}</TableCell>
+          <TableCell title={item_id} className="whitespace-normal [overflow-wrap:anywhere]">{kind === 'skill' || kind === 'rule' ? <>{name ?? item_id} <KindBadge kind={kind} /></> : `Default for new ${kind === 'new_skills_default' ? 'Skills' : 'Rules'}`}</TableCell>
+          <TableCell>{shown(before)} <span aria-hidden>→</span><span className="sr-only">to</span> {shown(after)}</TableCell>
+        </TableRow>)}</TableBody>
+      </Table></div>}
       <ErrorNotice error={error} />
       <DialogFooter>
         <Button variant="outline" disabled={busy} onClick={leave}>Cancel</Button>
         <Button disabled={busy || !source || !harnesses.length || currentPreview?.result.count === 0}
-          onClick={() => void submit()}>{currentPreview ? 'Copy Assignment' : 'Preview changes'}</Button>
+          onClick={() => void submit()}><Pending pending={busy}>{currentPreview ? 'Copy Assignment' : 'Preview changes'}</Pending></Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

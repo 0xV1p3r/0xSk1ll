@@ -7,8 +7,30 @@ break compatibility.
 
 ## [Unreleased]
 
+### Added
+
+- The app's command palette opens Skills and Rules by name and switches the
+  theme. **Sync now** is in the header.
+- Ctrl/Cmd+Enter commits from the app's commit dialog.
+- **Copy Assignment** lists every change before you confirm it, and default
+  changes in the Assignment matrix can be undone. Undo works from any screen.
+- The app asks before closing a window with unsaved edits, remembers its window
+  size, and focuses the open window when you start it again.
+
 ### Fixed
 
+- The app reports an action that fails after you left its screen, and says when
+  a commit was turned back, refused or not pushed.
+- The app keeps unsaved text, dialogs and selections when the daemon
+  disconnects, and unsaved edits to an item that is renamed or deleted elsewhere.
+- The app's diffs name each file and reveal hidden characters. Conflict diffs
+  refresh when the content changes.
+- The app's Draft screen keeps your selection and commit message when you visit
+  another screen.
+- The app's Assignment matrix no longer moves while you toggle, saves quick
+  toggles in order, and works while one Machine is slow to load.
+- Setup and the harness form keep what you entered when you go back, and the
+  Library offers **Retry** when it can't load.
 - Import updates follow the source's default branch when it changes. Before,
   an import without `--ref`, or with the old branch's name, could go back to an
   older commit.
@@ -36,6 +58,10 @@ break compatibility.
 
 ### Changed
 
+- Conflict diffs in the app show the harness's version as added (green) and the
+  Draft's as removed (red). The CLI's diff is unchanged.
+- In the app's Draft screen, one **Restore** button acts on the selected items.
+- Without an origin, a standalone Machine's app hides Push and Pull.
 - A standalone Machine's Assignment is now in
   `~/.local/state/sk1ll/assignment.json`, so clearing caches can't turn
   skills back on. Move an existing `~/.cache/sk1ll/assignment.json` there with
