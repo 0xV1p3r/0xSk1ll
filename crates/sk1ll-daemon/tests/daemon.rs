@@ -18,7 +18,7 @@ use sk1ll_daemon::local_api::{
 use sk1ll_daemon::state::PullState;
 use sk1ll_proto::{
     Assignment, AssignmentChanges, AssignmentSnapshot, DaemonMessage, HarnessAssignment, ItemRef, LogEntry,
-    MachineStatus, ServerMessage, ToggleChange, ToggleKind,
+    MachineReport, MachineStatus, ServerMessage, ToggleChange, ToggleKind,
 };
 use tokio_tungstenite::tungstenite::Message;
 
@@ -81,6 +81,13 @@ impl MachineExt for DaemonMachine {
     fn head(&self) -> String {
         git(&self.repo(), &["rev-parse", "HEAD"])
     }
+}
+
+/// The report once it lists a conflict of `item`. `conflicts()` can't stand in
+/// for this wait: it answers from the Snapshot, which a reconcile publishes
+/// just before its report.
+async fn report_with_conflict(m: &DaemonMachine, item: ItemRef) -> MachineReport {
+    eventually(|| async { Some(m.status().await.report).filter(|r| r.conflicts.iter().any(|c| c.item == item)) }).await
 }
 
 fn assert_indexed_copy(dir: &Path, name: &str) {
@@ -1620,8 +1627,7 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     assert_eq!(m.client.call::<ep::Imports>((), &()).await.unwrap().updates, checked.updates);
     eventually(|| async { m.harness_skill("x").filter(|s| s == "x\n") }).await;
     write(&m.skills().join("x"), "SKILL.md", "Harness edit\n");
-    eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "x")) }).await;
-    let report = m.status().await.report;
+    let report = report_with_conflict(&m, ItemRef::Skill("x".into())).await;
     let tools = |item: ItemRef| report.items.iter().find(|i| i.item == item).unwrap().placed_in.as_ref().unwrap();
     assert!(tools(ItemRef::Skill("x".into())).is_empty(), "a hand edit is not a successful placement");
     assert_eq!(tools(ItemRef::Rule("diff-rule".into())), &[HARNESS]);
@@ -1735,8 +1741,8 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
         format!("My private notes\n{}\nMore notes\n", original.replace("Expected rule", "Edited rule")),
     )
     .unwrap();
-    eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().any(|v| v.name == "instructions")) })
-        .await;
+    report_with_conflict(&m, ItemRef::Rule("style".into())).await;
+    assert!(m.client.conflicts().await.unwrap().iter().any(|v| v.name == "instructions"));
     assert!(placed().await.unwrap().is_empty(), "an edited block must not be reported as placed");
     let diff = m
         .client
