@@ -22,7 +22,7 @@ export function CommandPalette({ open, onOpenChange, commands, fallbackFocus }: 
   useEffect(() => { if (open) setActiveId(highlighted); }, [open, highlighted]);
   useEffect(() => { if (open && highlighted) document.getElementById(highlighted)?.scrollIntoView?.({ block: 'nearest' }); }, [open, highlighted]);
   const select = (command: Command) => { navigating.current = !command.background; onOpenChange(false); command.select(); };
-  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="top-[12dvh] max-h-[76dvh] translate-y-0 sm:max-w-lg" initialFocus={() => { previousFocus.current = document.activeElement; return true; }}
+  return <Dialog open={open} onOpenChange={onOpenChange}><DialogContent className="top-[12dvh] max-h-[76dvh] translate-y-0" initialFocus={() => { previousFocus.current = document.activeElement; return true; }}
     finalFocus={() => { const previous = previousFocus.current; return navigating.current ? false : previous instanceof HTMLElement && previous !== document.body && previous.isConnected ? previous : fallbackFocus.current; }}>
     <DialogHeader><DialogTitle>Jump to</DialogTitle><DialogDescription>Search screens, Machines, Skills, Rules, and actions.</DialogDescription></DialogHeader>
     <Input placeholder="Search machine, skill, action…" aria-label="Search commands" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="command-results"

@@ -150,7 +150,7 @@ type Accepted = { machine: string; registration: string | null; changes: number;
 function Actions({ label, actions, disabled = false, locked }: { label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean }) {
   return <DropdownMenu onOpenChange={(open, details) => { if (open && locked) details.cancel(); }}>
     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" aria-label={label} disabled={disabled} aria-disabled={disabled || locked || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
-    <DropdownMenuContent className="w-max"><DropdownMenuGroup>{actions.map(action =>
+    <DropdownMenuContent><DropdownMenuGroup>{actions.map(action =>
       <DropdownMenuItem key={action.label} onClick={action.run}>{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent>
   </DropdownMenu>;
 }

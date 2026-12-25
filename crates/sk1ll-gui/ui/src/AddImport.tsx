@@ -147,7 +147,7 @@ function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {
     busy.current = false; setPending(false); setRuns(n => n + 1); changed();
   };
   const ran = runs > 0;
-  return <DialogContent finalFocus={finalFocus} busy={pending && !!resolved}>
+  return <DialogContent className="sm:max-w-2xl" finalFocus={finalFocus} busy={pending && !!resolved}>
     <DialogHeader><DialogTitle>Add Import</DialogTitle><DialogDescription>Resolve a link, then add Skills into this Machine's Draft.</DialogDescription></DialogHeader>
     {!resolved && <form onSubmit={event => { event.preventDefault(); if (link.trim()) void resolve(); }}><FieldGroup><Field><FieldLabel htmlFor="import-link">Link</FieldLabel>
       <Input ref={linkInput} id="import-link" placeholder="https://github.com/owner/repo" value={link} disabled={pending} onChange={e => setLink(e.target.value)} /></Field>

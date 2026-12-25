@@ -52,7 +52,7 @@ export function JoinCodeButton({ label, serverUrl, variant = 'outline', scope: o
         {createCode.pending && <LoaderCircle aria-hidden className="absolute inset-0 m-auto animate-spin" />}</Button></div><ErrorNotice error={createCode.error} />
     {!compact && <p className="text-xs text-muted-foreground">{scope === 'fleet' ? 'Whole Fleet' : 'Only itself'}: the new Machine {scopeSummary[scope].charAt(0).toLowerCase() + scopeSummary[scope].slice(1)}</p>}
     <Dialog open={joinCode !== undefined} onOpenChange={open => { if (!open) setJoinCode(undefined); }}>
-      <DialogContent finalFocus={trigger}><DialogHeader><DialogTitle>Join code</DialogTitle>
+      <DialogContent className="sm:max-w-2xl" finalFocus={trigger}><DialogHeader><DialogTitle>Join code</DialogTitle>
         <DialogDescription>Copy this single-use code now. It cannot be shown again{joinCode && <> and expires {time(joinCode.expires_at)}.</>}
           {' '}On the new Machine, open 0xSk1ll and choose Join a Fleet (in Settings if it is already set up){command ? ', or run the command below.' : '.'}</DialogDescription></DialogHeader>
         <code className="rounded-md border bg-muted px-3 py-2 font-mono text-base break-all select-all">{joinCode?.code}</code>

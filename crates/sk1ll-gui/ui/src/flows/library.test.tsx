@@ -97,18 +97,20 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   expect((detail.getByLabelText('Harness location and variant') as HTMLSelectElement).value).toBe('sha256:two:codex');
   await waitFor(() => expect(daemon.sent('skill_file').at(-1)).toEqual({ query: { item: 'unmanaged:notes', hash: 'sha256:two', harness: 'codex', path: 'SKILL.md' } }));
   expect(daemon.sent('skill_tree').at(-1)).toEqual({ query: { item: 'unmanaged:notes', hash: 'sha256:two', harness: 'codex' } });
+  // Adopt goes ahead without a confirmation. A failure keeps the skill Unmanaged and the focus on the button.
+  daemon.override('adopt_unmanaged', () => Promise.reject({ message: 'Disk is full' }));
   const adopt = detail.getByRole('button', { name: 'Adopt into Draft' });
   await user.click(adopt);
-  await user.click((await dialog('Adopt notes?')).getByRole('button', { name: 'Cancel' }));
+  expect(await detail.findByText(/Disk is full/)).toBeTruthy();
   await waitFor(() => expect(document.activeElement).toBe(adopt));
+  daemon.restore('adopt_unmanaged');
   await user.click(detail.getByRole('button', { name: 'Choose editor' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Adopt and open in Neovim' }));
-  expect(screen.getByText(/original is kept in recovery/)).toBeTruthy();
-  expect(screen.getByText(/selected variant from codex/)).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Adopt and open' }));
   await waitFor(() => expect(daemon.sent('open_in_editor').at(-1)).toEqual({ editorId: 'nvim', item: 'skill:notes' }));
-  expect(daemon.sent('adopt_unmanaged')).toEqual([{ target: { name: 'notes', harness: 'codex' } }]);
-  expect(await detail.findByRole('button', { name: 'Review in Draft' })).toBeTruthy();
+  expect(daemon.sent('adopt_unmanaged').at(-1)).toEqual({ target: { name: 'notes', harness: 'codex' } });
+  expect(await screen.findByText(/version from codex\. The others stay unmanaged\. The original is kept in Recovery/)).toBeTruthy();
+  const review = await detail.findByRole('button', { name: 'Review in Draft' });
+  await waitFor(() => expect(document.activeElement).toBe(review));
 });
 
 it('keeps adoption off while the Server is unreachable, explaining why', async () => {
