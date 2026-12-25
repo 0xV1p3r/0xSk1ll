@@ -51,7 +51,7 @@ export function ThemeSelector() {
       <Moon className="absolute scale-0 rotate-90 motion-safe:transition-[scale,rotate]! dark:scale-100 dark:rotate-0" />
       <span className="sr-only">Theme</span>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="end" className="w-32">
+    <DropdownMenuContent align="end">
       <DropdownMenuRadioGroup value={mode} onValueChange={value => setMode(value as Mode)}>
         <DropdownMenuRadioItem value="light" closeOnClick>Light</DropdownMenuRadioItem>
         <DropdownMenuRadioItem value="dark" closeOnClick>Dark</DropdownMenuRadioItem>

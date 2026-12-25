@@ -69,7 +69,7 @@ export function CopyAssignment({ target, expected, targetHarnesses, sources, clo
 
   const { close: leave, ...exit } = useDialogExit(close);
   return <Dialog {...exit} onOpenChange={open => { if (!open && !busy) leave(); }}>
-    <DialogContent busy={busy} className="sm:max-w-lg">
+    <DialogContent busy={busy}>
       <DialogTitle>Copy Assignment from…</DialogTitle>
       <DialogDescription>Copy to {target}. Replace copies defaults and explicit toggles. Merge fills unset toggles and keeps the target defaults.</DialogDescription>
       <FieldGroup className="gap-4">

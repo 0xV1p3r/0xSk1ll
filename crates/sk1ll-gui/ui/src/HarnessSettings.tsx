@@ -82,7 +82,7 @@ export function HarnessPanel({ revision, editorId, changed, previewInstructions 
         {h.available ? <Button variant="outline" size="sm" aria-label={h.enabled ? `Sync ${h.name}'s skills directory too` : `Enable ${h.name}`} onClick={() => setChange({ op: 'enable', name: h.name })}>{h.enabled ? 'Add skills' : 'Enable'}</Button>
           : <Button variant="outline" size="sm" aria-label={`Edit ${h.name}`} onClick={() => edit(h)}>Edit</Button>}
         <DropdownMenu><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`Actions for ${h.name}`} />}><MoreHorizontal /></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="w-max"><DropdownMenuGroup>
+          <DropdownMenuContent align="end"><DropdownMenuGroup>
             {h.available && <DropdownMenuItem onClick={() => edit(h)}>Edit</DropdownMenuItem>}
             {h.enabled && h.harness.instructions && <DropdownMenuItem onClick={() => previewInstructions(h.name)}>Preview instructions</DropdownMenuItem>}
             {h.preset && <DropdownMenuItem onClick={() => setInstanceOf({ preset: h })}>Add another config folder</DropdownMenuItem>}

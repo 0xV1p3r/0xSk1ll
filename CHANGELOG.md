@@ -5,6 +5,22 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
+## [Unreleased]
+
+### Changed
+
+- **Adopt into Draft** in the Library adopts right away instead of asking
+  first. The original is still kept in Recovery when sync replaces it.
+- The bundled `sk1ll` skill tells agents to find the other skills an imported
+  skill refers to and add them from the same repo.
+
+### Fixed
+
+- Menus are as wide as their entries instead of their button, which wrapped
+  "Adopt and open in VS Code" onto three lines.
+- Dialogs are wider, most of all Add Import.
+- A failed Adopt shows its error even when the skill's text is scrolled down.
+
 ## [0.4.0] - 2026-12-25
 
 ### Upgrading

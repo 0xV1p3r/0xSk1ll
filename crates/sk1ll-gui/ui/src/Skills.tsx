@@ -317,8 +317,8 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
   // Deleting a renamed item can still be undone: its committed version is under the old name.
   const renamedFrom = entry.draft === 'added' && !entry.in_baseline && entry.id ? entries.find(value => value.id === entry.id && value.draft === 'deleted')?.name : undefined;
   const restorable = entry.draft !== 'added' || entry.in_baseline || !!renamedFrom;
-  const [confirmation, setConfirmation] = useState<{ editorId?: string }>();
-  const confirmationTrigger = useRef<HTMLButtonElement>(null);
+  const [confirmation, setConfirmation] = useState<{ editorId: string }>();
+  const actionTrigger = useRef<HTMLButtonElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
   const editorTrigger = useRef<HTMLButtonElement>(null);
   const preferred = editors.data?.editors.find(editor => editor.id === editors.data?.preferred_editor);
@@ -342,10 +342,12 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
       changed();
     }
     setConfirmation(undefined);
-    if (!editorId || !destination) return;
+    const adopted = () => { if (entry.type === 'unmanaged') toast({ title: `${entry.name} adopted into Draft`, description: `${entry.variants.length > 1 ? `This is the version from ${choice?.harness}. The others stay unmanaged. ` : ''}The original is kept in Recovery when sync replaces it.` }); };
+    if (!editorId || !destination) { adopted(); return; }
     try {
       await api.setPreferredEditor(editorId);
       await api.openInEditor(editorId, destination);
+      adopted();
     } catch (error) {
       if (!needsConversion) throw error;
       // The item did become Personal; only the editor failed.
@@ -356,8 +358,18 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
   });
   const disabledReason = needsServer ? 'Needs a connection to the Server' : entry.clashes_with_repo ? 'Name clashes with a repo Skill'
     : clash ? 'This variant differs from the personal copy of an interrupted Adopt' : !editors.data ? '' : !preferred ? 'No editors found' : '';
-  const askToConvert = (value: { editorId?: string }) => { mutation.reset(); setConfirmation(value); };
-  const edit = (editorId: string) => { if (needsConversion) askToConvert({ editorId }); else execute(editorId); };
+  // Adopt disables the button it was started from: focus goes on to Review in Draft, or back to the button if it failed.
+  const adopting = useRef(false);
+  useEffect(() => {
+    if (mutation.pending) { adopting.current = entry.type === 'unmanaged'; return; }
+    if (!adopting.current) return;
+    adopting.current = false;
+    (entry.type === 'unmanaged' ? actionTrigger.current : reviewButton.current)?.focus();
+  // Only the end of the action moves focus.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mutation.pending]);
+  // Fork cuts an Import off from its source, so it asks first. Adopt keeps the original in Recovery and goes ahead.
+  const edit = (editorId: string) => { if (entry.type === 'import') { mutation.reset(); setConfirmation({ editorId }); } else execute(editorId); };
   const submitRename = () => void rename.run(async (): Promise<{ item: string; problem?: string }> => {
     try { return await api.renameItem({ kind, name: entry.name, to: renameTo }); } catch (e) {
       // The rename can go through and only what follows it fail. The old name is gone then, and this dialog with it.
@@ -394,7 +406,7 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
         {entry.draft !== 'deleted' && <>
           <ServerRequired needed={needsServer}><div className="flex" role="group" aria-label="Edit Skill">
             <Button variant="outline" size="default" className="rounded-r-none" disabled={(entry.type !== 'unmanaged' && !preferred) || mutation.pending || (entry.type === 'unmanaged' && !canAdopt)}
-              onClick={event => { confirmationTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') askToConvert({}); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
+              onClick={event => { actionTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') execute(); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
                 {!mutation.pending && entry.type !== 'import' && entry.type !== 'unmanaged' && preferred && <EditorIcon editor={preferred} />}
                 {entry.type === 'import' ? 'Fork to edit' : entry.type === 'unmanaged' ? resuming ? 'Resume adoption' : 'Adopt into Draft' : `Open in ${preferred?.name ?? 'editor'}`}
               </Pending></Button>
@@ -402,7 +414,7 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
               <DropdownMenuContent align="end">{(['gui', 'terminal', 'system'] as const).map(kind => {
                 const choices = editors.data?.editors.filter(editor => editor.kind === kind) ?? [];
                 return choices.length > 0 && <DropdownMenuGroup key={kind}><DropdownMenuLabel>{kind === 'gui' ? 'GUI' : kind === 'terminal' ? 'Terminal' : 'System'}</DropdownMenuLabel>
-                  {choices.map(editor => <DropdownMenuItem key={editor.id} onClick={() => { confirmationTrigger.current = editorTrigger.current; edit(editor.id); }}><EditorIcon editor={editor} />{entry.type === 'unmanaged' ? `${adoptLabel} and open in ${editor.name}` : editor.name}</DropdownMenuItem>)}
+                  {choices.map(editor => <DropdownMenuItem key={editor.id} onClick={() => { actionTrigger.current = editorTrigger.current; edit(editor.id); }}><EditorIcon editor={editor} />{entry.type === 'unmanaged' ? `${adoptLabel} and open in ${editor.name}` : editor.name}</DropdownMenuItem>)}
                 </DropdownMenuGroup>;
               })}<DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={() => void editors.refresh()}>Refresh editors</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent>
             </DropdownMenu>
@@ -411,9 +423,11 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
       </div>
       {disabledReason && entry.draft !== 'deleted' && <p className="text-xs text-muted-foreground">{disabledReason}</p>}</div>}
     </div>
+    {/* Outside the scrolled content, so a failure shows wherever the text is scrolled to. */}
+    {mutation.error && !confirmation && <div className="shrink-0 px-5 pt-4"><ErrorNotice error={mutation.error} /></div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
       {entry.type !== 'unmanaged' && <Usage entry={entry} status={status} fleet={fleet} />}
-      <ErrorNotice error={editors.error || (confirmation ? '' : mutation.error)} />
+      <ErrorNotice error={editors.error} />
       {entry.draft === 'deleted' && <Notice title="Deleted in Draft">Browse the read-only Baseline files below.</Notice>}
       {entry.clashes_with_repo && <Notice title="Clashes with repo">A repo Skill already has this name. Adopt is unavailable.</Notice>}
       {entry.type === 'unmanaged' && resuming && <Notice title="Adoption interrupted">An earlier Adopt copied this variant into the Draft but did not finish. Resume adoption enables it in the Harnesses where it was found and replaces their copies.</Notice>}
@@ -437,15 +451,11 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
           <Button type="submit" disabled={!!renameError || rename.pending}><Pending pending={rename.pending}>Rename</Pending></Button></DialogFooter>
       </form></DialogContent></Dialog>
     <Dialog open={!!confirmation} onOpenChange={open => { if (!open && !mutation.pending) { mutation.reset(); setConfirmation(undefined); } }}>
-      <DialogContent finalFocus={() => needsConversion ? confirmationTrigger.current : reviewButton.current} busy={mutation.pending}><DialogHeader><DialogTitle>{entry.type === 'import' ? 'Fork' : resuming ? 'Resume adopting' : 'Adopt'} {entry.name}?</DialogTitle>
-        <DialogDescription>{entry.type === 'import'
-          ? 'Fork turns this Import into a Personal Skill in the Draft. It will no longer receive updates from its source.'
-          : resuming ? 'An earlier Adopt left this variant in the Draft as a Personal Skill. Resume adoption enables it in the Harnesses where this variant was found and replaces their copies. The originals are kept in recovery.'
-          : `Adopt copies this Unmanaged skill into the Draft as a Personal Skill, enabled in the Harnesses where this variant was found. The original is kept in recovery when sync replaces it.${entry.variants.length > 1 ? ` Adopt uses the selected variant from ${choice?.harness}. Other variants stay unmanaged.` : ''}`}</DialogDescription>
+      <DialogContent finalFocus={() => needsConversion ? actionTrigger.current : reviewButton.current} busy={mutation.pending}><DialogHeader><DialogTitle>Fork {entry.name}?</DialogTitle>
+        <DialogDescription>Fork turns this Import into a Personal Skill in the Draft. It will no longer receive updates from its source.</DialogDescription>
       </DialogHeader><ErrorNotice error={mutation.error} /><DialogFooter>
         <Button variant="outline" disabled={mutation.pending} onClick={() => { mutation.reset(); setConfirmation(undefined); }}>Cancel</Button>
-        <ServerRequired needed={needsServer}><Button disabled={mutation.pending || needsServer} onClick={() => execute(confirmation?.editorId)}><Pending pending={mutation.pending}>
-          {entry.type === 'import' ? 'Fork' : adoptLabel}{confirmation?.editorId ? ' and open' : resuming ? '' : ' into Draft'}</Pending></Button></ServerRequired>
+        <Button disabled={mutation.pending} onClick={() => execute(confirmation?.editorId)}><Pending pending={mutation.pending}>Fork and open</Pending></Button>
       </DialogFooter></DialogContent>
     </Dialog>
   </>;
