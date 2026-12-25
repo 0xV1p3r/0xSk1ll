@@ -5,10 +5,30 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-25
+
+### Upgrading
+
+- Restart a running daemon after installing: `systemctl --user restart
+  sk1ll-daemon`. The local API's version is now 3, so the new `sk1ll` and app
+  don't work with a 0.3.0 daemon.
+- Upgrade the Server and every Machine. They still connect across 0.3.0 and
+  0.4.0, but **Where it's used** needs both sides on 0.4.0.
+- A standalone Machine's Assignment is now in
+  `~/.local/state/sk1ll/assignment.json`, so clearing caches can't turn skills
+  back on. The first start after upgrading moves an existing
+  `~/.cache/sk1ll/assignment.json` there, so disabled skills and rules stay off,
+  and keeps the old file as `assignment.json.migrated`. If the old file can't be
+  read, sk1ll stops with an error instead of enabling everything.
+- An import with an executable file shows as modified until
+  `sk1ll update <name> --force`, because a file's executable bit now counts as
+  content. Changing it updates copied skills.
 
 ### Added
 
+- Open a skill or rule in the app and expand **Where it's used** to see each
+  Machine's last sync, baseline, local changes and conflicts. The Fleet badge
+  counts Machines that need attention.
 - The app's command palette opens Skills and Rules by name and switches the
   theme. **Sync now** is in the header.
 - Ctrl/Cmd+Enter commits from the app's commit dialog.
@@ -16,6 +36,35 @@ break compatibility.
   changes in the Assignment matrix can be undone. Undo works from any screen.
 - The app asks before closing a window with unsaved edits, remembers its window
   size, and focuses the open window when you start it again.
+
+### Changed
+
+- The app opens on Library in both modes.
+- A design pass over the app: clearer layers and buttons in dark mode, a focus
+  ring that is visible in light mode, one look for destructive actions, wider
+  dialogs for reviewing diffs with their buttons always in view, and Assignment
+  log and Harness tables that fit the default window. A Harness's less common
+  actions are in its **…** menu.
+- Conflict diffs in the app show the harness's version as added (green) and the
+  Draft's as removed (red). The CLI's diff is unchanged.
+- In the app's Draft screen, one **Restore** button acts on the selected items.
+- Without an origin, a standalone Machine's app hides Push and Pull.
+- `sk1ll assign` fails for an item that isn't in the repo.
+- On a standalone Machine, an Assignment change that sets what is already there
+  does nothing, as at the Server. Setting a new-items default to its current
+  value no longer gives every item an explicit toggle.
+- The app names another config folder (Settings → Harnesses → **Add another
+  config folder**) as folders found in the environment are named:
+  `~/.Claude Work` is `claude-work`, not `claude_work`, and a taken name falls
+  back to `<preset>-2`.
+- Config folders found in the environment are resolved against the home of the
+  `sk1ll` command or app that saw them, and written as absolute paths, so a
+  daemon with another home reads the same ones. First-run setup adds the ones
+  you kept in one request and reports each; one you declined never blocks one
+  you kept. Nothing is added while a Harness rename is pending.
+- A new instance of a preset starts from the preset as the Machine has it,
+  including its subfolders, modes and formats.
+- The local API's `POST /imports/update` returns `updated` and `failed`.
 
 ### Fixed
 
@@ -55,59 +104,12 @@ break compatibility.
   systemd unit if the binary it names is gone and you haven't edited the unit.
 - The server's import check accepts a pin to an abbreviated commit, and an
   overlong duration setting is an error instead of wrapping around.
-
-### Changed
-
-- Conflict diffs in the app show the harness's version as added (green) and the
-  Draft's as removed (red). The CLI's diff is unchanged.
-- In the app's Draft screen, one **Restore** button acts on the selected items.
-- Without an origin, a standalone Machine's app hides Push and Pull.
-- A standalone Machine's Assignment is now in
-  `~/.local/state/sk1ll/assignment.json`, so clearing caches can't turn
-  skills back on. Move an existing `~/.cache/sk1ll/assignment.json` there with
-  no sk1ll process running, or everything is enabled again.
-- A file's executable bit counts as content: changing it updates copied
-  skills. An import with an executable file shows as modified until
-  `sk1ll update <name> --force`.
-- `sk1ll assign` fails for an item that isn't in the repo.
-- The local API's `POST /imports/update` returns `updated` and `failed`.
-
-- The desktop app opens on Library in both modes. Open a skill or rule and
-  expand **Where it’s used** to see each machine’s last sync, baseline,
-  local changes and conflicts. The Fleet badge counts machines needing attention.
-- A design pass over the app: clearer layers and buttons in dark mode, a focus
-  ring that is visible in light mode, one look for destructive actions, wider
-  dialogs for reviewing diffs with their buttons always in view, and Assignment
-  log and Harness tables that fit the default window. A Harness's less common
-  actions are in its **…** menu.
 - The app keeps the keyboard focus after an action removes the control that ran
   it, the command palette scrolls to the selected entry, results show above open
   dialogs, and failures stay until dismissed. **Rejoin in Settings** goes to the
   join code.
-- Refresh ignores stale replies. Searching the Assignment log from a later page
-  waits for the new query before resetting the page.
-
-- On a standalone Machine, an Assignment change that sets what is already
-  there does nothing, as it does at the Server: setting a new-items default to
-  its current value no longer gives every item an explicit toggle, and clearing
-  a toggle on a Harness without an entry no longer creates one.
-- The app suggests the name of another config folder (Settings → Harnesses →
-  **Add another config folder**) by the rule config folders found in the
-  environment are named by: `~/.Claude Work` is `claude-work`, not
-  `claude_work`, and a taken name falls back to `<preset>-2`.
-- The daemon derives the config directories found in the environment and the
-  preset instances `sk1ll harnesses add --preset --home` and the app add: the
-  `sk1ll` command and the app send it the variables they see (with `~`
-  expanded against their own home), and first-run setup adds the ones you
-  kept, as you saw them, in one request that reports each (one skipped for
-  what it overlaps too, as one refused); one you declined never blocks one you
-  kept, and nothing is added while a Harness rename is pending. A directory
-  found in the environment is written as its absolute path, so a daemon with
-  another home reads the same one. A new instance starts from its preset as
-  the Machine has it: a subfolder of the preset's home, however it is spelled
-  (`~/` or absolute), moved to its own, with its mode; a path that falls back
-  to the preset's layout takes the preset's format too. The local API's
-  version is 3: restart a running daemon after upgrading.
+- Refresh in the app ignores stale replies. Searching the Assignment log from a
+  later page waits for the new query before resetting the page.
 
 ## [0.3.0] - 2026-11-27
 
@@ -521,6 +523,7 @@ daemon and fleets; the CLI also builds elsewhere in standalone mode.
 - `--version` on every binary, `/healthz` and the app's Diagnostics name the
   release and the commit it was built from.
 
+[0.4.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/0xV1p3r/0xSk1ll/releases/tag/v0.1.0

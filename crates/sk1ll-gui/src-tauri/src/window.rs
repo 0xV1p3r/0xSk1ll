@@ -3,6 +3,7 @@
 //! The size is kept here rather than by tauri-plugin-window-state, which doesn't fit it to
 //! the monitor and saves the size with client-side decorations on Wayland, so the window
 //! would grow at every start.
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -106,7 +107,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
     let tracked = window.clone();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) {
-            // Not the event's own size, which includes client-side decorations.
+            // Not the event's own size, which includes client-side decorations (see `content_size`).
             let _ = observe(&tracked);
         }
     });
@@ -115,14 +116,29 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
 
 fn observe<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     let maximized = window.is_maximized()?;
-    let size = window.inner_size()?.to_logical::<u32>(window.scale_factor()?);
+    let size = content_size(window)?;
     if window.is_minimized()? || size.width == 0 || size.height == 0 {
         return Ok(());
     }
     let state = window.state::<Remembered>();
     let mut tracker = state.0.lock().unwrap_or_else(|e| e.into_inner());
-    tracker.observe(Size { width: size.width, height: size.height }, maximized);
+    tracker.observe(size, maximized);
     Ok(())
+}
+
+/// The size `inner_size` of the window builder sets. The window's own `inner_size` isn't that
+/// one with client-side decorations (Wayland): it includes the title bar and the shadow.
+#[cfg(target_os = "linux")]
+fn content_size<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<Size> {
+    use gtk::prelude::GtkWindowExt;
+    let (width, height) = window.gtk_window()?.size();
+    Ok(Size { width: width.max(0) as u32, height: height.max(0) as u32 })
+}
+
+#[cfg(not(target_os = "linux"))]
+fn content_size<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<Size> {
+    let size = window.inner_size()?.to_logical::<u32>(window.scale_factor()?);
+    Ok(Size { width: size.width, height: size.height })
 }
 
 /// Called as the app exits, also for the restart into an update.
@@ -149,9 +165,56 @@ fn monitor_area<R: Runtime>(app: &AppHandle<R>) -> Option<Size> {
     monitors.iter().map(area).min_by_key(|size| u64::from(size.width) * u64::from(size.height))
 }
 
-/// Brings the running window to the front, for a second launch.
-pub fn focus<R: Runtime>(app: &AppHandle<R>) {
+const TOKEN_ARGUMENT: &str = "--activation-token=";
+
+/// The arguments to start again with, so that a running app gets the launcher's activation
+/// token: Wayland lets a window come to the front only with one, the launcher puts it in the
+/// environment of the process it starts, and tauri-plugin-single-instance hands over only the
+/// arguments. `None` without a token, or if the arguments have one.
+pub fn arguments_with_token(args: &[OsString], token: Option<OsString>) -> Option<Vec<OsString>> {
+    let token = token.filter(|token| !token.is_empty())?;
+    if args.iter().any(|arg| arg.as_encoded_bytes().starts_with(TOKEN_ARGUMENT.as_bytes())) {
+        return None;
+    }
+    let mut argument = OsString::from(TOKEN_ARGUMENT);
+    argument.push(token);
+    Some(args.iter().cloned().chain([argument]).collect())
+}
+
+/// The activation token among a second launch's arguments.
+pub fn activation_token(args: &[String]) -> Option<&str> {
+    args.iter().find_map(|arg| arg.strip_prefix(TOKEN_ARGUMENT))
+}
+
+/// Replaces this process with itself, started with the launcher's activation token as an
+/// argument (see [`arguments_with_token`]). Returns if there is none to pass on. Call it
+/// first: GTK takes the token out of the environment.
+pub fn pass_on_activation_token() {
+    use std::os::unix::process::CommandExt;
+    let token = ["XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"].into_iter().find_map(std::env::var_os);
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if let (Some(args), Ok(exe)) = (arguments_with_token(&args, token), std::env::current_exe()) {
+        let error = std::process::Command::new(exe).args(args).exec();
+        eprintln!("sk1ll-gui: the activation token could not be passed on: {error}");
+    }
+}
+
+/// Brings the running window to the front, for a second launch with `args`.
+pub fn focus<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
     let Some(window) = app.get_webview_window(LABEL) else { return };
+    #[cfg(target_os = "linux")]
+    if let Some(token) = activation_token(args).map(str::to_owned) {
+        let window = window.clone();
+        // GTK uses the token for the window's next activation.
+        let _ = app.run_on_main_thread(move || {
+            use gtk::prelude::GtkWindowExt;
+            if let Ok(window) = window.gtk_window() {
+                window.set_startup_id(&token);
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = args;
     let _ = window.unminimize();
     let _ = window.show();
     let _ = window.set_focus();

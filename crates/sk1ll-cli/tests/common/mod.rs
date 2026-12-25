@@ -25,6 +25,14 @@ pub fn command_for(machine: &Machine, repo: &Path, socket: &Path, args: &[&str])
     command
 }
 
+/// Like [`command`], with the Assignment at its default place in the
+/// machine's `Home`, as is everything else in the state and cache directories.
+pub fn command_at_defaults(machine: &Machine, args: &[&str]) -> Command {
+    let mut command = command_for(machine, machine.repo.root(), &machine.no_daemon(), args);
+    command.env_remove("SK1LL_ASSIGNMENT");
+    command
+}
+
 pub fn run(machine: &Machine, args: &[&str]) -> Result<String, String> {
     outcome(command(machine, args).output().unwrap())
 }

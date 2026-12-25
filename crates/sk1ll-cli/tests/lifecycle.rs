@@ -4,7 +4,7 @@ use sk1ll_core::{Assignment, ItemRef};
 use sk1ll_testkit::{Machine, SkillsRepo, outcome, presets_off, text, write};
 use std::{fs, path::Path};
 
-use common::{command, failure, item_id, path, run, with_harnesses, with_pdf};
+use common::{command, command_at_defaults, failure, item_id, path, run, with_harnesses, with_pdf};
 
 /// A machine-local `assign` echoes each toggle as a fleet one does and says
 /// when it changed nothing; new defaults leave existing items as they are.
@@ -29,6 +29,108 @@ fn standalone_assign_echoes_toggles_and_defaults_preserve_existing_items() {
     run(&repo, &["assign", "h", "skill", "pdf", "off", "--default-skills", "on"]).unwrap();
     let a = Assignment::load(&repo.assignment()).unwrap();
     assert!(!a.skill_enabled("h", &pdf) && a.harness("h").new_skills_default);
+}
+
+/// sk1ll 0.3.0 kept the Assignment in the cache directory. The first engine
+/// that may write moves it before it reconciles, if the default place is in
+/// use and still free.
+#[test]
+fn an_assignment_from_0_3_0_is_moved_to_the_state_directory() {
+    const BROKEN: &str = "{ not json";
+    let chosen_default: &[&str] = &["--assignment", "DEFAULT"];
+    let (env, flag, xdg): (&[&str], &[&str], &[&str]) = (&["ENV"], &["--assignment", "CHOSEN"], &["DIRS"]);
+    // Old and new file (`off`/`on`: with pdf disabled/enabled), how the paths
+    // are chosen, whether pdf is placed (`None`: an error), whether the old file moves.
+    type Row<'a> = (&'a str, Option<&'a str>, Option<&'a str>, &'a [&'a str], Option<bool>, bool);
+    let rows: &[Row] = &[
+        ("upgrade", Some("off"), None, &[], Some(false), true),
+        ("own directories", Some("off"), None, xdg, Some(false), true),
+        ("nothing old", None, None, &[], Some(true), false),
+        ("new wins", Some("on"), Some("off"), &[], Some(false), true),
+        ("new wins over a broken old one", Some(BROKEN), Some("off"), &[], Some(false), true),
+        ("broken", Some(BROKEN), None, &[], None, false),
+        ("variable", Some("off"), None, env, Some(true), false),
+        ("option", Some("off"), None, flag, Some(true), false),
+        ("option naming the default", Some("off"), None, chosen_default, Some(true), false),
+    ];
+    for &(name, old, new, how, placed, moved) in rows {
+        let repo = with_pdf();
+        let pdf = item_id(&repo, ItemRef::Skill("pdf".into()));
+        let text = |what: &str| match what {
+            BROKEN => BROKEN.to_string(),
+            _ => {
+                let mut a = Assignment::default();
+                a.set_skill("h", &pdf, what == "on");
+                serde_json::to_string(&a).unwrap()
+            }
+        };
+        let own = how == ["DIRS"];
+        let (cache, state) = match own {
+            true => (repo.root().join("own-cache"), repo.root().join("own-state")),
+            false => (repo.home.cache_dir(), repo.home.state_dir()),
+        };
+        let (old_file, new_file) = (cache.join("assignment.json"), state.join("assignment.json"));
+        for (file, what) in [(&old_file, old), (&new_file, new)] {
+            what.into_iter().for_each(|what| write(file, &text(what)));
+        }
+        let run = |args: &[&str]| {
+            let mut command = command_at_defaults(&repo, args);
+            match how {
+                ["ENV"] => _ = command.env("SK1LL_ASSIGNMENT", repo.assignment()),
+                ["DIRS"] => _ = command.env("SK1LL_CACHE_DIR", &cache).env("SK1LL_STATE_DIR", &state),
+                ["--assignment", "DEFAULT"] => _ = command.arg("--assignment").arg(&new_file),
+                ["--assignment", _] => _ = command.arg("--assignment").arg(repo.assignment()),
+                _ => {}
+            }
+            outcome(command.output().unwrap())
+        };
+        let skill = repo.root().join("h/pdf");
+        let retired = cache.join("assignment.json.migrated");
+
+        // A preview reads the old file where it is, and moves nothing.
+        let preview = run(&["sync", "--dry-run"]);
+        assert_eq!(preview.as_ref().ok().map(|p| p.contains("pdf")), placed, "{name}: {preview:?}");
+        assert_eq!((old_file.exists(), new_file.exists()), (old.is_some(), new.is_some()), "{name}: preview");
+
+        let synced = run(&["sync"]);
+        let Some(placed) = placed else {
+            let error = synced.unwrap_err();
+            assert!(error.contains(path(&old_file)) && error.contains("fix or remove"), "{name}: {error}");
+            assert!(!skill.exists() && !new_file.exists() && old_file.exists(), "{name}");
+            continue;
+        };
+        synced.unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(skill.exists(), placed, "{name}");
+        assert_eq!((old_file.exists(), retired.exists()), (old.is_some() && !moved, moved), "{name}");
+        if moved {
+            assert_eq!(fs::read_to_string(&new_file).unwrap(), text(new.or(old).unwrap()), "{name}: exact bytes");
+            assert_eq!(fs::read_to_string(&retired).unwrap(), text(old.unwrap()), "{name}: the old one is kept");
+            // Deleting the file is a fresh start, not a way back to the old one.
+            fs::remove_file(&new_file).unwrap();
+            run(&["sync"]).unwrap();
+            assert!(skill.exists(), "{name}: the old toggles are gone for good");
+        }
+    }
+}
+
+/// Commands starting together after the upgrade take turns or are refused;
+/// none runs without the old toggles.
+#[test]
+fn engines_starting_together_move_the_old_assignment_once() {
+    let repo = with_pdf();
+    let mut assignment = Assignment::default();
+    assignment.set_skill("h", &item_id(&repo, ItemRef::Skill("pdf".into())), false);
+    assignment.save(&repo.home.cache_dir().join("assignment.json")).unwrap();
+    let pipe = std::process::Stdio::piped;
+    let started: Vec<_> =
+        (0..6).map(|_| command_at_defaults(&repo, &["sync"]).stdout(pipe()).stderr(pipe()).spawn().unwrap()).collect();
+    let ended: Vec<_> = started.into_iter().map(|child| outcome(child.wait_with_output().unwrap())).collect();
+    assert!(ended.iter().any(Result::is_ok), "{ended:?}");
+    for error in ended.into_iter().filter_map(Result::err) {
+        assert!(error.contains("another sk1ll process"), "{error}");
+    }
+    assert!(!repo.root().join("h/pdf").exists());
+    assert_eq!(Assignment::load(&repo.home.state_dir().join("assignment.json")).unwrap(), assignment);
 }
 
 /// A copy of a committed skill shares its Item ID; `repair-ids` gives

@@ -80,7 +80,7 @@ pnpm install
 pnpm tauri dev
 ```
 
-Set `SK1LL_DAEMON_SOCKET=/absolute/path/to/daemon.sock` to use a different daemon. The app runs once per socket: starting it again focuses the open window. It keeps the window's size in `~/.config/app.v1p3r.sk1ll.desktop/window.json`. Set `SK1LL_GUI_TRACE=1` to log command names and outcomes, without payloads.
+Set `SK1LL_DAEMON_SOCKET=/absolute/path/to/daemon.sock` to use a different daemon. The app runs once per socket: starting it again from the desktop's launcher focuses the open window. On Wayland, one started from a terminal may only mark the window as wanting attention, because the desktop lets a window come forward only for a launch it started. It keeps the window's size in `~/.config/app.v1p3r.sk1ll.desktop/window.json`. Set `SK1LL_GUI_TRACE=1` to log command names and outcomes, without payloads.
 
 To try it against a throwaway fleet, use `scripts/dev-fleet.sh --gui` (see [Development](development.md#isolated-dev-fleet)).
 

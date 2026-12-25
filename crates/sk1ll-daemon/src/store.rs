@@ -90,7 +90,12 @@ pub(crate) trait AssignmentStore: Send + Sync {
 }
 
 /// The store for `cfg`: the server's for a joined Machine, else the file.
-pub(crate) fn for_machine(cfg: &Config, joined: Option<&DaemonState>) -> Box<dyn AssignmentStore> {
+/// `old_file`: see [`LocalAssignment::old_file`].
+pub(crate) fn for_machine(
+    cfg: &Config,
+    joined: Option<&DaemonState>,
+    old_file: Option<PathBuf>,
+) -> Box<dyn AssignmentStore> {
     match joined {
         Some(state) => Box::new(ServerAssignment {
             snapshot: cfg.snapshot_path(),
@@ -99,6 +104,7 @@ pub(crate) fn for_machine(cfg: &Config, joined: Option<&DaemonState>) -> Box<dyn
         }),
         None => Box::new(LocalAssignment {
             file: cfg.assignment.clone(),
+            old_file,
             revisions: cfg.standalone_assignment_path(),
             machine_config: cfg.machine_config.clone(),
             state_dir: cfg.state_dir.clone(),
@@ -200,6 +206,9 @@ impl ServerAssignment {
 /// grows with every change the daemon sees; it never becomes fleet state.
 pub(crate) struct LocalAssignment {
     file: PathBuf,
+    /// For a read-only engine: where sk1ll 0.3.0 kept the file, read while
+    /// no engine has moved it yet ([`Assignment::move_from`]).
+    old_file: Option<PathBuf>,
     revisions: PathBuf,
     machine_config: PathBuf,
     /// sk1ll's state directory, where a pending Harness rename is kept.
@@ -307,7 +316,16 @@ impl LocalAssignment {
     pub(crate) fn observe(&self) -> Result<Observed> {
         let record = state::read_snapshot(&self.revisions)?;
         let recorded = state::parse_snapshot(&self.revisions, record.as_deref(), None)?;
-        let (file, assignment) = Assignment::observe(&self.file)?;
+        let (mut file, mut assignment) = Assignment::observe(&self.file)?;
+        if file.is_none()
+            && let Some(old) = &self.old_file
+        {
+            (file, assignment) = Assignment::observe(old)?;
+            if file.is_none() {
+                // Perhaps moved between the two looks.
+                (file, assignment) = Assignment::observe(&self.file)?;
+            }
+        }
         Ok(Observed { file, record, assignment, recorded })
     }
 

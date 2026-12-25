@@ -60,7 +60,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 
 use anyhow::Context;
-use sk1ll_core::{EngineLock, MachineConfig, Repo};
+use sk1ll_core::{Assignment, EngineLock, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentSnapshot, MachineReport};
 use tokio::sync::{Notify, broadcast, mpsc, watch};
 
@@ -272,7 +272,25 @@ impl Daemon {
                 }))
             }
         };
-        let store = crate::store::for_machine(&cfg, state.joined().ok());
+        // An Assignment file where sk1ll 0.3.0 kept it moves before anything
+        // reads it. A read-only engine moves nothing: its store reads it there.
+        let mut old_assignment = cfg.old_assignment_path();
+        if machine_lock.is_some()
+            && let Some(old) = old_assignment.take()
+            && let Err(e) = Assignment::move_from(&old, &cfg.assignment)
+        {
+            let e = anyhow::Error::new(e).context(format!(
+                "can't move the Assignment from {} to {}; fix or remove the old file",
+                old.display(),
+                cfg.assignment.display()
+            ));
+            // A joined Machine's file is only a mirror of its snapshot.
+            if standalone {
+                return Err(e);
+            }
+            tracing::warn!("{e:#}");
+        }
+        let store = crate::store::for_machine(&cfg, state.joined().ok(), old_assignment);
         let remote = crate::remote::for_machine(state.joined().ok());
         // Only an engine that holds the machine lock records what it loads,
         // and only what changed (see `AssignmentStore::settle`).
