@@ -6,75 +6,110 @@
 </p>
 
 <p align="center">
-  One git repo for your agent skills and instructions, synced into every harness on every machine.
+  <strong>One Git repo for your coding agents’ skills and instructions.</strong>
 </p>
 
----
+<p align="center">
+  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="docs/cli.md">CLI reference</a> · <a href="docs/fleet.md">Self-hosting</a>
+</p>
 
-Keep your **skills** (`SKILL.md` folders, your own or imported from GitHub) and **rules** (instructions such as "use Conventional Commits") in one repo. `sk1ll sync` puts them into each agent tool on the machine: Claude Code, Codex, OpenCode, Gemini, GitHub Copilot, Cursor, Amp, Kiro, Cline, Roo Code or any folder you choose.
+Write a code review skill once and use it in both Claude Code and Codex. Keep your deployment skill in Codex on your workstation. **0xSk1ll** lets you choose which skills and rules each tool gets on each machine.
 
-sk1ll only touches files it placed. If you edit one inside a tool, it reports a conflict and leaves your edit alone.
+Use the Linux desktop app or the `sk1ll` CLI. Everything runs locally on one machine. To sync several machines, you can [host your own server](docs/fleet.md).
 
-With several machines, a self-hosted server holds the repo and each machine's choices, and every machine picks up a push within seconds.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/library-dark.png">
+  <img src="assets/library-light.png" alt="The Library shows code-review enabled in Claude Code and Codex, and deploy enabled only in Codex.">
+</picture>
 
 ## Install
 
-You need Git 2.40 or newer on `PATH`. Download the latest version from the [releases page](https://github.com/0xV1p3r/0xSk1ll/releases):
+You need **Linux** and **Git 2.40 or newer** on your `PATH`. Choose a [release download](https://github.com/0xV1p3r/0xSk1ll/releases/latest) for your machine.
 
-| System | Download |
+| Linux system | Download | Includes |
+| --- | --- | --- |
+| Debian or Ubuntu (x86_64) | `0xSk1ll_<version>_amd64.deb` | Desktop app and CLI |
+| x86_64 | `sk1ll-<version>-x86_64-linux.tar.gz` | Desktop app, CLI and server |
+| ARM64 | `sk1ll-<version>-aarch64-linux.tar.gz` | CLI and server |
+
+Download `SHA256SUMS` to the same directory and run `sha256sum --check --ignore-missing SHA256SUMS` to verify the package.
+
+- **Debian package** — Run `sudo apt install ./0xSk1ll_<version>_amd64.deb` with the downloaded filename.
+- **Archive** — Extract it and copy the binaries you want to `~/.local/bin`. The desktop app needs GTK 3 and WebKitGTK 4.1.
+- **CLI from source** — Run `cargo install --path crates/sk1ll-cli` from this checkout.
+
+## Quick start
+
+Open the desktop app or run `sk1ll setup`. Choose a standalone repo, select your tools and start the background daemon.
+
+### Share a rule across tools
+
+A **rule** is a Markdown file with instructions for your agents. Create one for commit messages and open it in your editor.
+
+```sh
+sk1ll new rule commits
+sk1ll edit commits
+```
+
+Below the closing `---`, add **Use Conventional Commits.** Save and close the editor, then run `sk1ll status`.
+
+With Claude Code and Codex enabled, the daemon writes the same rule to two places.
+
+| Tool | Where the rule appears |
 | --- | --- |
-| Debian, Ubuntu | `0xSk1ll_<version>_amd64.deb` (desktop app and CLI), then `sudo apt install ./0xSk1ll_<version>_amd64.deb`. Needs GTK 3 and WebKitGTK 4.1. |
-| Other Linux (x86_64) | `sk1ll-<version>-x86_64-linux.tar.gz`: the CLI `sk1ll`, the app `sk1ll-gui` and the server. Copy the binaries to `~/.local/bin`. |
-| Linux (ARM) | `sk1ll-<version>-aarch64-linux.tar.gz`: CLI and server, no app. |
+| Claude Code | A separate file at `~/.claude/rules/commits.md` |
+| Codex | A managed block in `~/.codex/AGENTS.md` |
 
-`SHA256SUMS` on the release page lists the checksums. Check a download with `sha256sum --check --ignore-missing SHA256SUMS`.
+Edit the rule with `sk1ll edit commits` to update both. If you edit the managed block directly, 0xSk1ll leaves your change in place and reports it in `sk1ll conflicts`.
 
-To build from source, run `cargo install --path crates/sk1ll-cli`. sk1ll needs Linux; macOS and Windows are not supported.
+### Add a skill
 
-## First run
-
-Run `sk1ll setup`, or open the desktop app, which shows the same steps. It creates your repo (or joins an existing fleet), picks the tools to sync into and starts the background daemon.
-
-Then add skills and sync:
+A **skill** is a folder containing a `SKILL.md` file. Write your own with `sk1ll new skill code-review`, or add one from GitHub. This [example skill](skills/sk1ll/SKILL.md) teaches your agents to manage skills and rules with the CLI.
 
 ```sh
-sk1ll add https://github.com/owner/repo/tree/main/skills/pdf   # import a skill
-sk1ll new rule commits                                         # write your own rule
-sk1ll sync --dry-run                                           # see what would change
-sk1ll sync                                                     # place everything
+sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll
+sk1ll list
 ```
 
-Add the [sk1ll skill](skills/sk1ll/SKILL.md) (`sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll`) and your agents can run these commands for you.
+Imports are pinned to a Git commit. Preview upstream changes with `sk1ll update <name> --dry-run` and apply them with `sk1ll update <name>`.
 
-Changes you make are a **draft** on this machine until you commit and push them. `sk1ll draft` lists them, and `sk1ll commit --all --push` shares them with your other machines.
+## Supported tools
 
-## Several machines
+| What syncs | Tools |
+| --- | --- |
+| Skills and rules | Claude Code, Codex, OpenCode, Gemini, GitHub Copilot, Amp, Kiro |
+| Skills only | Cursor, Cline, Roo Code |
 
-Run the server with Docker (`ghcr.io/0xv1p3r/sk1ll-server`), then join each machine with a code from `sk1ll fleet invite`:
+Run `sk1ll harnesses --all` to see available tools. A **harness** is a configured tool on this machine. You can also [use custom folders or multiple configurations of the same tool](docs/configuration.md).
+
+## Sync across machines
+
+A **fleet** is a group of machines sharing one repo. [Deploy the server with Docker and connect your first machine](docs/fleet.md), then run `sk1ll fleet invite` there. Run the printed join command on the next machine.
+
+Try changes locally before sharing them. Your tools use your **draft** right away. When you're ready, review it and push the changes you want to share.
 
 ```sh
-sk1ll join https://sk1ll.example.com <code>
+sk1ll draft
+sk1ll diff commits
+sk1ll commit commits --push
 ```
 
-The desktop app shows every machine and lets you turn each skill and rule on or off per tool and per machine. See [Running a fleet](docs/fleet.md).
+The server tells the other machines to pull. Each machine keeps its own choices about which tools get the rule. You can change those choices in the desktop app’s **Assignment matrix**.
 
 ## Updates
 
-- **Desktop app (`.deb`):** checks GitHub for a new version at startup and updates itself. Settings → App updates turns this off.
-- **CLI:** `sk1ll status` says when a newer release is out. Set `SK1LL_NO_UPDATE_CHECK=1` to turn that off.
-- **Imported skills:** `sk1ll update` fetches upstream changes. Preview one with `sk1ll update <name> --dry-run`.
+The desktop app installed from the Debian package checks for updates at startup. Turn this off in **Settings → App updates**. The CLI reports new releases in `sk1ll status` unless you set `SK1LL_NO_UPDATE_CHECK=1`.
 
-Upgrade the server and all machines to the same release. See [CHANGELOG.md](CHANGELOG.md) for what changed.
+Keep the server and all machines on the same release. See the [changelog](CHANGELOG.md) for what changed.
 
 ## Documentation
 
-- [Using the CLI](docs/cli.md): the repo layout, drafts and pulls, and every command.
-- [Configuration](docs/configuration.md): tools, `machine.toml`, rules and assignment.
-- [Running a fleet](docs/fleet.md): the server, joining machines and the daemon.
-- [Desktop app](docs/gui.md): its screens and updates.
-- [Known limitations](docs/known-limitations.md): edge cases sync's safety guarantees don't cover.
-- [Development](docs/development.md): building, checks and releases. Also the [Skills API](docs/skills-api.md), [glossary](GLOSSARY.md) and [decision records](docs/adr/).
+- [CLI reference](docs/cli.md) covers the repo layout, commands, drafts and conflict resolution.
+- [Configuration](docs/configuration.md) lists tool paths, presets and assignment options.
+- [Desktop app](docs/gui.md) and [fleet setup](docs/fleet.md) cover managing several machines.
+- [Known limitations](docs/known-limitations.md) explains the edge cases around sync and recovery.
+- [Development](docs/development.md), [Skills API](docs/skills-api.md), [glossary](GLOSSARY.md) and [decision records](docs/adr/) cover the project internals.
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE)
