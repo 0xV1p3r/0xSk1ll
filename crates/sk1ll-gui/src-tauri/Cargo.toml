@@ -26,6 +26,10 @@ tauri-plugin-updater = "2.14"
 tokio = { version = "1", features = ["time", "macros", "sync"] }
 tauri-plugin-dialog = "2"
 
+# The version tauri uses: the window's own GTK calls (src/window.rs).
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
 [dev-dependencies]
 sk1ll-testkit.workspace = true
 axum = "0.8"

@@ -12,6 +12,7 @@ use sk1ll_daemon::client::Client;
 use tauri::{Emitter, Manager, RunEvent};
 
 pub fn run() {
+    window::pass_on_activation_token();
     let client = Client::default_socket().expect("cannot determine the Daemon socket");
     eprintln!("sk1ll-gui: Daemon socket {}", client.socket().display());
     let context = tauri::generate_context!();
@@ -22,7 +23,7 @@ pub fn run() {
         .plugin(
             tauri_plugin_single_instance::Builder::new()
                 .dbus_id(instance)
-                .callback(|app, _args, _cwd| window::focus(app))
+                .callback(|app, args, _cwd| window::focus(app, &args))
                 .build(),
         )
         // Used only by the `pick_folder` command; the webview has no dialog permission.

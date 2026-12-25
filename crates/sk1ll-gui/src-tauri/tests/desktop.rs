@@ -631,6 +631,24 @@ fn window_size_is_remembered_and_fits_the_monitor() {
 }
 
 #[test]
+fn a_second_launch_passes_on_the_launchers_activation_token() {
+    use sk1ll_gui::window::{activation_token, arguments_with_token};
+    let os = |args: &[&str]| args.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+    for (args, token, expected) in [
+        (&["--x"][..], Some("abc_TIME1"), Some(&["--x", "--activation-token=abc_TIME1"][..])),
+        (&[], None, None),
+        (&[], Some(""), None),
+        // Started again already: never a second time.
+        (&["--activation-token=old"], Some("abc"), None),
+    ] {
+        assert_eq!(arguments_with_token(&os(args), token.map(Into::into)), expected.map(os));
+    }
+    let received = ["sk1ll-gui", "--activation-token=abc_TIME1"].map(String::from);
+    assert_eq!(activation_token(&received), Some("abc_TIME1"));
+    assert_eq!(activation_token(&received[..1]), None);
+}
+
+#[test]
 fn each_daemon_socket_has_its_own_app_instance() {
     let id = |socket: &str| instance_id("app.example", Path::new(socket));
     assert_eq!(id("/run/user/1000/sk1ll/daemon.sock"), id("/run/user/1000/sk1ll/daemon.sock"));
