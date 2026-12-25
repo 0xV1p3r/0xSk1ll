@@ -15,15 +15,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  server-image:
-    runs-on: ubuntu-24.04
+  # Each platform builds on its own runner and is pushed without a tag; the
+  # server-image job then tags them together as one image.
+  build:
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write # push the image to GHCR
-      id-token: write # sign the provenance attestation
-      attestations: write # store it
-      artifact-metadata: write # record the image the attestation is for
+    outputs:
+      amd64: ${{ steps.digest.outputs.amd64 }}
+      arm64: ${{ steps.digest.outputs.arm64 }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -36,17 +45,11 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Tags
-        id: tags
-        env:
-          PRERELEASE: ${{ github.event.release.prerelease }}
+      - name: Image name and commit
+        id: image
         run: |
-          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sk1ll-server
-          tags="$image:${GITHUB_REF_NAME#v}"
-          [[ "$PRERELEASE" == true ]] || tags="$tags,$image:latest"
           {
-            echo "image=$image"
-            echo "tags=$tags"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sk1ll-server"
             echo "commit=${GITHUB_SHA::10}"
           } >> "$GITHUB_OUTPUT"
       # No build cache, for the reason in release.yml.
@@ -55,14 +58,56 @@ jobs:
         with:
           context: .
           file: Dockerfile.server
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.tags.outputs.tags }}
-          build-args: SK1LL_COMMIT=${{ steps.tags.outputs.commit }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ steps.image.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          build-args: SK1LL_COMMIT=${{ steps.image.outputs.commit }}
+      - name: Digest
+        id: digest
+        env:
+          ARCH: ${{ matrix.arch }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: echo "$ARCH=$DIGEST" >> "$GITHUB_OUTPUT"
+
+  server-image:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write # push the tags to GHCR
+      id-token: write # sign the provenance attestation
+      attestations: write # store it
+      artifact-metadata: write # record the image the attestation is for
+    steps:
+      - uses: docker/setup-buildx-action@v4.4.1
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tag both platforms as one image
+        id: tag
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
+          AMD64: ${{ needs.build.outputs.amd64 }}
+          ARM64: ${{ needs.build.outputs.arm64 }}
+        run: |
+          [[ -n $AMD64 && -n $ARM64 ]] || { echo "a platform's digest is missing" >&2; exit 1; }
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/sk1ll-server
+          version="$image:${GITHUB_REF_NAME#v}"
+          tags=(--tag "$version")
+          [[ "$PRERELEASE" == true ]] || tags+=(--tag "$image:latest")
+          docker buildx imagetools create "${tags[@]}" "$image@$AMD64" "$image@$ARM64"
+          digest=$(docker buildx imagetools inspect "$version" --format '{{json .Manifest}}' | jq -r .digest)
+          [[ $digest == sha256:* ]] || { echo "no digest for $version" >&2; exit 1; }
+          {
+            echo "image=$image"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
       # Checked with `gh attestation verify oci://<image>:<tag> --repo 0xV1p3r/0xSk1ll`.
       - uses: actions/attest@v4.2.2
         if: ${{ !github.event.repository.private }}
         with:
-          subject-name: ${{ steps.tags.outputs.image }}
-          subject-digest: ${{ steps.build.outputs.digest }}
+          subject-name: ${{ steps.tag.outputs.image }}
+          subject-digest: ${{ steps.tag.outputs.digest }}
           push-to-registry: true

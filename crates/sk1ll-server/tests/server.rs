@@ -19,6 +19,7 @@ use sk1ll_testkit::{
     server::{ADMIN, Server},
     write,
 };
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest};
 
 /// Reported harnesses of these names, each the preset of its name.
@@ -1603,6 +1604,23 @@ async fn stalled_upload_does_not_block_the_next_push() {
     .await;
 }
 
+/// A reverse proxy may stop forwarding a request once its response starts,
+/// so a push must not be answered before its whole body has arrived.
+#[tokio::test]
+async fn a_push_is_answered_only_after_its_whole_body() {
+    let server = start().await;
+    let token = server.join("writer", &[]).await;
+    let mut tcp = open_receive_pack(&server, &token, "Content-Length: 4").await;
+    // `0000` is the empty request git probes with before a chunked push.
+    tcp.write_all(b"00").await.unwrap();
+    let mut status = [0; 12];
+    let early = tokio::time::timeout(Duration::from_secs(1), tcp.peek(&mut status)).await;
+    assert!(early.is_err(), "answered before the body was complete");
+    tcp.write_all(b"00").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut status)).await.unwrap().unwrap();
+    assert_eq!(&status, b"HTTP/1.1 200");
+}
+
 #[tokio::test]
 async fn failed_join_attempts_are_limited_and_successful_joins_are_not() {
     let server = start_with(|c| {
@@ -1650,21 +1668,29 @@ async fn pushes_over_the_size_limit_are_refused() {
     git(&repo, &["commit", "--quiet", "-m", "big"]);
     let out = push_main(&repo).output().await.unwrap();
     assert!(!out.status.success(), "an oversized push landed");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("maximum allowed size"), "the client wasn't told why: {stderr}");
     let fleet: FleetView = server.get_json(&token, "/fleet").await;
     assert_eq!(fleet.baseline.as_deref(), Some(head.as_str()));
 
-    // A declared body over the limit is refused before git runs.
-    let body = vec![0u8; (LIMIT + (1 << 20) + 1) as usize];
-    let resp = server
-        .http()
-        .post(format!("http://127.0.0.1:{}/git/repo.git/git-receive-pack", server.port()))
-        .basic_auth("ws", Some(&token))
-        .header("content-type", "application/x-git-receive-pack-request")
-        .body(body)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    // A declared body over the limit is refused before any of it is sent.
+    let mut status = [0; 12];
+    let declared = format!("Content-Length: {}", LIMIT + (1 << 20) + 1);
+    let mut tcp = open_receive_pack(&server, &token, &declared).await;
+    tokio::time::timeout(Duration::from_secs(5), tcp.read_exact(&mut status)).await.unwrap().unwrap();
+    assert_eq!(&status, b"HTTP/1.1 413");
+
+    // So is an undeclared (chunked) one, once that much has arrived.
+    let mut tcp = open_receive_pack(&server, &token, "Transfer-Encoding: chunked").await;
+    let chunk = [format!("{:x}\r\n", 64 << 10).into_bytes(), vec![0; 64 << 10], b"\r\n".to_vec()].concat();
+    let (mut answer, mut request) = tcp.split();
+    let send = async { while request.write_all(&chunk).await.is_ok() {} };
+    tokio::select! {
+        read = answer.read_exact(&mut status) => drop(read.unwrap()),
+        () = async { send.await; std::future::pending().await } => {}
+        () = tokio::time::sleep(Duration::from_secs(10)) => panic!("no answer to an oversized chunked push"),
+    }
+    assert_eq!(&status, b"HTTP/1.1 413");
 
     // Smaller pushes still work.
     git(&repo, &["reset", "--quiet", "--hard", "HEAD~1"]);
@@ -1713,7 +1739,6 @@ async fn websocket_upgrade_alone_does_not_refresh_last_seen() {
 async fn push_timeout_runs_follow_up(hook_body: &str, idle: Duration, max: Duration) {
     use base64::Engine;
     use std::os::unix::fs::PermissionsExt;
-    use tokio::io::AsyncWriteExt;
 
     let server = start_with(move |c| {
         c.push_idle = idle;
@@ -2369,16 +2394,24 @@ async fn materializing_defaults_and_undo_read_the_current_baseline() {
     assert!(!undo.assignment.harness("claude").new_rules_default);
 }
 
-/// Hyper only sends 100 Continue once receive-pack owns the push lock and polls the body.
-async fn hold_receive_pack(server: &TestServer, token: &str) -> tokio::net::TcpStream {
+/// A connection that has sent a receive-pack request's headers, `framing`
+/// among them, and none of its body.
+async fn open_receive_pack(server: &TestServer, token: &str, framing: &str) -> tokio::net::TcpStream {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
     let mut tcp = tokio::net::TcpStream::connect(("127.0.0.1", server.port())).await.unwrap();
     let auth = STANDARD.encode(format!("writer:{token}"));
     tcp.write_all(format!(
-        "POST /git/repo.git/git-receive-pack HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {auth}\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 100\r\nExpect: 100-continue\r\n\r\n"
+        "POST /git/repo.git/git-receive-pack HTTP/1.1\r\nHost: localhost\r\nAuthorization: Basic {auth}\r\nContent-Type: application/x-git-receive-pack-request\r\n{framing}\r\n\r\n"
     ).as_bytes()).await.unwrap();
+    tcp
+}
+
+/// Hyper only sends 100 Continue once receive-pack owns the push lock and polls the body.
+async fn hold_receive_pack(server: &TestServer, token: &str) -> tokio::net::TcpStream {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let mut tcp = open_receive_pack(server, token, "Content-Length: 100\r\nExpect: 100-continue").await;
     let mut line = String::new();
     tokio::time::timeout(Duration::from_secs(5), BufReader::new(&mut tcp).read_line(&mut line)).await.unwrap().unwrap();
     assert!(line.starts_with("HTTP/1.1 100"), "{line}");
@@ -2668,7 +2701,7 @@ async fn a_push_queued_behind_a_removal_checks_registration_again() {
 }
 
 #[tokio::test]
-async fn a_database_reopens_current_data_and_resets_an_old_schema() {
+async fn a_database_reopens_current_data_and_refuses_an_unknown_schema() {
     let mut server = start().await;
     let token = server.join("writer", &["claude"]).await;
     let updated = server.put_assignment(&token, "writer", json!([skill_toggle("pdf", true)])).await;
@@ -2679,13 +2712,20 @@ async fn a_database_reopens_current_data_and_resets_an_old_schema() {
     server.stop();
     let db = rusqlite::Connection::open(server.data().join("server.db")).unwrap();
     assert_eq!(db.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0)).unwrap(), 7);
-    db.pragma_update(None, "user_version", 5).unwrap();
+    // An older release's schema, and a newer one's after a rollback.
+    for version in [3, 8] {
+        db.pragma_update(None, "user_version", version).unwrap();
+        let err = sk1ll_server::Server::open(Config::new(server.data())).await.err().expect("must refuse to start");
+        assert!(format!("{err:#}").contains(&format!("schema version {version}")), "{err:#}");
+    }
+    // Nothing was lost: back on a release that knows the schema, all is there.
+    db.pragma_update(None, "user_version", 7).unwrap();
     drop(db);
     server.restart().await;
     assert_eq!(server.head(), head);
-    assert_eq!(server.get_as(&token, "/machines/writer/assignment").await.status(), StatusCode::UNAUTHORIZED);
-    assert!(server.get::<FleetView>("/fleet").await.machines.is_empty());
-    assert!(server.get::<Vec<LogEntry>>("/log").await.is_empty());
+    assert_eq!(server.get_as(&token, "/machines/writer/assignment").await.status(), StatusCode::OK);
+    assert_eq!(server.get::<AssignmentSnapshot>("/machines/writer/assignment").await.assignment, updated.assignment);
+    assert_eq!(server.get::<Vec<LogEntry>>("/log?author=writer").await, updated.entries);
 }
 
 #[tokio::test]

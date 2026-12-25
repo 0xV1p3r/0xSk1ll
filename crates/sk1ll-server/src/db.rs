@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use anyhow::Context;
+use anyhow::{Context, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use sk1ll_proto::{
     Assignment, AssignmentSnapshot, ItemId, LogCause, LogEntry, LogFacets, LogQuery, MachineReport, Scope, ToggleKind,
@@ -12,8 +12,8 @@ use sk1ll_proto::{
 
 use crate::error::Result;
 
-/// The schema's `user_version`. A database at another version is replaced,
-/// not migrated: its machines have to join again.
+/// The schema's `user_version`. A release that changes [`SCHEMA`] raises it
+/// and teaches [`prepare`] to migrate the version before it.
 const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
@@ -71,24 +71,29 @@ pub fn open(path: &Path) -> anyhow::Result<Connection> {
     let mut conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    create(&mut conn)?;
+    prepare(&mut conn).with_context(|| format!("preparing {}", path.display()))?;
     Ok(conn)
 }
 
-/// Creates the schema, replacing a database at another version.
-fn create(conn: &mut Connection) -> rusqlite::Result<()> {
+/// Creates the schema in a new database. One at a version this release
+/// doesn't know (a newer release's after a rollback, or 0.1.0's) is refused
+/// and left as it is: it holds every machine's token and assignment.
+fn prepare(conn: &mut Connection) -> anyhow::Result<()> {
     let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    if version == SCHEMA_VERSION {
-        return Ok(());
+    match version {
+        SCHEMA_VERSION => Ok(()),
+        0 => {
+            let tx = conn.transaction()?;
+            tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+            Ok(tx.commit()?)
+        }
+        _ => bail!(
+            "the database has schema version {version}, but this release needs {SCHEMA_VERSION}; nothing was changed. \
+             Run the release that wrote it, or move server.db (with any server.db-wal and server.db-shm) away to \
+             start with an empty fleet, which every machine has to join again"
+        ),
     }
-    if version != 0 {
-        tracing::warn!("server.db has schema version {version}; replacing it: every machine has to join again");
-    }
-    let tx = conn.transaction()?;
-    tx.execute_batch("DROP TABLE IF EXISTS machines; DROP TABLE IF EXISTS join_codes; DROP TABLE IF EXISTS log; DROP TABLE IF EXISTS counters; DROP TABLE IF EXISTS harness_renames;")?;
-    tx.execute_batch(SCHEMA)?;
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-    tx.commit()
 }
 
 pub struct MachineRecord {
