@@ -13,17 +13,20 @@ import type { HarnessChange, HarnessChoice } from './types';
 // Same rule as sk1ll-core's check_name, as in the Harness dialog.
 const namePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 
+// What the form held, so a rejected preview can lead back to it.
+export interface InstanceForm { home: string; name: string; named: boolean; copy: boolean }
+
 // Asks for the folder and a name (the Daemon suggests one from the folder), and whether to start from the preset's
 // Assignment. The Daemon derives the instance from the preset as this Machine has it when it previews the change.
-export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
-  preset: HarnessChoice; taken: string[]; onClose: () => void;
-  onSubmit: (change: HarnessChange, copyAssignmentFrom?: string) => void;
+export function InstanceDialog({ preset, initial, taken, onClose, onSubmit }: {
+  preset: HarnessChoice; initial?: InstanceForm; taken: string[]; onClose: () => void;
+  onSubmit: (change: HarnessChange, form: InstanceForm) => void;
 }) {
-  const [home, setHome] = useState('');
-  const [name, setName] = useState('');
-  const [named, setNamed] = useState(false);
+  const [home, setHome] = useState(initial?.home ?? '');
+  const [name, setName] = useState(initial?.name ?? '');
+  const [named, setNamed] = useState(initial?.named ?? false);
   // Only a preset that is on has an Assignment to start from; one that is off would copy all off.
-  const [copy, setCopy] = useState(preset.enabled);
+  const [copy, setCopy] = useState(initial?.copy ?? preset.enabled);
   const [error, setError] = useState('');
   const kind = preset.harness.kind ?? preset.name;
   const tool = toolName(kind);
@@ -56,14 +59,14 @@ export function InstanceDialog({ preset, taken, onClose, onSubmit }: {
     if (taken.includes(name)) return setError(`${name} already exists; choose another name.`);
     if (suggesting) return;
     // The Daemon starts it from the preset as this Machine has it: its paths in the preset's folder move to this one.
-    onSubmit({ op: 'add', name, preset: kind, home: folder }, copy ? preset.name : undefined);
+    onSubmit({ op: 'add', name, preset: kind, home: folder }, { home, name, named, copy });
   };
   const { close, ...exit } = useDialogExit(onClose);
   return <Dialog {...exit} onOpenChange={next => { if (!next) close(); }}>
     <DialogContent><DialogHeader><DialogTitle>Add another {tool} config folder</DialogTitle>
       <DialogDescription>Another config folder of {tool}, for a second account say, is a Harness of its own with {preset.name}'s settings under that folder. It is saved in machine.toml; the next step shows what sync will do.</DialogDescription></DialogHeader>
       <form onSubmit={e => { e.preventDefault(); submit(); }}><FieldGroup>
-        <Field><FieldLabel htmlFor="instance-home">Config folder</FieldLabel><div className="flex gap-2"><Input id="instance-home" required value={home} onChange={e => changeHome(e.target.value)} placeholder={`${preset.harness.home ?? '~/.tool'}_2`} aria-describedby="instance-home-hint" />
+        <Field><FieldLabel htmlFor="instance-home">Config folder</FieldLabel><div className="flex gap-2"><Input id="instance-home" className="font-mono" required value={home} onChange={e => changeHome(e.target.value)} placeholder={`${preset.harness.home ?? '~/.tool'}_2`} aria-describedby="instance-home-hint" />
             <Button type="button" variant="outline" disabled={browsing} onClick={browse}><FolderOpen data-icon="inline-start" />Browse…</Button></div>
           <FieldDescription id="instance-home-hint">Choose it with Browse… or type it, absolute or starting with ~/: the folder the tool runs with{preset.name === 'claude' ? ' (CLAUDE_CONFIG_DIR)' : preset.name === 'codex' ? ' (CODEX_HOME)' : preset.name === 'copilot' ? ' (COPILOT_HOME)' : ''}.</FieldDescription></Field>
         <Field><FieldLabel htmlFor="instance-name">Name</FieldLabel><Input id="instance-name" required value={name} onChange={e => { asked.current++; setSuggesting(false); setName(e.target.value); setNamed(true); }} placeholder={`${preset.name}_2`} /></Field>

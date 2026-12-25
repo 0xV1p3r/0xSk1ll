@@ -20,7 +20,7 @@ const serverUpgrade = (version: string) => `SK1LL_SERVER_VERSION=${version} dock
 // The header's version warnings. `update`: what this app offers to update itself, when it can.
 export function VersionNotices({ status, app, update }: { status: StatusView; app: string; update?: ReactNode }) {
   const [hidden, setHidden] = useState(dismissed);
-  const restart = useMutation();
+  const restart = useMutation(undefined, 'Daemon not restarted');
   const notices = versionNotices(status, app).filter(n => n.kind !== 'server-older' || !hidden.includes(n.server));
   const dismiss = (server: string) => {
     const next = [...hidden, server];
@@ -33,7 +33,7 @@ export function VersionNotices({ status, app, update }: { status: StatusView; ap
         const machine = status.version?.split(' ')[0] ?? '';
         return <Notice key={notice.kind} title="Server is out of date" tone="destructive">
           The Server runs {notice.server ? `sk1ll ${notice.server}` : 'an older release'} and can't talk to this Machine{machine && ` (${machine})`}. The Daemon works from its cached Assignment and keeps reconnecting until the Server is upgraded.
-          {machine && <div className="mt-2"><p className="mb-1">On the Server host, in the 0xSk1ll checkout:</p><CopyCommand command={serverUpgrade(machine)} /></div>}
+          {machine && <div><p className="mb-1">On the Server host, in the 0xSk1ll checkout:</p><CopyCommand command={serverUpgrade(machine)} /></div>}
         </Notice>;
       }
       case 'app-incompatible':
@@ -51,7 +51,7 @@ export function VersionNotices({ status, app, update }: { status: StatusView; ap
           <TriangleAlert /><AlertTitle>The Server runs an older release</AlertTitle>
           <AlertDescription className="min-w-0">
             The Server runs sk1ll {notice.server} and this Machine {notice.machine}. They still work together; upgrade the Server to get its fixes.
-            <div className="mt-2 w-full"><CopyCommand command={serverUpgrade(notice.machine)} /></div>
+            <div className="w-full"><CopyCommand command={serverUpgrade(notice.machine)} /></div>
           </AlertDescription>
           <Button variant="ghost" size="icon" className="absolute top-1.5 right-1.5 size-7" aria-label={`Dismiss for Server ${notice.server}`} onClick={() => dismiss(notice.server)}><X /></Button>
         </Alert>;
@@ -60,7 +60,7 @@ export function VersionNotices({ status, app, update }: { status: StatusView; ap
           <TriangleAlert /><AlertTitle>The Daemon still runs {notice.daemon}</AlertTitle>
           <AlertDescription className="min-w-0">
             This app is {notice.app}. Restart the Daemon so it runs the same release.
-            <div className="mt-2"><Button variant="outline" size="sm" disabled={restart.pending} onClick={() => void restart.run(api.restartDaemon)}><Pending pending={restart.pending}>Restart daemon</Pending></Button></div>
+            <div><Button variant="outline" size="sm" disabled={restart.pending} onClick={() => void restart.run(api.restartDaemon)}><Pending pending={restart.pending}>Restart daemon</Pending></Button></div>
             <ErrorNotice error={restart.error && `${restart.error}. If you started the Daemon in a terminal, stop it there and run sk1ll daemon again.`} />
           </AlertDescription>
         </Alert>;

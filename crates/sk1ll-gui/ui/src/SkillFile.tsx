@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { parseDocument } from 'yaml';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Field, FieldLabel } from '@/components/ui/field';
-import { api, errorStatus } from './api';
+import { api, errorMessage, errorStatus } from './api';
 import { useMutation } from './hooks';
 import { toast } from './toast';
-import { Details, DiffView, ErrorNotice, Notice } from './shared';
+import { Details, DiffView, ErrorNotice, Notice, Pending, Segmented } from './shared';
 import { unifiedDiff } from './textDiff';
 import type { ContentQuery, FileContent } from './types';
 
@@ -30,22 +30,30 @@ export function canLeaveFile(state: FileEditState) {
   return state === 'clean' || (state === 'dirty' && window.confirm('Discard unsaved changes?'));
 }
 
+// The other files of the item a file belongs to, for the links between them.
+export type FileLinks = { has: (path: string) => boolean; open: (path: string) => void };
+
 type FileEditorProps = {
   query: ContentQuery;
   writable: boolean;
+  /** The item was renamed or deleted, so there is nowhere to save to. */
+  missing: boolean;
+  /** Why nothing can be saved right now. */
+  disconnected?: string;
   setEditing: (editing: boolean) => void;
   changed: () => void;
   guard: (state: FileEditState) => void;
   reload: (file: FileContent) => void;
 };
 
-function FileEditor({ file, query, changed, guard, reload, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; exit: () => void }) {
+function FileEditor({ file, query, missing, disconnected, changed, guard, reload, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; exit: () => void }) {
   const [base, setBase] = useState(file);
   const [text, setText] = useState(file.text ?? '');
   const [disk, setDisk] = useState<FileContent>();
   const [conflict, setConflict] = useState(false);
-  const mutation = useMutation();
+  const mutation = useMutation(undefined, `Could not save ${file.path}`);
   const dirty = text !== base.text;
+  const blocked = missing || !!disconnected || mutation.pending;
   const request = { ...query, path: file.path };
 
   useEffect(() => {
@@ -88,8 +96,9 @@ function FileEditor({ file, query, changed, guard, reload, exit, setEditing: set
       changed();
     }
   });
+  const discard = () => !dirty || window.confirm('Discard unsaved changes?');
   const reset = () => {
-    if (dirty && !window.confirm('Discard unsaved changes?')) return;
+    if (!discard()) return;
     if (disk) reload(disk);
     guard('clean');
     exit();
@@ -103,40 +112,68 @@ function FileEditor({ file, query, changed, guard, reload, exit, setEditing: set
     setConflict(false);
   };
   const saveCurrent = () => {
-    if (dirty && !conflict && !mutation.pending && base.fingerprint) save(base.fingerprint);
+    if (dirty && !conflict && !blocked && base.fingerprint) save(base.fingerprint);
   };
-  return <form className="flex flex-col gap-3" onSubmit={event => { event.preventDefault(); saveCurrent(); }}
+  return <form className="flex min-w-0 flex-1 flex-col gap-3" onSubmit={event => { event.preventDefault(); saveCurrent(); }}
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault();
         saveCurrent();
       }
     }}>
-    <Field><FieldLabel htmlFor="skill-file-content">{file.path}</FieldLabel>
-      <Textarea id="skill-file-content" autoFocus className="min-h-64 font-mono" value={text} disabled={mutation.pending}
+    <Field className="flex-1"><FieldLabel htmlFor="skill-file-content">{file.path}</FieldLabel>
+      <Textarea id="skill-file-content" autoFocus className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono" value={text} readOnly={mutation.pending}
         onChange={event => setText(event.target.value)} />
     </Field>
-    <div className="flex gap-2">
-      <Button type="submit" disabled={!dirty || conflict || mutation.pending}>Save</Button>
-      <Button type="button" variant="outline" disabled={mutation.pending} onClick={reset}>Cancel</Button>
-    </div>
-    {conflict && <Notice title="File changed on disk">
+    {conflict && !missing && <Notice tone="warning" title="File changed on disk">
       {disk?.text != null && <><p>Changes that Overwrite will apply to the file on disk</p>
         <DiffView diff={unifiedDiff(file.path, disk.text, text)} label="Changes on disk" empty={disk.text === text ? 'No differences.' : 'The final newline differs.'} className="max-h-64" /></>}
-      <div className="flex gap-2">
-        <Button type="button" variant="outline" disabled={mutation.pending} onClick={() => {
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" disabled={blocked} onClick={() => {
+          if (!discard()) return;
           if (disk) applyDisk(disk);
           else void mutation.run(() => api.skillFile(request), applyDisk);
-        }}>Reload</Button>
-        {disk?.fingerprint && <Button type="button" variant="destructive" disabled={mutation.pending}
+        }}>Discard mine and reload</Button>
+        {disk?.fingerprint && <Button type="button" variant="destructive" disabled={blocked}
           onClick={() => { if (disk.fingerprint) save(disk.fingerprint); }}>Overwrite</Button>}
       </div>
     </Notice>}
-    <ErrorNotice error={mutation.error} />
+    <div className="sticky -bottom-4 z-10 -mb-4 flex flex-col gap-3 border-t bg-popover py-3">
+      {missing ? <Notice tone="warning" title="This item was renamed or deleted">Your text can't be saved here. Copy it before you close.</Notice>
+        : disconnected && <Notice tone="warning" title="Save is unavailable">{disconnected}</Notice>}
+      <ErrorNotice error={mutation.error} />
+      <div className="flex gap-2">
+        <Button type="submit" title="Save (Ctrl S)" aria-keyshortcuts="Control+S" disabled={!dirty || conflict || blocked}><Pending pending={mutation.pending}>Save</Pending></Button>
+        <Button type="button" variant="outline" disabled={mutation.pending} onClick={reset}>Cancel</Button>
+      </div>
+    </div>
   </form>;
 }
 
-export function SkillFile({ file, editor }: { file: FileContent; editor?: FileEditorProps }) {
+// The file a relative link in `from` names, or undefined when it leaves the item.
+function linkedPath(from: string, href: string) {
+  let path = href.split(/[?#]/)[0];
+  try { path = decodeURIComponent(path); } catch { return undefined; }
+  if (!path || path.startsWith('/')) return undefined;
+  const parts = from.split('/').slice(0, -1);
+  for (const part of path.split('/')) {
+    if (part === '..') { if (!parts.pop()) return undefined; } else if (part && part !== '.') parts.push(part);
+  }
+  return parts.join('/');
+}
+// Web links open in the system browser and links to the item's own files here. The window itself never follows a link.
+function MarkdownLink({ href = '', title, from, links, children }: { href?: string; title?: string; from: string; links?: FileLinks; children?: ReactNode }) {
+  const web = /^https?:\/\//i.test(href);
+  const path = web ? undefined : linkedPath(from, href);
+  if (!web && !(path && links?.has(path))) return <>{children}</>;
+  return <a href={href} title={title} onAuxClick={event => event.preventDefault()} onClick={event => {
+    event.preventDefault();
+    if (!web) links?.open(path!);
+    else void api.openUrl(href).catch((error: unknown) => toast({ title: 'Could not open the link', description: errorMessage(error), tone: 'destructive' }));
+  }}>{children}</a>;
+}
+
+export function SkillFile({ file, editor, links }: { file: FileContent; editor?: FileEditorProps; links?: FileLinks }) {
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -154,17 +191,14 @@ export function SkillFile({ file, editor }: { file: FileContent; editor?: FileEd
   const { body, rows } = markdown ? frontmatter(file.text) : { body: file.text, rows: [] };
   return <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-4">
     <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3"><h3 ref={heading} tabIndex={-1} className="break-all font-mono text-xs">{file.path}</h3>
-      <div className="flex flex-wrap gap-1">
-      {editor?.writable && file.fingerprint && <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
-      {markdown && <div role="group" aria-label="Markdown view" className="flex gap-1">
-        <Button size="default" variant={raw ? 'ghost' : 'secondary'} aria-pressed={!raw} onClick={() => setRaw(false)}>Rendered</Button>
-        <Button size="default" variant={raw ? 'secondary' : 'ghost'} aria-pressed={raw} onClick={() => setRaw(true)}>Raw</Button>
-      </div>}
+      <div className="flex flex-wrap items-center gap-4">
+        {markdown && <Segmented label="Markdown view" value={raw ? 'raw' : 'rendered'} onChange={value => setRaw(value === 'raw')} options={[{ value: 'rendered', label: 'Rendered' }, { value: 'raw', label: 'Raw' }]} />}
+        {editor?.writable && file.fingerprint && <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
       </div>
     </div>
     {!!rows.length && <section aria-label="Frontmatter" className="rounded-md border bg-muted/30 p-3"><Details rows={rows} /></section>}
     {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} skipHtml
-      components={{ a: ({ children, ...props }) => <a {...props} target="_blank" rel="noreferrer">{children}</a>,
+      components={{ a: ({ children, href, title }) => <MarkdownLink href={href} title={title} from={file.path} links={links}>{children}</MarkdownLink>,
         img: ({ alt }) => <span>[Image: {alt || 'No description'}]</span> }}>{body}</Markdown></article>
       : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words">{body}</pre>}
   </div>;

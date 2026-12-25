@@ -17,6 +17,8 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
   // Inactive diagnostics stay hidden.
   expect(screen.queryByText('Auth rejected since')).toBeNull();
   expect(screen.getByText('/run/user/1000/sk1ll/daemon.sock')).toBeTruthy();
+  expect(screen.getAllByText('Repository')).toHaveLength(1);
+  expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when a Baseline pull is Blocked/).id);
   await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toContain('Socket: /run/user/1000/sk1ll/daemon.sock\nAssignment revision: 42'));
 
@@ -101,7 +103,10 @@ it('labels each Harness\'s origin, tucks away presets not on this Machine, and v
     .toEqual(['Detected', 'Preset, adjusted', 'Opt-in preset', 'Custom']);
   expect(row('kiro').getByText('Available: off until you enable it.')).toBeTruthy();
   expect(screen.queryByRole('cell', { name: 'gemini' })).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'Show 1 more preset' }));
+  const more = screen.getByRole('button', { name: 'Show 1 more preset' });
+  expect(more.getAttribute('aria-expanded')).toBe('false');
+  await user.click(more);
+  expect(more.getAttribute('aria-expanded')).toBe('true');
   expect(row('gemini').getByText('Not detected')).toBeTruthy();
   // Presets reset to their built-in paths; only a custom Harness can be removed.
   const actions = async (name: string) => {
@@ -132,7 +137,16 @@ it('labels each Harness\'s origin, tucks away presets not on this Machine, and v
   expect(form.getByText(/must be absolute/)).toBeTruthy();
   await user.clear(form.getByLabelText('Skills directory')); await user.type(form.getByLabelText('Skills directory'), '/opt/tool/skills');
   await user.selectOptions(form.getByLabelText('Place skills as'), 'copy');
+  // A refused preview leads back to the form as it was.
+  daemon.override('preview_harness', () => Promise.reject({ message: 'overlaps another Harness' }));
   await user.click(form.getByRole('button', { name: 'Preview change' }));
+  const refused = await dialog('Save tool?');
+  expect(await refused.findByRole('button', { name: 'Preview again' })).toBeTruthy();
+  await user.click(refused.getByRole('button', { name: 'Back' }));
+  const again = await dialog('Add a Harness');
+  expect(['Name', 'Skills directory', 'Place skills as'].map(label => (again.getByLabelText(label) as HTMLInputElement).value)).toEqual(['tool', '/opt/tool/skills', 'copy']);
+  daemon.restore('preview_harness');
+  await user.click(again.getByRole('button', { name: 'Preview change' }));
   const save = await dialog('Save tool?');
   expect(await save.findByText('/opt/tool/skills/code-review')).toBeTruthy();
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'set', name: 'tool',
@@ -276,6 +290,18 @@ it('starts another config folder of a preset that is off without copying its Ass
   await user.click(form.getByRole('button', { name: 'Preview change' }));
   await dialog('Save kiro_2?');
   expect(daemon.sent('preview_harness').at(-1)).not.toHaveProperty('request.copy_assignment_from');
+  await user.keyboard('{Escape}');
+
+  daemon.override('preview_harness', () => Promise.reject({ message: 'overlaps another Harness' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await harnessAction(user, 'kiro', 'Add another config folder');
+  const second = await dialog('Add another Kiro config folder');
+  await user.type(second.getByLabelText('Config folder'), '~/.kiro_3');
+  await user.clear(second.getByLabelText('Name')); await user.type(second.getByLabelText('Name'), 'work');
+  await user.click(second.getByRole('button', { name: 'Preview change' }));
+  await user.click(await (await dialog('Save work?')).findByRole('button', { name: 'Back' }));
+  const back = await dialog('Add another Kiro config folder');
+  expect(['Config folder', 'Name'].map(label => (back.getByLabelText(label) as HTMLInputElement).value)).toEqual(['~/.kiro_3', 'work']);
 });
 
 it('turns a Harness off after a preview, taking out what sk1ll placed or leaving it, and retries when Take out fails', async () => {

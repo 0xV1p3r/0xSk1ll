@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from './api';
+import { toast } from './toast';
 
 const replace = <T,>(_previous: T | undefined, next: T) => next;
 export function useResource<T>(load: () => Promise<T>, revision: number, merge = replace<T>, enabled = true) {
@@ -7,36 +8,62 @@ export function useResource<T>(load: () => Promise<T>, revision: number, merge =
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [updatedAt, setUpdatedAt] = useState<number>();
-  const generation = useRef(0);
+  // The read whose reply counts; replacing it discards the older one.
+  const running = useRef<{ load: () => Promise<T>; merge: typeof merge; again: boolean }>(undefined);
   const refresh = useCallback(async () => {
-    const current = ++generation.current;
+    const read = { load, merge, again: false };
+    running.current = read;
     setLoading(true);
-    try {
-      const value = await load();
-      if (current === generation.current) { setData(previous => merge(previous, value)); setError(''); setUpdatedAt(Date.now() / 1000); }
-    } catch (e) { if (current === generation.current) setError(errorMessage(e)); }
-    finally { if (current === generation.current) setLoading(false); }
+    do {
+      read.again = false;
+      try {
+        const value = await load();
+        if (running.current !== read) return;
+        setData(previous => merge(previous, value)); setError(''); setUpdatedAt(Date.now() / 1000);
+      } catch (e) {
+        if (running.current !== read) return;
+        setError(errorMessage(e));
+      }
+    } while (read.again);
+    running.current = undefined;
+    setLoading(false);
   }, [load, merge]);
   useEffect(() => {
-    const counter = generation;
-    if (enabled) void refresh();
-    return () => { counter.current++; };
-  }, [refresh, revision, enabled]);
+    if (!enabled) { running.current = undefined; return; }
+    // A new revision queues one more read behind the running one, so a steady stream of them can't starve the screen.
+    if (running.current?.load === load && running.current.merge === merge) running.current.again = true;
+    else void refresh();
+  }, [load, merge, refresh, revision, enabled]);
+  useEffect(() => () => { running.current = undefined; }, []);
   return { data, setData, error, loading, refresh, updatedAt };
 }
 export type Resource<T> = ReturnType<typeof useResource<T>>;
 
-export function useMutation(onSuccess?: () => void) {
+// A success callback runs while its dialog still shows as busy, but may navigate away from it.
+let settling = false;
+/** Whether an open dialog is still working (`<DialogContent busy>`), so nothing may take the user away from it. */
+export const dialogBusy = () => !settling && !!document.querySelector('[data-slot=dialog-content][data-busy]');
+
+/** `failure` titles the toast raised when the component is gone by the time the action fails. */
+export function useMutation(onSuccess?: () => void, failure = 'Action failed') {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
+  const mounted = useRef(false);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const run = async <T,>(action: () => Promise<T>, done?: (value: T) => void) => {
     if (lock.current) return;
     lock.current = true;
     setPending(true); setError('');
-    try { const value = await action(); done?.(value); onSuccess?.(); }
-    catch (e) { setError(errorMessage(e)); }
-    finally { lock.current = false; setPending(false); }
+    try {
+      const value = await action();
+      settling = true;
+      try { done?.(value); onSuccess?.(); } finally { settling = false; }
+    } catch (e) {
+      if (mounted.current) setError(errorMessage(e));
+      else toast({ title: failure, description: errorMessage(e), tone: 'destructive' });
+    } finally { lock.current = false; setPending(false); }
   };
-  return { pending, error, run };
+  const reset = useCallback(() => setError(''), []);
+  return { pending, error, run, reset };
 }

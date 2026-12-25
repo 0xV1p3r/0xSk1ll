@@ -2,7 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import { act, screen, waitFor } from '@testing-library/react';
 import { invoke } from '@tauri-apps/api/core';
-import { dialog, heading, launch, main, notify } from './harness';
+import { dialog, heading, isDisabled, launch, main, notify } from './harness';
 
 it('edits a file in place: guards unsaved edits, saves against what it read, and never silently overwrites a disk edit', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
@@ -48,10 +48,69 @@ it('edits a file in place: guards unsaved edits, saves against what it read, and
   // The App's own saves (the other writes are the outside edits above).
   const saves = daemon.sent('write_skill_file').map(args => args.request as { content: string; expected: string }).filter(request => request.content.endsWith('Mine'));
   expect(saves.map(request => request.expected)).toEqual(['file-1', 'file-2']);
-  await user.click(detail.getByRole('button', { name: 'Reload' }));
+  // Reloading gives up the edit, so it asks first.
+  await user.click(detail.getByRole('button', { name: 'Discard mine and reload' }));
+  expect((detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement).value).toMatch(/Mine$/);
+  confirm.mockReturnValue(true);
+  await user.click(detail.getByRole('button', { name: 'Discard mine and reload' }));
   expect((detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement).value).toBe('# Later edit');
   expect(detail.queryByText('File changed on disk')).toBeNull();
   await user.click(detail.getByRole('button', { name: 'Cancel' }));
   await user.click(review);
   await heading('Draft');
+});
+
+it('keeps an unsaved edit open when its item is renamed or deleted elsewhere', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
+  const detail = await dialog('deploy');
+  await user.click(await detail.findByRole('button', { name: 'Edit' }));
+  const text = detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement;
+  await user.type(text, ' mine');
+  daemon.content.splice(daemon.content.findIndex(entry => entry.name === 'deploy'), 1);
+  await notify('draft');
+  expect(await detail.findByText('This item was renamed or deleted')).toBeTruthy();
+  expect(text.value).toMatch(/ mine$/);
+  expect(isDisabled(text)).toBe(false);
+  expect(isDisabled(detail.getByRole('button', { name: 'Save' }))).toBe(true);
+  expect(detail.queryByRole('button', { name: 'Rename…' })).toBeNull();
+  await user.keyboard('{Control>}s{/Control}');
+  expect(daemon.sent('write_skill_file')).toEqual([]);
+  await user.click(detail.getByRole('button', { name: 'Close' }));
+  expect(confirm).toHaveBeenCalledWith('Discard unsaved changes?');
+  expect(screen.getByRole('dialog', { name: 'deploy' })).toBeTruthy();
+  confirm.mockReturnValue(true);
+  await user.click(detail.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'deploy' })).toBeNull());
+});
+
+it('asks about unsaved edits when a rename is submitted, not when it opens, and keeps the caret while saving', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
+  const detail = await dialog('deploy');
+  await user.click(await detail.findByRole('button', { name: 'Edit' }));
+  const text = detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement;
+  await user.type(text, ' mine');
+  await user.click(detail.getByRole('button', { name: 'Rename…' }));
+  const rename = await dialog('Rename deploy');
+  expect(confirm).not.toHaveBeenCalled();
+  const to = rename.getByLabelText('Name');
+  await user.clear(to); await user.type(to, 'ship{Enter}');
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(daemon.sent('rename_item')).toEqual([]);
+  await user.click(rename.getByRole('button', { name: 'Cancel' }));
+
+  let refuse: (error: unknown) => void = () => {};
+  daemon.override('write_skill_file', () => new Promise((_, reject) => { refuse = reject; }));
+  await user.click(text);
+  await user.keyboard('{Control>}s{/Control}');
+  expect(text.readOnly).toBe(true);
+  expect(document.activeElement).toBe(text);
+  expect(detail.queryByRole('button', { name: 'Close' })).toBeNull();
+  refuse({ message: 'Disk full' });
+  expect(await detail.findByText('Disk full')).toBeTruthy();
+  expect(text.readOnly).toBe(false);
+  expect(document.activeElement).toBe(text);
 });

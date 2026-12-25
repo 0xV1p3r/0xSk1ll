@@ -10,7 +10,7 @@
     "frontendDist": "../ui/dist"
   },
   "app": {
-    "windows": [{ "label": "main", "title": "0xSk1ll", "width": 1240, "height": 820, "minWidth": 800, "minHeight": 560 }],
+    "windows": [{ "label": "main", "create": false, "title": "0xSk1ll", "width": 1240, "height": 820, "minWidth": 800, "minHeight": 560 }],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src 'none'"
     }

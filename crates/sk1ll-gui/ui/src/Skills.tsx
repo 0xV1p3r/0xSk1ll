@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Code, Eye, File, Folder, LayoutGrid, SquareTerminal } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Code, File, Folder, SquareTerminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -10,13 +10,13 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from './toast';
-import { api } from './api';
+import { api, errorMessage } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { ChangeBadge, Confirm, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending } from './shared';
-import { shortSha, splitItem, terms } from './model';
-import { SkillFile, canLeaveFile, type FileEditState } from './SkillFile';
+import { searchScore, shortSha, splitItem, terms } from './model';
+import { SkillFile, canLeaveFile, type FileEditState, type FileLinks } from './SkillFile';
 import { unifiedDiff } from './textDiff';
-import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, FleetView, MachineReport, StatusView } from './types';
+import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, FleetView, MachineReport, StatusView } from './types';
 
 const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
 const loadEditors = () => api.editors(true);
@@ -24,7 +24,7 @@ const keyFor = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
 // Bundled brand icons for the known editors; anything else gets a generic icon for its kind.
 const editorIcons = import.meta.glob<string>('./assets/editors/*.svg', { eager: true, import: 'default', query: '?url' });
 // Monochrome marks are masked so they take the text colour in both themes.
-const monochromeIcons = new Set(['cursor']);
+const monochromeIcons = new Set(['cursor', 'zed']);
 function EditorIcon({ editor }: { editor: Editor }) {
   const src = editorIcons[`./assets/editors/${editor.id}.svg`];
   if (src && monochromeIcons.has(editor.id)) return <span aria-hidden data-icon="inline-start" className="size-4 shrink-0 bg-current" style={{ mask: `url("${src}") center / contain no-repeat` }} />;
@@ -32,54 +32,139 @@ function EditorIcon({ editor }: { editor: Editor }) {
   const Icon = editor.id === 'file-manager' ? Folder : editor.kind === 'system' ? File : editor.kind === 'terminal' ? SquareTerminal : Code;
   return <Icon data-icon="inline-start" />;
 }
+const nameRule = 'Use letters, numbers, dots, underscores or hyphens; start with a letter or number.';
+const validName = (name: string) => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !name.includes('..');
+// Skills and Rules have separate namespaces; Imports and Unmanaged skills take Skill names.
+const nameTaken = (entries: ContentEntry[], kind: 'skill' | 'rule', name: string) =>
+  entries.some(entry => (entry.type === 'rule') === (kind === 'rule') && entry.name.toLowerCase() === name.toLowerCase());
+const kindLabel = (kind?: 'skill' | 'rule') => kind === 'rule' ? 'Rule' : 'Skill';
+const draftLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted' };
+const rowLabel = (entry: ContentEntry) => [`View ${typeLabels[entry.type]} ${entry.name}`, entry.draft && draftLabels[entry.draft],
+  entry.variants.length > 1 && 'Differs', entry.clashes_with_repo && 'Clashes with repo'].filter(Boolean).join(', ');
 function DraftBadge({ entry }: { entry: ContentEntry }) {
   return entry.draft ? <ChangeBadge change={entry.draft} /> : <span className="text-muted-foreground">—</span>;
 }
 
 // A request from another screen; every new object is applied, even when the Library is already open.
-export type SkillsHandoff = { search?: string; filter?: ContentType; create?: 'skill' | 'rule' };
+// `open` is an item key (`entry.item ?? 'unmanaged:' + name`) whose dialog to open.
+export type SkillsHandoff = { search?: string; filter?: ContentType; create?: 'skill' | 'rule'; open?: string };
+export type LibrarySort = { column: 'name' | 'type'; descending: boolean };
+// What the Library returns to after another screen; the App holds it. `filter` is 'all' or a ContentType.
+export type LibrarySession = { search: string; filter: string; sort: LibrarySort; scroll: number };
 const noHandoff: SkillsHandoff = {};
-export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff }: {
-  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: () => void; assignment: (item: string, harness: string) => void; addImport: () => void;
+// How long to wait for a write to show up in a fresh list of the Library.
+const settleMs = 10000;
+// The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
+// come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
+type Selection = { key: string; visit: number; harness?: string; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
+export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff, session, checklist = false, disconnected }: {
+  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
+  /** The getting-started checklist shows, with its own buttons for an empty Library. */
+  checklist?: boolean;
+  /** Why nothing can be saved right now. */
+  disconnected?: string;
 }) {
-  const [filter, setFilter] = useState<string>(handoff.filter ?? 'all');
-  const [search, setSearch] = useState(handoff.search ?? '');
+  const localSession = useRef<LibrarySession>({ search: '', filter: 'all', sort: { column: 'name', descending: false }, scroll: 0 });
+  const memory = session ?? localSession;
+  const [filter, setFilter] = useState<string>(memory.current.filter);
+  const [search, setSearch] = useState(memory.current.search);
+  const [sort, setSort] = useState<LibrarySort>(memory.current.sort);
+  useEffect(() => { memory.current = { ...memory.current, search, filter, sort }; }, [memory, search, filter, sort]);
+  const returnTo = useRef(handoff.search === undefined && handoff.filter === undefined ? memory.current.scroll : 0);
+  useLayoutEffect(() => {
+    const save = () => { memory.current = { ...memory.current, scroll: window.scrollY }; };
+    // After the App has moved the focus to the heading, which scrolls to the top.
+    const frame = returnTo.current > 0 ? requestAnimationFrame(() => window.scrollTo(0, returnTo.current)) : 0;
+    window.addEventListener('scroll', save, { passive: true });
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', save); };
+  }, [memory]);
+  const editors = useResource(loadEditors, 0);
+
   const [creating, setCreating] = useState<'skill' | 'rule'>();
+  const [created, setCreated] = useState<{ key: string; kind: 'skill' | 'rule' }>();
   const [name, setName] = useState(''), [description, setDescription] = useState('');
-  const creation = useMutation(changed);
+  const creation = useMutation(changed, `Could not create the ${kindLabel(creating)}`);
+  const resetCreation = creation.reset;
+  const createPending = creation.pending || !!created;
   const [nameTouched, setNameTouched] = useState(false);
-  const nameError = !name ? 'Enter a name' : (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.includes('..')) ? 'Use letters, numbers, dots, underscores or hyphens; start with a letter or number.' : entries.some(entry => (creating === 'rule' ? entry.type === 'rule' : entry.type !== 'rule') && entry.name.toLowerCase() === name.toLowerCase()) ? 'This name is already taken.' : '';
-  const startCreate = (kind: 'skill' | 'rule') => { setName(''); setNameTouched(false); setDescription(''); setCreating(kind); };
-  useEffect(() => {
-    setSearch(handoff.search ?? ''); setFilter(handoff.filter ?? 'all');
-    if (handoff.create) { setName(''); setNameTouched(false); setDescription(''); setCreating(handoff.create); }
-  }, [handoff]);
-  const [sort, setSort] = useState<{ column: 'name' | 'type'; descending: boolean }>({ column: 'name', descending: false });
-  const [selected, setSelected] = useState<{ key: string; harness?: string; optimistic?: { entry: ContentEntry; inventory: ContentEntry[] } }>();
+  // The list can already hold the new item while its creation is still pending.
+  const nameError = createPending ? '' : !name ? 'Enter a name' : !validName(name) ? nameRule : creating && nameTaken(entries, creating, name) ? 'This name is already taken.' : '';
+  const startCreate = useCallback((kind: 'skill' | 'rule') => { setName(''); setNameTouched(false); setDescription(''); resetCreation(); setCreating(kind); }, [resetCreation]);
+
+  const [selected, setSelected] = useState<Selection>();
+  const visits = useRef(0);
+  const open = useCallback((key: string, harness?: string) => setSelected({ key, harness, visit: ++visits.current }), []);
   const localEditState = useRef<FileEditState>('clean');
   const editState = fileEditState ?? localEditState;
-  const guard = useCallback((state: FileEditState) => { editState.current = state; }, [editState]);
+  const [edit, setEdit] = useState<FileEditState>('clean');
+  const guard = useCallback((state: FileEditState) => { editState.current = state; setEdit(state); }, [editState]);
   const canLeave = () => canLeaveFile(editState.current);
   const leave = (action: () => void) => {
     if (!canLeave()) return;
     guard('clean');
     action();
   };
+  useEffect(() => {
+    // The palette opens over an item that is being edited, and the App leaves asking about its edits to the Library.
+    const replaces = !!handoff.open || !!handoff.create;
+    if (replaces && !canLeaveFile(editState.current)) return;
+    if (handoff.search !== undefined || handoff.filter !== undefined) { setSearch(handoff.search ?? ''); setFilter(handoff.filter ?? 'all'); }
+    if (replaces) {
+      guard('clean');
+      if (handoff.open) open(handoff.open); else setSelected(undefined);
+    }
+    if (handoff.create) startCreate(handoff.create);
+  }, [handoff, editState, guard, open, startCreate]);
+
+  const pressed = useRef({ x: 0, y: 0 });
   const sheet = useRef<HTMLDivElement>(null);
-  const current = entries.find(value => keyFor(value) === selected?.key);
-  const entry = selected?.optimistic?.inventory === entries ? selected.optimistic.entry : current;
-  const visible = entries.filter(value => (filter === 'all' || value.type === filter) && value.name.toLowerCase().includes(search.toLowerCase()))
+  const found = selected && entries.find(value => keyFor(value) === selected.key && (!selected.type || value.type === selected.type));
+  // An item that left the Library stays open while its text has unsaved edits, or while a rename or Adopt that takes
+  // its old name away is still to be answered.
+  const [converting, setConverting] = useState(false);
+  const entry = found ?? (selected && (!selected.arrived || converting || edit !== 'clean') ? selected.entry : undefined);
+  const missing = !!entry && !found && !!selected?.arrived && !converting;
+  useEffect(() => {
+    if (found) setSelected(value => value?.key === keyFor(found) && (!value.type || value.type === found.type) ? { ...value, entry: found, type: undefined, arrived: true } : value);
+  }, [found]);
+  const { visit, arrived } = selected ?? {};
+  useEffect(() => { if (arrived && !found && !converting && edit === 'clean') setSelected(value => value?.arrived ? undefined : value); }, [arrived, found, converting, edit]);
+  useEffect(() => {
+    if (visit === undefined || arrived) return;
+    const timer = setTimeout(() => setSelected(value => value && { ...value, type: undefined, arrived: true }), settleMs);
+    return () => clearTimeout(timer);
+  }, [visit, arrived]);
+  const createdArrived = !!created && entries.some(value => keyFor(value) === created.key);
+  useEffect(() => {
+    if (!created) return;
+    const finish = () => {
+      setCreated(undefined); setCreating(undefined); setSearch(''); setFilter('all');
+      open(created.key);
+      toast({ title: `${kindLabel(created.kind)} created` });
+    };
+    if (createdArrived) { finish(); return; }
+    const timer = setTimeout(finish, settleMs);
+    return () => clearTimeout(timer);
+  }, [created, createdArrived, open]);
+
+  const visible = entries.filter(value => (filter === 'all' || value.type === filter) && searchScore(search, value.name, value.description) > 0)
     .sort((a, b) => ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending ? -1 : 1));
   const sortBy = (column: 'name' | 'type') => setSort(previous => ({ column, descending: previous.column === column && !previous.descending }));
   return <div className="flex min-w-0 flex-col gap-4">
     <Panel label="Library contents"><PanelToolbar>
-      <Field className="min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search by name</FieldLabel>
-        <Input id="skill-search" type="search" value={search} onChange={event => setSearch(event.target.value)} placeholder={terms.search} /></Field>
+      <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search by name or description</FieldLabel>
+        <Input id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder={terms.search}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowDown') return;
+            const row = event.currentTarget.closest('section')?.querySelector<HTMLElement>('tbody tr');
+            if (row) { event.preventDefault(); row.focus(); }
+          }} />
+        {!search && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 w-auto! -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground peer-focus:hidden">/</kbd>}</Field>
       <Field className="w-36"><FieldLabel className="sr-only" htmlFor="skill-type">Type</FieldLabel><NativeSelect id="skill-type" value={filter} onChange={event => setFilter(event.target.value)}>
         <NativeSelectOption value="all">All Types</NativeSelectOption>
         {Object.entries(typeLabels).map(([type, label]) => <NativeSelectOption key={type} value={type}>{label}</NativeSelectOption>)}
       </NativeSelect></Field>
-      <DropdownMenu><DropdownMenuTrigger render={<Button className="ml-auto" />}>New</DropdownMenuTrigger><DropdownMenuContent><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
+      <DropdownMenu><DropdownMenuTrigger render={<Button className="ml-auto" />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
     </PanelToolbar>
     {visible.length ? <Table aria-label="Skills" stickyFirstColumn>
       <TableHeader><TableRow>{(['name', 'type'] as const).map(column => <TableHead key={column}
@@ -89,41 +174,48 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
       </TableHead>)}<TableHead className="w-32">Draft state</TableHead><TableHead title="Harnesses this item is assigned to on this Machine. Where it was actually placed is in its details.">Enabled in</TableHead></TableRow></TableHeader>
       <TableBody>{visible.map(value => {
         const harnesses = value.type === 'unmanaged' ? [...new Set(value.variants.flatMap(variant => variant.locations.map(location => location.harness)))] : value.enabled_harnesses;
-        return <TableRow key={keyFor(value)} tabIndex={0} aria-label={`View ${typeLabels[value.type]} ${value.name}`} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
-          onClick={() => setSelected({ key: keyFor(value) })} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setSelected({ key: keyFor(value) }); } }}>
+        return <TableRow key={keyFor(value)} tabIndex={0} aria-label={rowLabel(value)} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+          onMouseDown={event => { pressed.current = { x: event.clientX, y: event.clientY }; }} onClick={event => {
+            // Dragging over the text selects it; only a plain click opens the item.
+            const selection = window.getSelection();
+            const dragged = Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 3;
+            if (dragged && !selection?.isCollapsed && selection?.containsNode(event.currentTarget, true)) return;
+            open(keyFor(value));
+          }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(keyFor(value)); } }}>
           <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><span className="font-medium" title={value.name}>{value.name}</span>
             {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</TableCell>
           <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
           <TableCell><div className="flex max-w-sm flex-wrap gap-1">
             {harnesses.map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
-              onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') setSelected({ key: keyFor(value), harness: name }); else if (value.item) assignment(value.item, name); }} />}>{value.type === 'unmanaged' ? `View in ${name}` : name}{value.type === 'unmanaged' ? <Eye className="size-3" /> : <LayoutGrid className="size-3" />}</Badge>)}
+              onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') open(keyFor(value), name); else if (value.item) assignment(value.item, name); }} />}>{name}</Badge>)}
             {value.variants.length > 1 && <DiffersBadge count={value.variants.length} />}
             {value.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
             {value.variants.some(variant => variant.resumable) && <Badge variant="info">Adoption interrupted</Badge>}
           </div></TableCell>
         </TableRow>;
       })}</TableBody>
-    </Table> : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={!entries.length && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{entries.length ? 'Choose another Type or name.' : 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'}</Nothing>}</Panel>
-    <Dialog open={!!creating} onOpenChange={open => { if (!open && !creation.pending) setCreating(undefined); }}><DialogContent><DialogHeader><DialogTitle>New {creating === 'rule' ? 'Rule' : 'Skill'}</DialogTitle><DialogDescription>Create an item in Draft.</DialogDescription></DialogHeader>
-      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !creation.pending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => { setSelected({ key: `${creating}:${name}` }); setSearch(''); setFilter('all'); setCreating(undefined); toast({ title: `${creating === 'rule' ? 'Rule' : 'Skill'} created` }); }); }}>
-      <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">Enter a name for your new {creating === 'rule' ? 'Rule' : 'Skill'}.</p>}</Field>
-      <Field><FieldLabel htmlFor="new-description">Description (optional)</FieldLabel><Input id="new-description" value={description} onChange={event => setDescription(event.target.value)} /></Field></FieldGroup>
+    </Table> : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={!entries.length && !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{entries.length ? 'Choose another Type or search.' : 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'}</Nothing>}</Panel>
+    <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
+      <DialogDescription>Added to this Machine's Draft.{status.mode !== 'standalone' && ' Other Machines get it after you Commit.'}</DialogDescription></DialogHeader>
+      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
+      <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} readOnly={createPending} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">{nameRule}</p>}</Field>
+      <Field><FieldLabel htmlFor="new-description">Description (optional)</FieldLabel><Input id="new-description" value={description} readOnly={createPending} onChange={event => setDescription(event.target.value)} /></Field></FieldGroup>
       <p className="text-sm text-muted-foreground">{creating === 'rule' ? "New Rules follow each Harness's default for new Rules; change it in the Assignment matrix." : "New Skills follow each Harness's default for new Skills; change it in the Assignment matrix."}</p><ErrorNotice error={creation.error} />
-      <DialogFooter><Button type="button" variant="outline" disabled={creation.pending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || creation.pending}>Create</Button></DialogFooter></form></DialogContent>
+      <DialogFooter><Button type="button" variant="outline" disabled={createPending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || createPending}><Pending pending={createPending}>Create</Pending></Button></DialogFooter></form></DialogContent>
     </Dialog>
-    <Dialog open={!!entry} onOpenChange={open => { if (!open && canLeave()) setSelected(undefined); }}>
-      <DialogContent ref={sheet} initialFocus={sheet} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={() => leave(() => { setSelected(undefined); reviewDraft(); })}
-          assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected({ key: keyFor(next), optimistic: { entry: next, inventory: entries } })} />}
+    <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
+      <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
+        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
+          assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
   </div>;
 }
 
-type BrowserEditor = { writable: boolean; changed: () => void; guard: (state: FileEditState) => void };
-function SkillFilePreview({ query, path, revision, editor }: { query: () => ContentQuery; path: string; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void } }) {
+type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
+function SkillFilePreview({ query, path, revision, editor, links }: { query: () => ContentQuery; path: string; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
   const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
-  return <><ErrorNotice error={file.error} />{file.data ? <SkillFile file={file.data} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
+  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
 }
 
 function SkillBrowser({ query, revision, editor, canLeave }: { query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
@@ -132,19 +224,20 @@ function SkillBrowser({ query, revision, editor, canLeave }: { query: () => Cont
   const [selectedPath, setSelectedPath] = useState('');
   const path = tree.data?.some(file => file.path === selectedPath && file.kind !== 'directory') ? selectedPath
     : tree.data?.find(file => file.path === 'SKILL.md')?.path ?? tree.data?.find(file => file.kind !== 'directory')?.path;
+  const select = (next: string) => { if (next !== path && canLeave()) setSelectedPath(next); };
   const multiple = (tree.data?.filter(file => file.kind !== 'directory').length ?? 0) > 1;
   if (tree.loading && !tree.data) return <Loading rows={2} />;
   if (!tree.data?.length) return <><ErrorNotice error={tree.error} />{!tree.error && <p className="text-sm text-muted-foreground">No files.</p>}</>;
   return <>
       <ErrorNotice error={tree.error} />
-      <div className={multiple ? 'grid min-w-0 gap-4 md:grid-cols-[13rem_minmax(0,1fr)]' : 'min-w-0'}>
+      <div className={multiple ? 'grid min-w-0 flex-1 grid-rows-[auto_1fr] gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:grid-rows-[1fr]' : 'flex min-w-0 flex-1 flex-col'}>
         {multiple && <nav aria-label="Files" className="flex max-h-64 min-w-0 flex-col gap-1 overflow-auto md:sticky md:top-0 md:max-h-[calc(100dvh-16rem)] md:self-start">
           {tree.data.map(value => value.kind === 'directory'
             ? <span key={value.path} title={value.path} className="flex h-8 items-center gap-1.5 text-sm text-muted-foreground" style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }}><Folder className="size-4 shrink-0" /><span className="truncate">{value.path.split('/').pop()}</span></span>
             : <Button key={value.path} variant={path === value.path ? 'secondary' : 'ghost'} size="default" className="justify-start" aria-current={path === value.path ? 'page' : undefined}
-              style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }} title={value.path} onClick={() => { if (value.path !== path && canLeave()) setSelectedPath(value.path); }}><File data-icon="inline-start" /><span className="truncate">{value.path.split('/').pop()}</span></Button>)}
+              style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }} title={value.path} onClick={() => select(value.path)}><File data-icon="inline-start" /><span className="truncate">{value.path.split('/').pop()}</span></Button>)}
         </nav>}
-        <div className="min-w-0">{path && <SkillFilePreview key={path} editor={editor && { ...editor, setEditing }} query={query} path={path} revision={revision} />}</div>
+        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} revision={revision} />}</div>
       </div>
   </>;
 }
@@ -194,8 +287,9 @@ function ServerRequired({ needed, children }: { needed: boolean; children: React
     <TooltipContent>Needs a connection to the Server</TooltipContent></Tooltip> : children;
 }
 
-function SkillDetail({ entry, entries, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
-  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: () => void; converted: (entry: ContentEntry) => void;
+function SkillDetail({ entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+  missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
+  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
   const { connection } = status;
   const [location, setLocation] = useState(() => {
@@ -208,14 +302,21 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
   const hash = choice?.hash, harness = choice?.harness;
   const item = keyFor(entry);
   const query = useCallback(() => ({ item, ...(hash ? { hash, harness } : {}) }), [item, hash, harness]);
-  const editors = useResource(loadEditors, revision);
-  const mutation = useMutation();
+  // The Library keeps the last list, so the header doesn't move while this one loads.
+  const refreshEditors = editors.refresh;
+  useEffect(() => { void refreshEditors(); }, [refreshEditors, revision]);
+  const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
   const [comparing, setComparing] = useState(false);
-  const [renaming, setRenaming] = useState(false), [renameTo, setRenameTo] = useState(entry.name);
-  const rename = useMutation();
+  const [renaming, setRenaming] = useState(false), [renameTo, setRenameTo] = useState(entry.name), [renameTouched, setRenameTouched] = useState(false);
+  const rename = useMutation(undefined, `Could not rename ${entry.name}`);
   const kind = entry.type === 'rule' ? 'rule' : 'skill';
-  const renameError = !renameTo ? 'Enter a name' : (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(renameTo) || renameTo.includes('..')) ? 'Use letters, numbers, dots, underscores or hyphens; start with a letter or number.' : renameTo === entry.name ? 'Choose a different name.' : entries.some(value => (kind === 'rule' ? value.type === 'rule' : value.type !== 'rule') && value.name.toLowerCase() === renameTo.toLowerCase()) ? 'This name is already taken.' : '';
+  const working = mutation.pending || rename.pending;
+  useEffect(() => { converting(working); return () => converting(false); }, [converting, working]);
+  const renameError = rename.pending ? '' : !renameTo ? 'Enter a name' : !validName(renameTo) ? nameRule : renameTo === entry.name ? 'Choose a different name.' : nameTaken(entries, kind, renameTo) ? 'This name is already taken.' : '';
+  // Deleting a renamed item can still be undone: its committed version is under the old name.
+  const renamedFrom = entry.draft === 'added' && !entry.in_baseline && entry.id ? entries.find(value => value.id === entry.id && value.draft === 'deleted')?.name : undefined;
+  const restorable = entry.draft !== 'added' || entry.in_baseline || !!renamedFrom;
   const [confirmation, setConfirmation] = useState<{ editorId?: string }>();
   const confirmationTrigger = useRef<HTMLButtonElement>(null);
   const reviewButton = useRef<HTMLButtonElement>(null);
@@ -241,17 +342,32 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
       changed();
     }
     setConfirmation(undefined);
-    if (editorId && destination) {
+    if (!editorId || !destination) return;
+    try {
       await api.setPreferredEditor(editorId);
       await api.openInEditor(editorId, destination);
-      await editors.refresh();
+    } catch (error) {
+      if (!needsConversion) throw error;
+      // The item did become Personal; only the editor failed.
+      const editor = editors.data?.editors.find(value => value.id === editorId)?.name ?? 'the editor';
+      toast({ title: `${entry.name} ${entry.type === 'import' ? 'forked' : 'adopted'} into Draft, but ${editor} didn't open`, description: errorMessage(error), tone: 'destructive' });
     }
+    await editors.refresh();
   });
   const disabledReason = needsServer ? 'Needs a connection to the Server' : entry.clashes_with_repo ? 'Name clashes with a repo Skill'
     : clash ? 'This variant differs from the personal copy of an interrupted Adopt' : !editors.data ? '' : !preferred ? 'No editors found' : '';
-  const edit = (editorId: string) => { if (needsConversion) setConfirmation({ editorId }); else execute(editorId); };
-  const submitRename = () => void rename.run(() => api.renameItem({ kind, name: entry.name, to: renameTo }), result => {
-    toast({ title: `Renamed to ${renameTo}` });
+  const askToConvert = (value: { editorId?: string }) => { mutation.reset(); setConfirmation(value); };
+  const edit = (editorId: string) => { if (needsConversion) askToConvert({ editorId }); else execute(editorId); };
+  const submitRename = () => void rename.run(async (): Promise<{ item: string; problem?: string }> => {
+    try { return await api.renameItem({ kind, name: entry.name, to: renameTo }); } catch (e) {
+      // The rename can go through and only what follows it fail. The old name is gone then, and this dialog with it.
+      const item = `${kind}:${renameTo}`, items = await api.items().catch(() => []);
+      const has = (name: string) => items.some(value => value.item === name && value.draft !== 'deleted');
+      if (has(item) && !has(entry.item ?? keyFor(entry))) return { item, problem: errorMessage(e) };
+      throw e;
+    }
+  }, result => {
+    toast({ title: `Renamed to ${renameTo}`, ...result.problem && { description: result.problem, tone: 'warning' as const } });
     setRenaming(false);
     converted({ ...entry, name: renameTo, item: result.item, draft: 'added', in_baseline: false });
     changed();
@@ -264,21 +380,21 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
           {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
       </DialogHeader>
-      <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
+      {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
-          <Button variant="outline" onClick={() => { if (!canLeave()) return; setRenameTo(entry.name); setRenaming(true); }}>Rename…</Button>
-          <Confirm label="Delete…" confirmLabel="Delete" size="default" title={`Delete ${entry.name}?`} description={connection === 'standalone' ? "This removes it from this Machine's Draft. Commit saves the deletion to the local repository." : "This removes it from this Machine's Draft. The deletion reaches other Machines after you commit and push it and they sync."} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
-            // A never-committed item leaves nothing in Draft to go back to.
-            const restorable = entry.draft !== 'added' || entry.in_baseline;
-            toast({ title: `${entry.name} deleted in Draft`, ...restorable && { description: 'Restore it in Draft to undo.', action: { label: 'Review in Draft', run: reviewDraft } } });
+          <Button variant="outline" onClick={() => { setRenameTo(entry.name); setRenameTouched(false); rename.reset(); setRenaming(true); }}>Rename…</Button>
+          <Confirm label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `Your uncommitted edits will be lost. Restore ${renamedFrom} in Draft brings back the Baseline version.`
+            : !restorable ? "This was never committed. Deleting it can't be undone." : entry.draft ? 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'
+            : connection === 'standalone' ? "This removes it from this Machine's Draft. Commit saves the deletion to the local repository." : "This removes it from this Machine's Draft. The deletion reaches other Machines after you commit and push it and they sync."} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
+            toast({ title: `${entry.name} deleted in Draft`, ...restorable && { description: `Restore ${renamedFrom ?? 'it'} in Draft to bring back the Baseline version.`, action: { label: 'Review in Draft', run: () => reviewDraft(renamedFrom ? `${kind}:${renamedFrom}` : item) } } });
             close(); changed();
           }} />
         </>}
-        {(entry.draft || fileSaved) && <Button ref={reviewButton} variant="outline" size="default" onClick={reviewDraft}>Review in Draft</Button>}
+        {(entry.draft || fileSaved) && <Button ref={reviewButton} variant="outline" size="default" onClick={() => reviewDraft(item)}>Review in Draft</Button>}
         {entry.draft !== 'deleted' && <>
           <ServerRequired needed={needsServer}><div className="flex" role="group" aria-label="Edit Skill">
             <Button variant="outline" size="default" className="rounded-r-none" disabled={(entry.type !== 'unmanaged' && !preferred) || mutation.pending || (entry.type === 'unmanaged' && !canAdopt)}
-              onClick={event => { confirmationTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') setConfirmation({}); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
+              onClick={event => { confirmationTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') askToConvert({}); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
                 {!mutation.pending && entry.type !== 'import' && entry.type !== 'unmanaged' && preferred && <EditorIcon editor={preferred} />}
                 {entry.type === 'import' ? 'Fork to edit' : entry.type === 'unmanaged' ? resuming ? 'Resume adoption' : 'Adopt into Draft' : `Open in ${preferred?.name ?? 'editor'}`}
               </Pending></Button>
@@ -293,11 +409,11 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
           </div></ServerRequired>
         </>}
       </div>
-      {disabledReason && entry.draft !== 'deleted' && <p className="text-xs text-muted-foreground">{disabledReason}</p>}</div>
+      {disabledReason && entry.draft !== 'deleted' && <p className="text-xs text-muted-foreground">{disabledReason}</p>}</div>}
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
       {entry.type !== 'unmanaged' && <Usage entry={entry} status={status} fleet={fleet} />}
-      <ErrorNotice error={editors.error || mutation.error} />
+      <ErrorNotice error={editors.error || (confirmation ? '' : mutation.error)} />
       {entry.draft === 'deleted' && <Notice title="Deleted in Draft">Browse the read-only Baseline files below.</Notice>}
       {entry.clashes_with_repo && <Notice title="Clashes with repo">A repo Skill already has this name. Adopt is unavailable.</Notice>}
       {entry.type === 'unmanaged' && resuming && <Notice title="Adoption interrupted">An earlier Adopt copied this variant into the Draft but did not finish. Resume adoption enables it in the Harnesses where it was found and replaces their copies.</Notice>}
@@ -311,23 +427,23 @@ function SkillDetail({ entry, entries, close, initialHarness, revision, changed,
         <Button size="default" variant={comparing ? 'secondary' : 'ghost'} aria-pressed={comparing} onClick={() => setComparing(true)}>Compare variants</Button>
       </div>}
       {comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
-        : <SkillBrowser canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} />}
+        : <SkillBrowser canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} />}
     </div>
-    <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent showCloseButton={!rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>Rename this item in Draft.</DialogDescription></DialogHeader>
-      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!renameError && !rename.pending) submitRename(); }}>
-        <FieldGroup><Field data-invalid={!!renameError}><FieldLabel htmlFor="rename-name">Name</FieldLabel><Input id="rename-name" value={renameTo} onChange={event => { setRenameTo(event.target.value); }} aria-invalid={!!renameError} aria-describedby="rename-error" />{renameError && <FieldError id="rename-error">{renameError}</FieldError>}</Field></FieldGroup>
+    <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent busy={rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>Rename this item in Draft.</DialogDescription></DialogHeader>
+      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!renameError && !rename.pending && canLeave()) submitRename(); }}>
+        <FieldGroup><Field data-invalid={renameTouched && !!renameError}><FieldLabel htmlFor="rename-name">Name</FieldLabel><Input id="rename-name" value={renameTo} readOnly={rename.pending} onChange={event => { setRenameTo(event.target.value); setRenameTouched(true); }} aria-invalid={renameTouched && !!renameError} aria-describedby="rename-error" />{renameTouched && renameError && <FieldError id="rename-error">{renameError}</FieldError>}</Field></FieldGroup>
         <ErrorNotice error={rename.error} />
         <DialogFooter><Button type="button" variant="outline" disabled={rename.pending} onClick={() => setRenaming(false)}>Cancel</Button>
           <Button type="submit" disabled={!!renameError || rename.pending}><Pending pending={rename.pending}>Rename</Pending></Button></DialogFooter>
       </form></DialogContent></Dialog>
-    <Dialog open={!!confirmation} onOpenChange={open => { if (!open && !mutation.pending) setConfirmation(undefined); }}>
-      <DialogContent finalFocus={() => needsConversion ? confirmationTrigger.current : reviewButton.current} showCloseButton={!mutation.pending}><DialogHeader><DialogTitle>{entry.type === 'import' ? 'Fork' : resuming ? 'Resume adopting' : 'Adopt'} {entry.name}?</DialogTitle>
+    <Dialog open={!!confirmation} onOpenChange={open => { if (!open && !mutation.pending) { mutation.reset(); setConfirmation(undefined); } }}>
+      <DialogContent finalFocus={() => needsConversion ? confirmationTrigger.current : reviewButton.current} busy={mutation.pending}><DialogHeader><DialogTitle>{entry.type === 'import' ? 'Fork' : resuming ? 'Resume adopting' : 'Adopt'} {entry.name}?</DialogTitle>
         <DialogDescription>{entry.type === 'import'
           ? 'Fork turns this Import into a Personal Skill in the Draft. It will no longer receive updates from its source.'
           : resuming ? 'An earlier Adopt left this variant in the Draft as a Personal Skill. Resume adoption enables it in the Harnesses where this variant was found and replaces their copies. The originals are kept in recovery.'
           : `Adopt copies this Unmanaged skill into the Draft as a Personal Skill, enabled in the Harnesses where this variant was found. The original is kept in recovery when sync replaces it.${entry.variants.length > 1 ? ` Adopt uses the selected variant from ${choice?.harness}. Other variants stay unmanaged.` : ''}`}</DialogDescription>
       </DialogHeader><ErrorNotice error={mutation.error} /><DialogFooter>
-        <Button variant="outline" disabled={mutation.pending} onClick={() => setConfirmation(undefined)}>Cancel</Button>
+        <Button variant="outline" disabled={mutation.pending} onClick={() => { mutation.reset(); setConfirmation(undefined); }}>Cancel</Button>
         <ServerRequired needed={needsServer}><Button disabled={mutation.pending || needsServer} onClick={() => execute(confirmation?.editorId)}><Pending pending={mutation.pending}>
           {entry.type === 'import' ? 'Fork' : adoptLabel}{confirmation?.editorId ? ' and open' : resuming ? '' : ' into Draft'}</Pending></Button></ServerRequired>
       </DialogFooter></DialogContent>

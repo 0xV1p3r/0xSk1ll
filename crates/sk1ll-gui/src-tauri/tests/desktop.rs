@@ -19,7 +19,13 @@ use axum::{
 };
 use serde_json::{Value, json};
 use sk1ll_daemon::client::Client;
-use sk1ll_gui::{commands::Bridge, editors::EditorCache, events, register_commands};
+use sk1ll_gui::{
+    closing::{EditState, Guard, Question, Step},
+    commands::Bridge,
+    editors::EditorCache,
+    events, register_commands,
+    window::{Placement, Size, Tracker, instance_id},
+};
 use sk1ll_testkit::{Home, child, outcome, read, write};
 use tauri::{
     WebviewWindow, WebviewWindowBuilder,
@@ -512,6 +518,125 @@ printf '%s\0' "$HOME" "$XDG_CONFIG_HOME" "${XDG_CACHE_HOME-unset}" "${SK1LL_EDIT
         assert!(error["message"].as_str().unwrap().contains(hint), "{error}");
     }
     assert!(!root.join("launch").exists());
+}
+
+#[test]
+fn links_open_only_web_addresses_as_one_argument() {
+    let Some(root) = child::dir() else {
+        let home = Home::new();
+        let root = home.path();
+        let mut cmd = child::command("links_open_only_web_addresses_as_one_argument", root);
+        home.apply(&mut cmd).env("PATH", root.join("bin"));
+        outcome(cmd.output().unwrap()).unwrap();
+        return;
+    };
+    let opener = root.join("bin/xdg-open");
+    let record = root.join("opened");
+    write(
+        &opener,
+        &format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\ncase \"$1\" in *fail*) echo 'no browser' >&2; exit 3;; esac\n",
+            record.display()
+        ),
+    );
+    fs::set_permissions(&opener, fs::Permissions::from_mode(0o755)).unwrap();
+    let desktop = Desktop::new(&root.join("daemon.sock"), &root.join("webview"));
+
+    for url in [
+        "",
+        "example.com",
+        "/etc/passwd",
+        "--help",
+        "file:///etc/passwd",
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "ssh://git@example.com/repo",
+        "vscode://file/tmp",
+        "https://",
+    ] {
+        let error = desktop.call("open_url", json!({"url":url})).unwrap_err();
+        assert_eq!(error["message"], "Only http and https links can be opened", "{url:?}");
+    }
+    assert!(!record.exists(), "a rejected link never reaches the browser");
+
+    desktop.invoke("open_url", json!({"url":"https://github.com/a/b?x=1&y=$(id)#top"}));
+    desktop.invoke("open_url", json!({"url":" HTTP://example.com/a b\n--help"}));
+    assert_eq!(read(&record), "https://github.com/a/b?x=1&y=$(id)#top\nhttp://example.com/a%20b--help\n");
+    let error = desktop.call("open_url", json!({"url":"https://example.com/fail"})).unwrap_err();
+    assert_eq!(error["message"], "no browser");
+}
+
+#[test]
+fn closing_asks_the_page_then_the_user_and_never_gets_stuck() {
+    use EditState::*;
+    let mut guard = Guard::default();
+    assert_eq!(guard.requested(), Step::Close, "no page listens yet");
+    assert_eq!(guard.answered(Clean), Step::Stay, "the page starts listening");
+
+    assert_eq!(guard.requested(), Step::AskPage(1));
+    assert_eq!(guard.requested(), Step::Stay, "one question at a time");
+    assert_eq!(guard.answered(Dirty), Step::AskUser(Question::Unsaved));
+    assert_eq!(guard.requested(), Step::Stay);
+    assert_eq!(guard.timed_out(1), Step::Stay, "the page answered in time");
+    assert_eq!(guard.decided(false), Step::Stay);
+
+    assert_eq!(guard.requested(), Step::AskPage(2), "keeping the window asks again next time");
+    assert_eq!(guard.timed_out(1), Step::Stay, "an earlier request's timeout");
+    assert_eq!(guard.timed_out(2), Step::AskUser(Question::NotResponding));
+    assert_eq!(guard.answered(Clean), Step::Stay, "too late: the user is being asked");
+    assert_eq!(guard.decided(true), Step::Close);
+
+    for (state, step) in [(Saving, Step::AskUser(Question::Saving)), (Clean, Step::Close)] {
+        let mut guard = Guard::default();
+        guard.answered(Dirty);
+        assert_eq!(guard.requested(), Step::AskPage(1));
+        assert_eq!(guard.answered(state), step);
+    }
+}
+
+#[test]
+fn window_size_is_remembered_and_fits_the_monitor() {
+    let size = |width, height| Size { width, height };
+    let min = size(800, 560);
+    for (saved, area, expected) in [
+        (size(1240, 820), Some(size(1920, 1080)), size(1240, 820)),
+        (size(3000, 900), Some(size(1920, 1080)), size(1920, 900)),
+        (size(10, 10), Some(size(1920, 1080)), min),
+        (size(1240, 820), Some(size(640, 480)), min),
+        (size(1240, 820), None, size(1240, 820)),
+    ] {
+        assert_eq!(saved.fit(min, area), expected);
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("app/window.json");
+    assert_eq!(Placement::load(&path), None);
+    let placement = Placement { size: size(1240, 820), maximized: false };
+    placement.save(&path).unwrap();
+    assert_eq!(Placement::load(&path), Some(placement));
+    write(&path, "{\"width\":-1");
+    assert_eq!(Placement::load(&path), None);
+
+    // Maximizing keeps the size to return to, whichever of the size and the state comes first.
+    for events in [vec![(size(1920, 1050), false), (size(1920, 1050), true)], vec![(size(1920, 1050), true)]] {
+        let mut tracker = Tracker::new(placement);
+        tracker.observe(size(1000, 700), false);
+        for (size, maximized) in events {
+            tracker.observe(size, maximized);
+        }
+        assert_eq!(tracker.placement(), Placement { size: size(1000, 700), maximized: true });
+        tracker.observe(size(1000, 700), false);
+        assert_eq!(tracker.placement(), Placement { size: size(1000, 700), maximized: false });
+    }
+}
+
+#[test]
+fn each_daemon_socket_has_its_own_app_instance() {
+    let id = |socket: &str| instance_id("app.example", Path::new(socket));
+    assert_eq!(id("/run/user/1000/sk1ll/daemon.sock"), id("/run/user/1000/sk1ll/daemon.sock"));
+    assert_ne!(id("/run/user/1000/sk1ll/daemon.sock"), id("/tmp/fleet/alpha/daemon.sock"));
+    let key = id("/x").strip_prefix("app.example.s").unwrap().to_owned();
+    assert!(key.len() == 16 && key.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
 }
 
 fn inventory(name: &str, kind: &str, path: &Path) -> Value {

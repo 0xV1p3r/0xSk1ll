@@ -5,10 +5,15 @@ import { dialog, harnessAction, heading, isDisabled, launch } from './harness';
 import type { PlacementView } from '../types';
 
 it('applies the reviewed sync plan only after confirming, and asks again whenever the plan changed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
-  await heading('Settings');
+  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  await heading('Library');
+  // The header offers it on every screen.
+  daemon.override('preview_sync', () => Promise.reject({ message: 'sync is already running' }));
   await user.click(screen.getByRole('button', { name: 'Sync now' }));
   const sync = await dialog('Sync now');
+  expect(await sync.findByText('sync is already running')).toBeTruthy();
+  daemon.restore('preview_sync');
+  await user.click(sync.getByRole('button', { name: 'Preview again' }));
   expect(await sync.findByText('/home/dev/.claude/CLAUDE.md')).toBeTruthy();
   expect(sync.getByText('Review in Conflicts.')).toBeTruthy();
   for (const kind of ['update', 'conflict']) expect(sync.getByText(kind, { selector: 'dt' }).nextElementSibling?.textContent).toBe('1');

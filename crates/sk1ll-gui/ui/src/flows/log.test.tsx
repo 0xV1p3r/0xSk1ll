@@ -1,4 +1,4 @@
-// The Assignment log: reading it page by page, filtering it on the Server, and restoring an entry's previous value.
+// The Assignment log: reading it page by page, filtering it on the Server, and undoing an entry.
 import { expect, it } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, notify } from './harness';
@@ -18,7 +18,7 @@ it('pages through the log, filters it on the Server, and starts again from the n
   const { daemon, user } = launch('fleet', { hash: '#/assignment-log', setup: sixtyEntries });
   await heading('Assignment log');
   expect(await screen.findByText('#100')).toBeTruthy();
-  for (const label of ['Restored #101', 'Orphan cleared', 'Default applied', 'Machine removed', 'Harness added']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
+  for (const label of ['Undo of #101', 'Orphan cleared', 'Default applied', 'Machine removed', 'Harness added']) expect(screen.getAllByText(label).length).toBeGreaterThan(0);
   expect(screen.getByRole('option', { name: 'laptop' })).toBeTruthy();
   expect(screen.getByRole('option', { name: 'ops@laptop' })).toBeTruthy();
 
@@ -49,9 +49,20 @@ it('pages through the log, filters it on the Server, and starts again from the n
   await user.paste('pdf');
   await waitFor(() => expect(shown(99)).toBeNull());
   expect(shown(93)).toBeTruthy();
+
+  // A filter that fails doesn't leave the last one's entries listed as its own.
+  daemon.override('log', () => Promise.reject({ message: 'Server unavailable' }));
+  await user.selectOptions(screen.getByLabelText('Filter by machine'), 'workstation');
+  expect(await screen.findByText('Could not load these log entries')).toBeTruthy();
+  expect(shown(93)).toBeNull();
+  daemon.restore('log');
+  await user.clear(screen.getByLabelText('Search items'));
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByText('#100')).toBeTruthy();
+  expect(screen.queryByText('Could not load these log entries')).toBeNull();
 });
 
-it('refreshes its filters from the Fleet, and restores an entry\'s previous value as a new entry', async () => {
+it('refreshes its filters from the Fleet, and undoes an entry as a new entry, or says that nothing changed', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/assignment-log' });
   await heading('Assignment log');
   await screen.findByText('#120');
@@ -59,13 +70,25 @@ it('refreshes its filters from the Fleet, and restores an entry\'s previous valu
   daemon.log.unshift({ ...daemon.log[0], id: 121, machine: 'remote' });
   await notify('fleet');
   expect(await screen.findByRole('option', { name: 'remote' })).toBeTruthy();
-  // `remote` isn't in the Fleet any more: its entries can't be restored.
+  // `remote` isn't in the Fleet any more: its entries can't be undone.
   expect(screen.getAllByText('Machine removed').length).toBeGreaterThan(0);
 
-  await user.click(screen.getByRole('button', { name: /^Restore On for log entry 120: skill:deploy on workstation \/ claude/ }));
-  await user.click((await dialog('Restore Assignment?')).getByRole('button', { name: 'Restore' }));
-  expect(await screen.findByText('Restored Assignment skill:deploy on workstation / claude to On.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Undo log entry 120: skill:deploy on workstation / claude' }));
+  const undo = await dialog('Undo this change?');
+  expect(undo.getByText('Sets deploy in workstation / claude back to On. Log entry #120 changed it from On to Off.')).toBeTruthy();
+  await user.click(undo.getByRole('button', { name: 'Undo' }));
+  expect(await screen.findByText('Set deploy in workstation / claude back to On')).toBeTruthy();
   expect(daemon.sent('undo')).toEqual([{ entry: 120 }]);
   expect(await screen.findByText('#122')).toBeTruthy();
-  expect(screen.getAllByText('Restored #120').length).toBeGreaterThan(0);
+  expect(screen.getAllByText('Undo of #120').length).toBeGreaterThan(0);
+
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await user.click(screen.getByRole('button', { name: /^Undo log entry 120:/ }));
+  await user.click((await dialog('Undo this change?')).getByRole('button', { name: 'Undo' }));
+  expect(await screen.findByText('Already On, nothing changed')).toBeTruthy();
+});
+
+it('says where Assignment changes will show while there are none', async () => {
+  launch('fleet', { hash: '#/assignment-log', setup: daemon => { daemon.log.length = 0; } });
+  expect(await screen.findByText('Assignment changes will appear here.')).toBeTruthy();
 });

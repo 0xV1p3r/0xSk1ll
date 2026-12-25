@@ -1,5 +1,7 @@
-import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
-import { Check, CircleAlert, Info, Inbox, LoaderCircle } from 'lucide-react';
+import { Children, isValidElement, useEffect, useState, type CSSProperties, type ReactNode } from 'react';
+import { Check, CircleAlert, CircleCheck, Info, Inbox, LoaderCircle, TriangleAlert, type LucideIcon } from 'lucide-react';
+import { Toggle } from '@base-ui/react/toggle';
+import { ToggleGroup } from '@base-ui/react/toggle-group';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -15,6 +17,7 @@ import { toast } from './toast';
 import { useMutation } from './hooks';
 import { matrixCheckbox } from './assignments';
 import { ago, statusLabels, statusTone, time } from './model';
+import { scanDiff } from './textDiff';
 import type { MachineStatus } from './types';
 
 const changeTone = { added: 'success', modified: 'info', deleted: 'destructive' } as const;
@@ -31,42 +34,86 @@ export function CheckboxSwatch({ explicit, enabled }: { explicit: boolean; enabl
   return <span inert aria-hidden className="inline-flex"><Checkbox tabIndex={-1} className={matrixCheckbox(explicit, enabled)} checked={enabled} /></span>;
 }
 type DiffRow = { kind: 'file' | 'hunk' | 'add' | 'delete' | 'context' | 'note'; text: string; old?: number; new?: number };
-// Parses a unified diff into rows with line numbers. A `---`/`+++` pair becomes one file row naming the new side.
+type DiffFile = { name: string; git: boolean; from?: string; mode?: string; state?: 'new' | 'deleted'; binary?: boolean; rows: DiffRow[] };
+// A path as git prints it: maybe quoted with octal escapes, and with a tab after a name that has spaces.
+function diffPath(text: string, prefix: RegExp) {
+  const quoted = /^"(.*)"\t?$/.exec(text);
+  if (!quoted) return text.replace(/\t$/, '').replace(prefix, '');
+  const bytes = quoted[1].replaceAll('%', '%25').replace(/\\([0-7]{3})/g, (_, octal: string) => `%${parseInt(octal, 8).toString(16).padStart(2, '0')}`).replace(/\\(["\\])/g, '$1');
+  try { return decodeURIComponent(bytes).replace(prefix, ''); } catch { return quoted[1].replace(prefix, ''); }
+}
+// Parses a unified diff into rows with line numbers, each file under one row that names it.
 function diffRows(diff: string): DiffRow[] {
-  const lines = diff.replace(/\n$/, '').split('\n');
-  const rows: DiffRow[] = [];
-  let oldLine = 0, newLine = 0, inHunk = false;
+  const files: DiffFile[] = [];
+  const start = (name: string, git: boolean) => { const file: DiffFile = { name, git, rows: [] }; files.push(file); return file; };
+  const current = () => files.at(-1) ?? start('', false);
+  const note = (text: string) => { current().rows.push({ kind: 'note', text }); };
+  const lines = scanDiff(diff);
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    if (line.startsWith('diff --git ') || line.startsWith('index ')) continue;
-    if (!inHunk && line.startsWith('--- ') && lines[i + 1]?.startsWith('+++ ')) {
-      const from = line.slice(4).replace(/^a\//, ''), to = lines[i + 1].slice(4).replace(/^b\//, '');
-      rows.push({ kind: 'file', text: from === to || from === '/dev/null' ? to : to === '/dev/null' ? from : `${from} → ${to}` });
-      i++; continue;
+    const { kind, text, ...numbers } = lines[i];
+    if (kind !== 'head') { current().rows.push({ kind: kind === 'marker' ? 'note' : kind, text, ...numbers }); continue; }
+    const file = files.at(-1);
+    if (text.startsWith('diff --git ')) {
+      // Both halves are the same path, unless a rename below names them.
+      const paths = text.slice(11);
+      start(diffPath(paths.slice(0, (paths.length - 1) / 2), /^a\//), true);
+    } else if (text.startsWith('--- ') && lines[i + 1]?.text.startsWith('+++ ')) {
+      const from = diffPath(text.slice(4), /^a\//), to = diffPath(lines[++i].text.slice(4), /^b\//);
+      // `git diff` already started this file.
+      const target = file?.git && !file.rows.some(row => row.kind !== 'note') ? file : start('', false);
+      target.name = from === to || from === '/dev/null' ? to : to === '/dev/null' ? from : `${from} → ${to}`;
+    } else if (!text || /^(index|similarity index|dissimilarity index) /.test(text) || file?.binary) continue;
+    else {
+      const [, field, value] = /^(old mode|new mode|new file mode|deleted file mode|rename from|rename to|copy from|copy to) (.*)$/.exec(text) ?? [];
+      if (!field) {
+        if (/^(Binary files .* differ|GIT binary patch)$/.test(text)) { current().binary = true; note('Binary files differ'); } else note(text);
+      } else if (field === 'old mode') current().mode = value;
+      else if (field === 'new mode') note(`File mode changed: ${current().mode ?? 'unknown'} → ${value}`);
+      else if (field.endsWith('file mode')) current().state = field === 'new file mode' ? 'new' : 'deleted';
+      else if (field.endsWith(' from')) current().from = diffPath(value, /^$/);
+      else {
+        const target = current();
+        target.name = `${target.from ?? 'unknown'} → ${diffPath(value, /^$/)}`;
+        note(`${field === 'rename to' ? 'Renamed' : 'Copied'}: ${target.name}`);
+      }
     }
-    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
-    if (hunk) { oldLine = +hunk[1]; newLine = +hunk[2]; inHunk = true; rows.push({ kind: 'hunk', text: line }); continue; }
-    if (line.startsWith('\\')) rows.push({ kind: 'note', text: line });
-    else if (line.startsWith('+')) rows.push({ kind: 'add', text: line, new: inHunk ? newLine++ : undefined });
-    else if (line.startsWith('-')) rows.push({ kind: 'delete', text: line, old: inHunk ? oldLine++ : undefined });
-    else rows.push({ kind: inHunk ? 'context' : 'note', text: line, old: inHunk ? oldLine++ : undefined, new: inHunk ? newLine++ : undefined });
-    // A blank line between files ends the hunk.
-    if (!line && inHunk && lines[i + 1]?.startsWith('--- ')) inHunk = false;
   }
+  for (const file of files) if (file.state && !file.rows.length) file.rows.push({ kind: 'note', text: file.state === 'new' ? 'New empty file' : 'Deleted empty file' });
   // One file needs no label: its path is already shown beside the diff.
-  return rows.filter(row => row.kind === 'file').length > 1 ? rows : rows.filter(row => row.kind !== 'file');
+  return files.flatMap(file => files.length > 1 && file.name ? [{ kind: 'file' as const, text: file.name }, ...file.rows] : file.rows);
+}
+/** The changed lines of a unified diff; file headers don't count. */
+export function diffCounts(diff: string): { additions: number; deletions: number } {
+  const changed = scanDiff(diff);
+  return { additions: changed.filter(line => line.kind === 'add').length, deletions: changed.filter(line => line.kind === 'delete').length };
+}
+// Bidi controls, zero-width characters and invisible tags can make text read differently from what a file holds.
+const hiddenCharacter = /[\u{ad}\u{61c}\u{180e}\u{200b}-\u{200f}\u{202a}-\u{202e}\u{2060}-\u{206f}\u{feff}\u{e0000}-\u{e007f}]/gu;
+// The joiner inside an emoji is ordinary.
+const joinsEmoji = (text: string, at: number) => text[at] === '\u200d'
+  && /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u.test(text.slice(0, at)) && /^\p{Extended_Pictographic}/u.test(text.slice(at + 1));
+const hiddenIn = (text: string) => [...text.matchAll(hiddenCharacter)].filter(match => !joinsEmoji(text, match.index));
+function visible(text: string): ReactNode {
+  const parts: ReactNode[] = [];
+  let end = 0;
+  for (const { 0: character, index } of hiddenIn(text)) {
+    parts.push(text.slice(end, index), <mark key={index}>U+{character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}</mark>);
+    end = index + character.length;
+  }
+  return parts.length ? [...parts, text.slice(end)] : text;
 }
 // Unified diff lines with an old/new line-number gutter. Numbers are CSS-drawn so copying keeps the `+`/`-` text intact.
 export function DiffLines({ diff }: { diff: string }) {
   const rows = diffRows(diff);
   const digits = Math.max(2, ...rows.map(row => String(Math.max(row.old ?? 0, row.new ?? 0)).length));
   return <div className="w-max min-w-full" style={{ '--diff-gutter': `${digits}ch` } as CSSProperties}>{rows.map((row, i) => row.kind === 'file' || row.kind === 'hunk'
-    ? <div key={i} data-kind={row.kind}>{row.text}</div>
-    : <div key={i} data-kind={row.kind}><span aria-hidden data-n={row.old ?? ''} /><span aria-hidden data-n={row.new ?? ''} />{row.text || ' '}</div>)}</div>;
+    ? <div key={i} data-kind={row.kind}>{visible(row.text)}</div>
+    : <div key={i} data-kind={row.kind}><span aria-hidden data-n={row.old ?? ''} /><span aria-hidden data-n={row.new ?? ''} />{visible(row.text) || ' '}</div>)}</div>;
 }
 // The one frame every diff uses: bordered, scrollable, monospace.
 export function DiffView({ diff, label, empty = 'No differences.', className }: { diff: string; label: string; empty?: string; className?: string }) {
   return <pre tabIndex={0} aria-label={label} className={cn('diff min-w-0 max-w-full max-h-[32rem] overflow-auto rounded-md border bg-card font-mono text-xs leading-5 outline-none [tab-size:4] focus-visible:ring-3 focus-visible:ring-ring', className)}>
+    {hiddenIn(diff).length > 0 && <span className="sticky left-0 block w-fit px-3 py-1.5 font-sans whitespace-normal text-warning-foreground">Hidden characters are shown as U+ codes.</span>}
     {diff.trim() ? <DiffLines diff={diff} /> : <span className="block px-3 py-2 font-sans text-muted-foreground">{empty}</span>}</pre>;
 }
 export function StatusBadge({ status }: { status: MachineStatus }) {
@@ -76,21 +123,35 @@ export function ErrorNotice({ error, title = 'Could not complete the request' }:
   return error ? <Alert variant="destructive" role="alert"><CircleAlert /><AlertTitle>{title}</AlertTitle>
     <AlertDescription className="break-words">{error}</AlertDescription></Alert> : null;
 }
-export function Notice({ title, children, tone = 'default', action }: { title: string; children: ReactNode; tone?: 'default' | 'destructive'; action?: ReactNode }) {
-  return <Alert variant={tone} role={tone === 'destructive' ? 'alert' : 'status'} className={action ? 'has-[>svg]:grid-cols-[auto_1fr_auto]' : undefined}>{tone === 'destructive' ? <CircleAlert /> : <Info />}
+const noticeIcons = { default: Info, success: CircleCheck, warning: TriangleAlert, destructive: CircleAlert };
+export function Notice({ title, children, tone = 'default', action }: { title: string; children: ReactNode; tone?: keyof typeof noticeIcons; action?: ReactNode }) {
+  const Icon = noticeIcons[tone];
+  return <Alert variant={tone} role={tone === 'destructive' ? 'alert' : 'status'} className={action ? 'has-[>svg]:grid-cols-[auto_1fr_auto]' : undefined}><Icon />
     <AlertTitle>{title}</AlertTitle><AlertDescription className={cn('col-start-2', tone === 'destructive' && 'text-foreground/85!')}>{children}</AlertDescription>
     {action && <div className="col-start-3 row-span-2 row-start-1 self-center pl-2">{action}</div>}</Alert>;
 }
-export function Nothing({ title = 'Nothing here', children, className, action }: { title?: string; children: ReactNode; className?: string; action?: ReactNode }) {
-  return <Empty className={cn('border border-dashed', className)}><EmptyHeader><EmptyMedia variant="icon"><Inbox /></EmptyMedia>
+// Pass `icon={Check}` when an empty list is the good outcome.
+export function Nothing({ title = 'Nothing here', children, className, action, icon: Icon = Inbox }: { title?: string; children: ReactNode; className?: string; action?: ReactNode; icon?: LucideIcon }) {
+  return <Empty className={cn('border border-dashed', className)}><EmptyHeader><EmptyMedia variant="icon"><Icon /></EmptyMedia>
     <EmptyTitle>{title}</EmptyTitle><EmptyDescription>{children}</EmptyDescription></EmptyHeader>{action && <EmptyContent>{action}</EmptyContent>}</Empty>;
 }
 export function Loading({ rows = 3 }: { rows?: number }) {
   return <div className="flex flex-col gap-2" role="status" aria-label="Loading">
     {Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}</div>;
 }
+const leadingIcon = (node: ReactNode) => isValidElement<{ 'data-icon'?: string }>(node) && node.props['data-icon'] === 'inline-start';
+// The spinner takes the place of the button's leading icon, so the button keeps its width. A label without one gains the spinner.
 export function Pending({ pending, children }: { pending: boolean; children: ReactNode }) {
-  return <>{pending && <LoaderCircle data-icon="inline-start" className="animate-spin" />}{children}</>;
+  if (!pending) return <>{children}</>;
+  return <><LoaderCircle data-icon="inline-start" className="animate-spin" />{Children.toArray(children).filter(child => !leadingIcon(child))}</>;
+}
+// One choice out of a few, as joined buttons with optional counts. `value` null presses none of them.
+export function Segmented<V extends string>({ label, value, onChange, options, className }: {
+  label: string; value: V | null; onChange: (value: V) => void; options: readonly { value: V; label: string; count?: number; ariaLabel?: string }[]; className?: string;
+}) {
+  return <ToggleGroup aria-label={label} value={value === null ? [] : [value]} onValueChange={next => { if (next.length) onChange(next[0] as V); }} className={cn('flex rounded-lg border bg-background p-0.5', className)}>
+    {options.map(option => <Toggle key={option.value} value={option.value} aria-label={option.ariaLabel} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:text-foreground"><span>{option.label}</span>{option.count !== undefined && <span className="text-[11px] text-muted-foreground tabular-nums">{option.count}</span>}</Toggle>)}
+  </ToggleGroup>;
 }
 // A small titled block of key/value rows.
 export function Details({ rows, className }: { rows: [string, ReactNode][]; className?: string }) {
@@ -118,11 +179,11 @@ export function Panel({ children, className, label }: { children: ReactNode; cla
 export function PanelToolbar({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cn('flex flex-wrap items-center gap-2 border-b px-3.5 py-2.5', className)}>{children}</div>;
 }
-export function Action({ label, action, onDone, disabled = false, variant = 'outline', ariaLabel, doneLabel, className, announceDone = true, toastOnDone }: {
+export function Action({ label, action, onDone, disabled = false, variant = 'outline', ariaLabel, doneLabel, className, announceDone = true, toastOnDone, size = 'sm', failure }: {
   label: string; action: () => Promise<unknown>; onDone?: () => void; disabled?: boolean;
-  variant?: 'outline' | 'default' | 'ghost' | 'secondary'; ariaLabel?: string; doneLabel?: string; className?: string; announceDone?: boolean; toastOnDone?: string;
+  variant?: 'outline' | 'default' | 'ghost' | 'secondary'; ariaLabel?: string; doneLabel?: string; className?: string; announceDone?: boolean; toastOnDone?: string; size?: 'xs' | 'sm' | 'default'; failure?: string;
 }) {
-  const mutation = useMutation(onDone);
+  const mutation = useMutation(onDone, failure);
   const [done, setDone] = useState(false);
   useEffect(() => {
     if (!done) return;
@@ -130,23 +191,23 @@ export function Action({ label, action, onDone, disabled = false, variant = 'out
     return () => clearTimeout(timer);
   }, [done]);
   return <div className="flex min-w-0 flex-col items-start gap-2">
-    <Button variant={variant} size="sm" className={className} aria-label={ariaLabel} disabled={disabled} aria-disabled={disabled || mutation.pending}
+    <Button variant={variant} size={size} className={className} aria-label={ariaLabel} disabled={disabled} aria-disabled={disabled || mutation.pending}
       onClick={() => { if (!disabled && !mutation.pending) void mutation.run(action, () => { setDone(!!doneLabel); if (toastOnDone) toast({ title: toastOnDone }); }); }}>
       {done ? <><Check data-icon="inline-start" />{doneLabel}</> : <Pending pending={mutation.pending}>{label}</Pending>}</Button>
     {announceDone && <span role="status" className="sr-only">{done ? doneLabel : ''}</span>}
     <ErrorNotice error={mutation.error} /></div>;
 }
-export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, variant = 'destructive', triggerVariant = variant === 'destructive' ? 'destructive-outline' : variant, size = 'sm' }: {
+export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, variant = 'destructive', triggerVariant = variant === 'destructive' ? 'destructive-outline' : variant, size = 'sm', failure }: {
   label: string; title: string; description: ReactNode; body?: ReactNode; action: () => Promise<unknown>;
   onDone: () => void; disabled?: boolean; typed?: string; ariaLabel?: string; confirmLabel?: string;
-  variant?: 'destructive' | 'default'; triggerVariant?: 'destructive-outline' | 'default' | 'outline'; size?: 'sm' | 'default';
+  variant?: 'destructive' | 'default'; triggerVariant?: 'destructive-outline' | 'default' | 'outline'; size?: 'sm' | 'default'; failure?: string;
 }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState('');
-  const mutation = useMutation();
-  return <Dialog open={open} onOpenChange={value => { if (!mutation.pending) { if (value) setText(''); setOpen(value); } }}>
+  const mutation = useMutation(undefined, failure);
+  return <Dialog open={open} onOpenChange={value => { if (!mutation.pending) { if (value) { setText(''); mutation.reset(); } setOpen(value); } }}>
     <DialogTrigger render={<Button variant={triggerVariant} size={size} aria-label={ariaLabel} disabled={disabled} />}>{label}</DialogTrigger>
-    <DialogContent showCloseButton={!mutation.pending}><DialogHeader><DialogTitle>{title}</DialogTitle>
+    <DialogContent busy={mutation.pending}><DialogHeader><DialogTitle>{title}</DialogTitle>
       <DialogDescription>{description}</DialogDescription></DialogHeader>
       {body}
       {typed && <Field><FieldLabel htmlFor="confirm-machine">Type <code className="font-mono">{typed}</code> to confirm</FieldLabel>

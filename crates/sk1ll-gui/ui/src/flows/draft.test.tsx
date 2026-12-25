@@ -1,7 +1,7 @@
 // Reviewing this Machine's Draft: Commit, Restore, Push, and getting past a Blocked pull with Keep mine.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
-import { dialog, heading, isDisabled, launch, notify } from './harness';
+import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('commits the reviewed selection and refuses to commit once the Draft changed under the dialog', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/draft' });
@@ -22,6 +22,9 @@ it('commits the reviewed selection and refuses to commit once the Draft changed 
   await user.click(trigger);
   let commit = await dialog('Commit to Baseline');
   expect((commit.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('commit release-notes, style from workstation');
+  // The rows say what a commit takes; the first look is at the diffs.
+  expect(commit.getByRole('button', { name: /^release-notes\s*Skill\s*Added\s*\+6/ })).toBeTruthy();
+  expect(document.activeElement).toBe(commit.getByRole('button', { name: 'Expand all diffs' }));
   await user.keyboard('{Escape}');
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 
@@ -47,51 +50,137 @@ it('commits the reviewed selection and refuses to commit once the Draft changed 
   await user.click(commit.getByRole('button', { name: 'Commit' }));
 
   const sha = await screen.findByText('7d1e9a0b3c5f8e2d');
-  expect(screen.getByText('Pushed to the Server.')).toBeTruthy();
+  expect(screen.getByText(/Pushed to the Server\./)).toBeTruthy();
+  // Committed items leave with the dialog, and the result is announced once.
+  expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull();
+  expect(screen.getAllByText('Commit complete')).toHaveLength(1);
   expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style'], message: 'Tighten the style rule' } }]);
-  await waitFor(() => expect(sha.closest('[tabindex="-1"]')?.contains(document.activeElement)).toBe(true));
+  await waitFor(() => expect(document.activeElement).toBe(sha.closest('[tabindex="-1"]')));
   expect(await screen.findByText('Draft is clean')).toBeTruthy();
 });
 
 it('restores only the reviewed items, even when an edit or a new item arrives while Restore is open', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+    daemon.draft.push({ item: 'skill:style', change: 'added', paths: ['personal/style/SKILL.md'], fingerprint: 's1' });
+  } });
   await heading('Draft');
-  const trigger = await screen.findByRole('button', { name: 'Restore all' });
-  await user.click(screen.getByRole('button', { name: 'Restore selected' }));
-  await dialog('Restore 2 selected items?');
-  await user.click(screen.getByRole('button', { name: 'Cancel' }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Restore selected' })));
-
+  const trigger = await screen.findByRole('button', { name: 'Restore (3)' });
+  expect(screen.queryByRole('button', { name: 'Restore all' })).toBeNull();
   await user.click(trigger);
-  const restore = await dialog('Restore all Draft items?');
-  expect(restore.getByText('Return release-notes, style to Baseline. Draft changes to these items will be lost.')).toBeTruthy();
+  const restore = await dialog('Restore 3 Draft items?');
+  // A Skill and a Rule with the same name are told apart.
+  expect(restore.getByText('Return release-notes, style (Rule), style (Skill) to Baseline. Draft changes to these items will be lost.')).toBeTruthy();
   // A binary edit changes only the fingerprint; a new item appears.
   daemon.draft.find(entry => entry.item === 'rule:style')!.fingerprint = 'binary-edit';
   daemon.draft.push({ item: 'skill:new', change: 'added', paths: ['personal/new/SKILL.md'], fingerprint: 'n1' });
   await notify('draft');
-  await restore.findByText('new: added to Draft');
-  expect(restore.getByText('style: Draft content changed')).toBeTruthy();
-  expect(isDisabled(restore.getByRole('button', { name: 'Restore all' }))).toBe(true);
+  await restore.findByText('style (Rule): Draft content changed');
+  const confirm = restore.getByRole('button', { name: 'Restore 3 items' });
+  expect(isDisabled(confirm)).toBe(true);
   // Going back to the reviewed bytes doesn't undo the need to review.
   daemon.draft.find(entry => entry.item === 'rule:style')!.fingerprint = 'b2';
   await notify('draft');
-  const review = restore.getByRole('button', { name: 'Review updated Draft' });
-  await waitFor(() => expect(isDisabled(review)).toBe(false));
-  expect(isDisabled(restore.getByRole('button', { name: 'Restore all' }))).toBe(true);
-  await user.click(review);
-  await user.click(restore.getByRole('button', { name: 'Restore all' }));
+  await waitFor(() => expect(isDisabled(restore.getByRole('button', { name: 'Review updated Draft' }))).toBe(false));
+  expect(isDisabled(confirm)).toBe(true);
+  await user.click(restore.getByRole('button', { name: 'Review updated Draft' }));
+  await user.click(confirm);
 
-  await waitFor(() => expect(daemon.sent('restore')).toEqual([{ request: { items: ['skill:release-notes', 'rule:style'], all: false } }]));
+  await waitFor(() => expect(daemon.sent('restore')).toEqual([{ request: { items: ['skill:release-notes', 'rule:style', 'skill:style'], all: false } }]));
   await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull());
   expect(screen.getByRole('checkbox', { name: 'Select skill:new' })).toBeTruthy();
-  // Arriving items join the selection until the selection is changed by hand.
   expect(screen.getByRole('button', { name: 'Commit (1)' })).toBeTruthy();
-  await user.click(screen.getByRole('checkbox', { name: 'Select skill:new' }));
+});
+
+it('keeps the selection, open diffs and an edited commit message, and selects every item that arrives', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  await heading('Draft');
+  await user.click(await screen.findByRole('checkbox', { name: 'Select skill:release-notes' }));
+  // The name toggles the diff too.
+  await user.click(within(screen.getByRole('region', { name: 'Draft' })).getByText('style'));
+  expect(screen.getByLabelText('Unified diff for rule:style')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
+  await user.type((await dialog('Commit to Baseline')).getByRole('textbox', { name: 'Message' }), ', by hand');
+  await user.keyboard('{Escape}');
+  await user.click(nav().getByRole('button', { name: 'Imports' }));
+  await heading('Imports');
+  await user.click(nav().getByRole('button', { name: 'Draft' }));
+  expect(await screen.findByRole('button', { name: 'Commit (1)' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Diff for rule:style' }).getAttribute('aria-expanded')).toBe('true');
   daemon.draft.push({ item: 'rule:later', change: 'added', paths: ['instructions/later.md'], fingerprint: 'l1' });
   await notify('draft');
-  const later = await screen.findByRole('checkbox', { name: 'Select rule:later' });
-  expect(later.getAttribute('aria-checked')).toBe('false');
-  expect(isDisabled(screen.getByRole('button', { name: /^Commit/ }))).toBe(true);
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  const message = (await dialog('Commit to Baseline')).getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  expect(message.value).toBe('commit style from workstation, by hand');
+  await user.type(message, '{Control>}{Enter}{/Control}');
+  await waitFor(() => expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style', 'rule:later'], message: 'commit style from workstation, by hand' } }]));
+
+  // The item left out stays out, new ones don't, and the next message starts fresh.
+  await waitFor(() => expect(screen.getByText('Draft item', { exact: false, selector: 'span' }).textContent).toBe('1 Draft item'));
+  daemon.draft.push({ item: 'skill:next', change: 'added', paths: ['personal/next/SKILL.md'], fingerprint: 'n1' });
+  await notify('draft');
+  await user.click(await screen.findByRole('button', { name: 'Commit (1)' }));
+  expect(((await dialog('Commit to Baseline')).getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement).value).toBe('commit next from workstation');
+});
+
+it('stays usable while the Draft is read again, and looks at that read before it commits or restores', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  await heading('Draft');
+  let read: (() => void) | undefined;
+  for (const [open, title, confirm, cmd] of [['Commit (2)', 'Commit to Baseline', 'Commit', 'commit'], ['Restore (2)', 'Restore 2 Draft items?', 'Restore 2 items', 'restore']] as const) {
+    await user.click(await screen.findByRole('button', { name: open }));
+    const review = await dialog(title);
+    // This read stalls, and by the time it is done the rule has another content.
+    daemon.override('draft', () => new Promise(resolve => { const before = read; read = () => { before?.(); resolve(structuredClone(daemon.draft)); }; }));
+    await notify('draft');
+    await waitFor(() => expect(read).toBeTruthy());
+    daemon.draft.find(entry => entry.item === 'rule:style')!.fingerprint += '-edited';
+    const button = review.getByRole('button', { name: confirm });
+    expect(isDisabled(button)).toBe(false);
+    await user.click(button);
+    expect(daemon.sent(cmd)).toEqual([]);
+    daemon.restore('draft');
+    read!(); read = undefined;
+    expect(await review.findByText('style: Draft content changed')).toBeTruthy();
+    await waitFor(() => expect(isDisabled(review.getByRole('button', { name: 'Review updated Draft' }))).toBe(false));
+    expect(daemon.sent(cmd)).toEqual([]);
+    await user.click(review.getByRole('button', { name: 'Cancel' }));
+  }
+});
+
+it.each([
+  { name: 'turned back into Draft', response: { uncommitted: true, push_error: 'the Baseline conflicts' }, title: 'Not committed', text: /Your changes are back in Draft\./, push: false },
+  { name: 'refused by the Server', response: { push_refused: true, push_error: 'the server refused the push for good: no Item ID' }, title: 'Committed, not pushed', text: /no Item ID/, push: false },
+  { name: 'not pushed', response: { push_error: 'connection reset' }, title: 'Committed, not pushed', text: /connection reset/, push: true },
+  { name: 'committed offline', connection: 'offline' as const, response: { push_error: 'offline: queued until the server is reachable' }, title: 'Committed, not pushed yet', text: /when this Machine reconnects/, push: true },
+])('says what became of a commit that was $name', async ({ response, connection, title, text, push }) => {
+  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => { daemon.status.report.unpushed = []; if (connection) daemon.status.connection = connection; } });
+  await heading('Draft');
+  daemon.override('commit', args => {
+    const { items } = args.request as { items: string[] };
+    if (response.uncommitted) Object.assign(daemon.status.report, { blocked: true, clashes: items });
+    else { daemon.draft.splice(0); Object.assign(daemon.status.report, { drafts: [], unpushed: items, ...response.push_refused && { push_refused: 'no Item ID' } }); }
+    return Promise.resolve({ sha: '5ha', items, message: '', pushed: false, ...response });
+  });
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  const commit = await dialog('Commit to Baseline');
+  expect(!!commit.queryByText(/Server disconnected: this commit stays on this Machine until it reconnects\./)).toBe(!!connection);
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  const panel = await waitFor(() => { const found = document.activeElement as HTMLElement; expect(found.textContent).toContain(title); return found; });
+  expect(panel.getAttribute('tabindex')).toBe('-1');
+  expect(within(panel).getByText(text)).toBeTruthy();
+  expect(screen.queryByText('Commit complete')).toBeNull();
+  if (response.uncommitted) {
+    expect(await screen.findByRole('list', { name: 'Clashing items' })).toBeTruthy();
+    expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Select rule:style' })).toBeTruthy();
+    return;
+  }
+  expect(await screen.findByText('Draft is clean')).toBeTruthy();
+  expect(!!within(panel).queryByRole('button', { name: 'Push now' })).toBe(push);
+  // Pushed since, by the Daemon or from the command palette.
+  daemon.status.report.unpushed = []; delete daemon.status.report.push_refused;
+  await notify('status');
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull());
 });
 
 it('gets past a Blocked pull by keeping this Machine\'s version, one item or all at once', async () => {
@@ -109,7 +198,7 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
   const restore = clashes.getByRole('button', { name: 'Restore rule:style' });
   await waitFor(() => expect(isDisabled(restore)).toBe(false));
   await user.click(restore);
-  const blocked = await dialog('Restore 1 selected item?');
+  const blocked = await dialog('Restore 1 Draft item?');
   expect(blocked.getByText(/Your version is kept in Recovery/)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
@@ -162,7 +251,12 @@ it('says when there was nothing to push, and why a push after a commit failed', 
   const commit = await dialog('Commit to local repository');
   await user.click(commit.getByRole('checkbox', { name: 'Push after commit' }));
   await user.click(commit.getByRole('button', { name: 'Commit' }));
-  expect(await screen.findByText('origin is unreachable')).toBeTruthy();
+  // In the panel and in a toast, both under the same title; the push can be tried again.
+  await waitFor(() => expect(screen.getAllByText('origin is unreachable')).toHaveLength(2));
+  expect(screen.getAllByText('Committed, not pushed')).toHaveLength(2);
+  daemon.override('push', () => Promise.reject({ message: 'still unreachable' }));
+  await user.click(screen.getByRole('button', { name: 'Push now' }));
+  expect(await screen.findByText('Push failed')).toBeTruthy();
 });
 
 it('pushes unpushed work and clears the notes an interrupted Keep mine left', async () => {
@@ -196,23 +290,68 @@ it('commits to the local repository in standalone, pushing to origin only when a
   const commit = await dialog('Commit to local repository');
   await user.click(commit.getByRole('checkbox', { name: 'Push after commit' }));
   await user.click(commit.getByRole('button', { name: 'Commit' }));
-  await screen.findByText('Pushed to origin.');
+  await screen.findByText(/Pushed to origin\./);
   expect(daemon.calls.map(call => call.cmd).filter(cmd => cmd === 'commit' || cmd === 'push')).toEqual(['commit', 'push']);
 });
 
-it('keeps Push and Pull off without an origin, and never commits once every reviewed item left the Draft', async () => {
-  const { daemon, user } = launch('standalone', { hash: '#/draft' });
+it.each([true, false])('says a standalone commit was turned back when the push conflicts (pushed with the commit: %s)', async together => {
+  const { daemon, user } = launch('standalone', { hash: '#/draft', setup: daemon => { daemon.status.has_origin = true; daemon.status.report.unpushed = []; } });
   await heading('Draft');
-  expect(isDisabled(await screen.findByRole('button', { name: 'Push' }))).toBe(true);
-  expect(isDisabled(screen.getByRole('button', { name: 'Pull' }))).toBe(true);
-  expect(screen.getByText('Push and Pull require an origin git remote.')).toBeTruthy();
+  const before = structuredClone(daemon.draft);
+  daemon.override('push', () => {
+    daemon.draft.splice(0, daemon.draft.length, ...before);
+    Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'], drafts: before.map(entry => entry.item), unpushed: [] });
+    return Promise.reject({ message: "can't push: the Baseline conflicts", status: 409 });
+  });
   await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
   const commit = await dialog('Commit to local repository');
+  if (together) await user.click(commit.getByRole('checkbox', { name: /Push/ }));
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  if (!together) {
+    expect(await screen.findByText('Commit complete')).toBeTruthy();
+    await user.click(screen.getByRole('button', { name: 'Push now' }));
+  }
+  expect(await screen.findByText('Not committed')).toBeTruthy();
+  expect(screen.queryByText('Commit complete')).toBeNull();
+  expect(screen.queryByText('Committed, not pushed')).toBeNull();
+});
+
+it('offers an edited message only for items it was written for', async () => {
+  const { user } = launch('fleet', { hash: '#/draft' });
+  await user.click(await screen.findByRole('checkbox', { name: 'Select rule:style' }));
+  await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
+  let message = (await dialog('Commit to Baseline')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  await user.clear(message); await user.type(message, 'Add release notes');
+  await user.keyboard('{Escape}');
+  await user.click(await screen.findByRole('checkbox', { name: 'Select skill:release-notes' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Select rule:style' }));
+  await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
+  message = (await dialog('Commit to Baseline')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
+  expect(message.value).toBe('commit style from workstation');
+});
+
+it('leaves Push and Pull out without an origin, and never commits once every reviewed item left the Draft', async () => {
+  const { daemon, user } = launch('standalone', { hash: '#/draft' });
+  await heading('Draft');
+  expect(await screen.findByText('Add an origin remote to push and pull.')).toBeTruthy();
+  expect(screen.queryByRole('button', { name: /^(Push|Pull)/ })).toBeNull();
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  let commit = await dialog('Commit to local repository');
   expect(commit.queryByRole('checkbox', { name: 'Push after commit' })).toBeNull();
-  daemon.draft.splice(0);
+  const removed = daemon.draft.splice(0);
   await notify('draft');
   await waitFor(() => expect(isDisabled(commit.getByRole('button', { name: 'Commit' }))).toBe(true));
   await user.click(commit.getByRole('button', { name: 'Review updated Draft' }));
   expect(isDisabled(commit.getByRole('button', { name: 'Commit' }))).toBe(true);
   expect(daemon.sent('commit')).toEqual([]);
+  await user.keyboard('{Escape}');
+
+  daemon.draft.push(...removed);
+  await notify('draft');
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  commit = await dialog('Commit to local repository');
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  expect(await screen.findByText('Commit complete')).toBeTruthy();
+  expect(await screen.findByText('Draft is clean')).toBeTruthy();
+  expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull();
 });

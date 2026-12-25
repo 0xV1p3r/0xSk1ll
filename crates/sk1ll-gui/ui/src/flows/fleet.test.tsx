@@ -1,6 +1,6 @@
 // Watching the Fleet: health, filters, each Machine's details, this Machine's queue and Assignments.
 import { expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { checked, dialog, heading, launch, nav, notify } from './harness';
 
 it('reads Fleet health, filters Machines, and removes one after confirming', async () => {
@@ -24,8 +24,19 @@ it('reads Fleet health, filters Machines, and removes one after confirming', asy
   await user.click(filters.getByRole('button', { name: 'Filter: All' }));
   expect(machines().getAllByRole('row')).toHaveLength(5);
 
-  // Blocked guidance leads with Keep mine, and Restore takes the Baseline.
-  expect(screen.getByText(/^On build-box, Keep mine on the clashing items/).textContent).toMatch(/or Restore them to take the Baseline/);
+  // A Blocked row names the choice; its details say what Keep mine overwrites. Any cell opens them, but a click that
+  // ends a text selection doesn't close them again.
+  expect(screen.getByText('Keep mine or Restore its clashing items.')).toBeTruthy();
+  const blocked = screen.getByRole('button', { name: 'Show details for build-box' }), cells = within(blocked.closest('tr')!).getAllByRole('cell');
+  await user.click(cells[5]);
+  const guidance = within(document.getElementById('machine-build-box')!).getByText(/^On build-box, Keep mine on the clashing items/);
+  expect(guidance.textContent).toMatch(/over this change\), or Restore them to take the Baseline/);
+  window.getSelection()!.selectAllChildren(cells[0]);
+  fireEvent.click(cells[0]);
+  expect(blocked.getAttribute('aria-expanded')).toBe('true');
+  window.getSelection()!.removeAllRanges();
+  await user.click(cells[0]);
+  expect(blocked.getAttribute('aria-expanded')).toBe('false');
 
   const toggle = screen.getByRole('button', { name: 'Show details for workstation' });
   await user.click(toggle);
@@ -54,6 +65,7 @@ it('reads Fleet health, filters Machines, and removes one after confirming', asy
   await user.click(screen.getByRole('button', { name: 'Add Machine' }));
   const code = await dialog('Join code');
   expect(await code.findByText('sk1ll-join-7Q2M-XK9P-44RD-ZT8W')).toBeTruthy();
+  expect(code.getByText(/choose Join a Fleet \(in Settings if it is already set up\), or run the command below/)).toBeTruthy();
   await user.keyboard('{Escape}');
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add Machine' })));
   // A code may be for a Machine that manages only itself.

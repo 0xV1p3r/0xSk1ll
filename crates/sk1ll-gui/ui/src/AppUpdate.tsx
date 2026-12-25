@@ -42,7 +42,7 @@ export function AppUpdateNotice({ canLeave }: { canLeave: () => boolean }) {
 export function UpdateToServerRelease({ canLeave }: { canLeave: () => boolean }) {
   const { supported, update, checking } = useAppUpdate();
   if (!supported) return null;
-  return <div className="mt-2 flex flex-wrap items-center gap-2">
+  return <div className="flex flex-wrap items-center gap-2">
     {update ? <UpdateButton canLeave={canLeave} label={`Update to ${update.version} and restart`} />
       : <Button variant="outline" size="sm" disabled={checking} onClick={() => void checkForUpdate()}><Pending pending={checking}>Check for updates</Pending></Button>}
   </div>;

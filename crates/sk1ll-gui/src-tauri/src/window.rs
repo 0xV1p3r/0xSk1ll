@@ -1,0 +1,167 @@
+//! The main window: one per Daemon socket, opened at the size it was closed at.
+//!
+//! The size is kept here rather than by tauri-plugin-window-state, which doesn't fit it to
+//! the monitor and saves the size with client-side decorations on Wayland, so the window
+//! would grow at every start.
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Manager, Monitor, Runtime, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+
+const LABEL: &str = "main";
+
+/// Logical pixels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Size {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Size {
+    /// This size within `area` (a monitor without its panels), but never below `min`.
+    pub fn fit(self, min: Size, area: Option<Size>) -> Size {
+        let area = area.unwrap_or(self);
+        Size { width: self.width.min(area.width).max(min.width), height: self.height.min(area.height).max(min.height) }
+    }
+}
+
+/// The size the window has when it isn't maximized, and whether it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    #[serde(flatten)]
+    pub size: Size,
+    pub maximized: bool,
+}
+
+impl Placement {
+    /// `None` without a readable file: the window opens at its default size.
+    pub fn load(path: &Path) -> Option<Self> {
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+    }
+
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(path, serde_json::to_vec(self)?)
+    }
+}
+
+/// Follows a window's size through its events.
+#[derive(Debug, Clone, Copy)]
+pub struct Tracker {
+    placement: Placement,
+    previous: Size,
+}
+
+impl Tracker {
+    pub fn new(placement: Placement) -> Self {
+        Self { placement, previous: placement.size }
+    }
+
+    pub fn placement(&self) -> Placement {
+        self.placement
+    }
+
+    pub fn observe(&mut self, size: Size, maximized: bool) {
+        if !maximized {
+            if size != self.placement.size {
+                self.previous = self.placement.size;
+                self.placement.size = size;
+            }
+        } else if !self.placement.maximized && size == self.placement.size {
+            // The new size can arrive before the maximized state: that wasn't a size of its own.
+            self.placement.size = self.previous;
+        }
+        self.placement.maximized = maximized;
+    }
+}
+
+struct Remembered(Mutex<Tracker>);
+
+fn placement_path<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PathBuf> {
+    Ok(app.path().app_config_dir()?.join("window.json"))
+}
+
+/// Opens the configured main window (`"create": false`, so that it never shows at another size first).
+pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
+    let config = app.config().app.windows.iter().find(|w| w.label == LABEL).ok_or(tauri::Error::WindowNotFound)?;
+    let default = Placement {
+        size: Size { width: config.width as u32, height: config.height as u32 },
+        maximized: config.maximized,
+    };
+    let min = Size {
+        width: config.min_width.unwrap_or_default() as u32,
+        height: config.min_height.unwrap_or_default() as u32,
+    };
+    let mut placement = Placement::load(&placement_path(app)?).unwrap_or(default);
+    placement.size = placement.size.fit(min, monitor_area(app));
+    let window = WebviewWindowBuilder::from_config(app, config)?
+        .inner_size(placement.size.width.into(), placement.size.height.into())
+        .maximized(placement.maximized)
+        .build()?;
+    app.manage(Remembered(Mutex::new(Tracker::new(placement))));
+    let tracked = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, WindowEvent::Resized(_) | WindowEvent::CloseRequested { .. }) {
+            // Not the event's own size, which includes client-side decorations.
+            let _ = observe(&tracked);
+        }
+    });
+    Ok(window)
+}
+
+fn observe<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
+    let maximized = window.is_maximized()?;
+    let size = window.inner_size()?.to_logical::<u32>(window.scale_factor()?);
+    if window.is_minimized()? || size.width == 0 || size.height == 0 {
+        return Ok(());
+    }
+    let state = window.state::<Remembered>();
+    let mut tracker = state.0.lock().unwrap_or_else(|e| e.into_inner());
+    tracker.observe(Size { width: size.width, height: size.height }, maximized);
+    Ok(())
+}
+
+/// Called as the app exits, also for the restart into an update.
+pub fn remember<R: Runtime>(app: &AppHandle<R>) {
+    let Some(state) = app.try_state::<Remembered>() else { return };
+    let placement = state.0.lock().unwrap_or_else(|e| e.into_inner()).placement();
+    let saved = placement_path(app).map_err(|e| e.to_string());
+    if let Err(e) = saved.and_then(|path| placement.save(&path).map_err(|e| e.to_string())) {
+        eprintln!("sk1ll-gui: the window size could not be saved: {e}");
+    }
+}
+
+/// The primary monitor's, or without one (Wayland has none) the smallest's, so the window
+/// fits wherever it opens.
+fn monitor_area<R: Runtime>(app: &AppHandle<R>) -> Option<Size> {
+    let area = |monitor: &Monitor| {
+        let size = monitor.work_area().size.to_logical::<u32>(monitor.scale_factor());
+        Size { width: size.width, height: size.height }
+    };
+    if let Ok(Some(primary)) = app.primary_monitor() {
+        return Some(area(&primary));
+    }
+    let monitors = app.available_monitors().ok()?;
+    monitors.iter().map(area).min_by_key(|size| u64::from(size.width) * u64::from(size.height))
+}
+
+/// Brings the running window to the front, for a second launch.
+pub fn focus<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(LABEL) else { return };
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+}
+
+/// The D-Bus name that finds the running app. One app per Daemon socket, not per login
+/// session: the apps of two dev Fleets, or of another `XDG_RUNTIME_DIR`, run side by side.
+pub fn instance_id(identifier: &str, socket: &Path) -> String {
+    let hash = Sha256::digest(socket.as_os_str().as_encoded_bytes());
+    let key: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
+    // A D-Bus name element can't start with a digit.
+    format!("{identifier}.s{key}")
+}

@@ -1,5 +1,5 @@
 // Line diff for comparing Unmanaged variants in the browser. Output matches the
-// `git diff` shape that DiffLines renders.
+// `git diff` shape that DiffLines renders. `scanDiff` reads that shape for everything that needs it.
 
 type Op = { kind: ' ' | '-' | '+'; line: string; a: number; b: number };
 
@@ -61,4 +61,61 @@ export function unifiedDiff(path: string, before: string | null, after: string |
     out.push(...hunk.map(op => op.kind + op.line));
   }
   return out.join('\n');
+}
+
+export type DiffLine = { kind: 'head' | 'hunk' | 'add' | 'delete' | 'context' | 'marker'; text: string; old?: number; new?: number };
+/** Classifies each line of a unified diff. The `@@` counts end a hunk, so a deleted `-- x` line isn't taken for the next
+ *  file's header. Lines past a wrong count, or without any hunk header, still count as changes. */
+export function scanDiff(diff: string): DiffLine[] {
+  const source = lines(diff);
+  let old = 0, now = 0, oldLeft = 0, newLeft = 0, body = false;
+  const header = (i: number) => source[i]?.startsWith('--- ') && source[i + 1]?.startsWith('+++ ');
+  return source.map((text, i): DiffLine => {
+    const hunk = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/.exec(text);
+    if (hunk) {
+      old = +hunk[1]; oldLeft = +(hunk[2] ?? 1); now = +hunk[3]; newLeft = +(hunk[4] ?? 1); body = true;
+      return { kind: 'hunk', text };
+    }
+    if (text.startsWith('\\')) return { kind: 'marker', text };
+    const open = oldLeft > 0 || newLeft > 0;
+    if (text.startsWith('diff --git ') || (!open && (!text || header(i)))) { body = false; oldLeft = newLeft = 0; return { kind: 'head', text }; }
+    if (!body && (!/^[+-]/.test(text) || header(i - 1))) return { kind: 'head', text };
+    if (text.startsWith('+')) { newLeft--; return { kind: 'add', text, new: body ? now++ : undefined }; }
+    if (text.startsWith('-')) { oldLeft--; return { kind: 'delete', text, old: body ? old++ : undefined }; }
+    oldLeft--; newLeft--;
+    return { kind: 'context', text, old: old++, new: now++ };
+  });
+}
+
+/** The diff that undoes `diff`: its sides swapped, with deletions still before additions. */
+export function reverseUnified(diff: string): string {
+  const out: string[] = [];
+  // The change block being read. A `\` marker stays with the line it follows.
+  let added: string[] = [], deleted: string[] = [], last = out;
+  const flush = () => { out.push(...added, ...deleted); added = []; deleted = []; last = out; };
+  const side = (path: string, prefix: 'a' | 'b') => path.replace(/^("?)[ab]\//, `$1${prefix}/`);
+  const scanned = scanDiff(diff);
+  for (let i = 0; i < scanned.length; i++) {
+    const { kind, text } = scanned[i];
+    if (kind === 'add') { added.push(`-${text.slice(1)}`); last = added; continue; }
+    if (kind === 'delete') { deleted.push(`+${text.slice(1)}`); last = deleted; continue; }
+    if (kind === 'marker') { last.push(text); continue; }
+    flush();
+    // Header lines that come as an old/new pair trade places, so the old side stays first.
+    const pair = /^(---|old mode|rename from|copy from) (.*)$/.exec(text), next = /^(?:\+\+\+|new mode|rename to|copy to) (.*)$/.exec(scanned[i + 1]?.text ?? '');
+    const other = { '---': '+++', 'old mode': 'new mode', 'rename from': 'rename to', 'copy from': 'copy to' }[pair?.[1] ?? ''];
+    if (kind === 'head' && pair && next && scanned[i + 1].text.startsWith(`${other} `)) {
+      const paths = pair[1] === '---';
+      out.push(`${pair[1]} ${paths ? side(next[1], 'a') : next[1]}`, `${other} ${paths ? side(pair[2], 'b') : pair[2]}`);
+      i++;
+    } else if (kind === 'hunk') out.push(text.replace(/^@@ -(\S+) \+(\S+) @@/, '@@ -$2 +$1 @@'));
+    else if (kind === 'head') out.push(text
+      .replace(/^diff --git ("?a\/.+) ("?b\/.+)$/, (_, a: string, b: string) => `diff --git ${side(b, 'a')} ${side(a, 'b')}`)
+      .replace(/^(new|deleted) file mode /, (_, state: string) => `${state === 'new' ? 'deleted' : 'new'} file mode `)
+      .replace(/^index (\w+)\.\.(\w+)/, 'index $2..$1')
+      .replace(/^Binary files (.+) and (.+) differ$/, (_, a: string, b: string) => `Binary files ${side(b, 'a')} and ${side(a, 'b')} differ`));
+    else out.push(text);
+  }
+  flush();
+  return out.join('\n') + (diff.endsWith('\n') ? '\n' : '');
 }
