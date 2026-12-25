@@ -24,9 +24,11 @@ sk1ll draft                          # draft items: A(dded), M(odified), D(elete
 sk1ll diff pdf                       # one item against the baseline
 sk1ll commit pdf git-flow --push     # commit only these items, then push
 sk1ll commit --all -m "..."          # commit every draft item
-sk1ll restore pdf                    # discard one item's draft
+sk1ll restore pdf                    # discard one item's draft (kept in recovery)
 sk1ll pull                           # fetch the new baseline, keep the draft on top
 ```
+
+`sk1ll restore` moves each file it discards into recovery and prints the entry ids. `sk1ll recover adopt <id>` brings a file back and `sk1ll recover discard <id>` deletes it; `sk1ll recover discard --all` lists everything in recovery, asks, and deletes it all (`--yes` in scripts). Until you do either, the copy stays, but it doesn't make the Machine a Conflict. A file the Draft deleted has nothing to keep. If a file is saved while Restore runs, the new version stays where it is and Restore says so.
 
 Commands take a bare skill or rule name, or `skill:<name>`, `rule:<name>`, `manifest` and `other:<path>`. `pull` never merges. If the new baseline changes an item that is also in your draft, `pull` changes nothing and marks the machine Blocked. An unpushed commit that conflicts with the new baseline is turned back into draft changes first (only the branch moves; no file changes), so it blocks the pull the same way. To get past it, keep yours or take theirs:
 
@@ -51,23 +53,23 @@ repaired items.
 
 Pull requires Git 2.40 or later, and 2.42 when the new Baseline changes a `.gitattributes` file. It updates only the working-tree paths the new Baseline changes, one at a time, and leaves the Draft where it is. Replayed commits get this Machine as their committer and lose their signatures. Pull drops commits that become empty and keeps commits that started empty. Pull refuses unpushed merge commits, submodules and sparse checkouts. File changes need atomic filesystem operations on Linux. Pull checks for support before it starts changing files.
 
-If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes it. Edits to paths it already updated stay as Draft on the new Baseline. While Pull is pending, `git status` shows the partially updated tree, and `sk1ll commit`, `sk1ll sync`, `sk1ll push` and `sk1ll repair-ids` refuse to run. A harness change is saved but syncs once the Pull finishes. Restoring an item a Pull is Blocked on, or that blocks a pending Pull, keeps your version in recovery. Your versions in recovery stay until you adopt or discard them. Pull's entries for the files it replaced, which hold only their committed versions, are routine copies: once the Pull is finished they are pruned after ten minutes, like sync's. One that something wrote to since (a save during the swap, a write through a file opened before the Pull), or that holds bytes or extended attributes the old commit can't give back (an edit inside an expanded `$Id$`, a mode other than checkout's, an attribute beyond its SELinux label), stays, `changed`. `sk1ll recover adopt` also keeps each file it replaces, a committed version: `sk1ll recover list` marks your version `changed` and those `unchanged`, safe to discard. `sk1ll status` counts the changed entries, apart from the edits you chose to overwrite (`sync --force`, Overwrite), which `recover list` marks `kept when you overwrote it` and which don't make the Machine a Conflict.
+If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes it. Edits to paths it already updated stay as Draft on the new Baseline. While Pull is pending, `git status` shows the partially updated tree, and `sk1ll commit`, `sk1ll sync`, `sk1ll push` and `sk1ll repair-ids` refuse to run. A harness change is saved but syncs once the Pull finishes. Restoring an item a Pull is Blocked on, or that blocks a pending Pull, marks your version in recovery `changed`, so status reminds you of it. Your versions in recovery stay until you adopt or discard them. Pull's entries for the files it replaced, which hold only their committed versions, are routine copies: once the Pull is finished they are pruned after ten minutes, like sync's. One that something wrote to since (a save during the swap, a write through a file opened before the Pull), or that holds bytes or extended attributes the old commit can't give back (an edit inside an expanded `$Id$`, a mode other than checkout's, an attribute beyond its SELinux label), stays, `changed`. `sk1ll recover adopt` also keeps each file it replaces, a committed version: `sk1ll recover list` marks your version `changed` and those `unchanged`, safe to discard. `sk1ll status` counts the changed entries, apart from the edits you chose to overwrite (`sync --force`, Overwrite) or restored, which `recover list` marks `kept when you overwrote it` or `kept when you restored it` and which don't make the Machine a Conflict.
 
 ## Commands
 
 | Command | What it does |
 |---|---|
 | `setup` | Set up this machine step by step: a standalone repo, joining a fleet or starting one, harnesses and the daemon service. After `init` it skips to the harnesses |
-| `init [path]` | Create a skills repo |
+| `init [path]` | Create a skills repo. If Git initialization fails, fix the reported error and run `init` again |
 | `add <link>` | Import a skill (`--path`, `--name`). Use `--ref` to select a branch, tag or commit and `--list` to show candidates, sizes and warnings about scripts, executables, binaries and large files |
-| `update [name] [--force]` | Re-fetch imports. Local edits require `--force` |
-| `update <name> --dry-run` | Preview upstream commits and changed files for one Import |
-| `remove <name>` | Remove an import |
-| `fork <name>` | Turn an import into a personal skill you can edit |
+| `update [name] [--force]` | Re-fetch Imports. Local edits and existing files without a lock entry require `--force` |
+| `update <name> --dry-run` | Preview upstream commits and changed files for one Import with a locked commit |
+| `remove <name> [--force]` | Remove an Import. Use `fork` to keep local edits, or `--force` to discard them. Removing an `imported/<name>` folder without a manifest entry also requires `--force` |
+| `fork <name>` | Turn an Import into a personal skill with the same Item ID and local files. The next Daemon reconcile finishes an interrupted fork |
 | `new skill\|rule <name> [--description <text>]` | Create a personal skill or rule in the draft |
 | `edit <name>` | Open a personal skill or rule in `$VISUAL` or `$EDITOR` |
 | `rename <item> <new-name>` | Rename a personal skill or rule in the draft. It keeps its Item ID, so its Assignment goes with it |
-| `delete <item>` | Delete a personal skill or rule in the draft, after confirming. Use `--yes` in scripts |
+| `delete <item>` | Delete a personal skill or rule in the draft, after confirming. Use `--yes` in scripts. Restore can bring back the committed version. Deleting a never-committed item permanently discards its files |
 | `list` | List repo content. Use `--json` to include Item IDs or `--unmanaged` to list unmanaged skills |
 | `repair-ids` | Give each item that shares an Item ID, or has none, a fresh one in the Draft; of items sharing one, the item that holds it in the Baseline keeps it (else the first by path) |
 | `status` | Import drift and pending sync actions |
@@ -81,7 +83,7 @@ If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes
 | `assign ... --machine <id>` | Change another fleet Machine's Assignment instead, as the desktop app's matrix does. Needs `fleet` scope |
 | `conflicts` | List harness and recovery conflicts |
 | `adopt <harness> <name>` | Copy a hand edit or an unmanaged skill into the draft. A hand edit goes into the item it was placed from, found by its Item ID even if it was renamed since |
-| `recover list\|adopt\|discard` | Inspect content that sync or pull moved aside: each entry's id, item, harness (or `pull`), age and whether it changed. `--paths` adds where it was and where it is kept |
+| `recover list\|adopt\|discard` | Inspect content that sync or pull moved aside: each entry's id, item, harness (or `pull`), age and whether it changed. `--paths` adds where it was and where it is kept. `discard --all` deletes every entry after confirming |
 | `draft`, `diff`, `commit`, `push`, `restore`, `pull` | Draft workflow, see above |
 | `join <server-url> <code>` | Join a fleet and clone its repo; `--admin-token` instead of a code for the first machine |
 | `daemon` | Run the daemon in the foreground |

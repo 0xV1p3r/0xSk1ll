@@ -68,6 +68,16 @@ pub(crate) struct Registered {
     state: DaemonState,
     snapshot: AssignmentSnapshot,
     harnesses: Vec<String>,
+    /// Which join code it was issued for ([`code_hash`]), so that only the
+    /// same request takes up a pending registration.
+    code_hash: Option<String>,
+}
+
+/// A join code's hash, spelled as the server compares codes. `None` without
+/// one: the join creates its own with the admin token.
+fn code_hash(code: &str) -> Option<String> {
+    let code: String = code.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_uppercase()).collect();
+    (!code.is_empty()).then(|| sk1ll_core::hash::hash_str(&code))
 }
 
 /// Joins the fleet: registers this machine and its harnesses with the server,
@@ -79,6 +89,7 @@ pub async fn join(cfg: &Config, opts: JoinOptions) -> anyhow::Result<Joined> {
     let _machine = crate::MachineLock::acquire(cfg)?;
     let reg = register(cfg, &opts, false).await?;
     reg.persist(cfg)?;
+    crate::joined_here(&reg.state);
     tokio::task::spawn_blocking(move || reg.set_up_repo()).await?
 }
 
@@ -152,7 +163,10 @@ pub(crate) async fn register_standalone(cfg: &Config, opts: &JoinOptions) -> any
     let machine = MachineConfig::load(&cfg.machine_config)?;
     let id = opts.machine_id.as_deref().unwrap_or(&machine.id);
     // Repeating the original request after a local failure uses the issued
-    // token. A consumed join code must never be sent to the server again.
+    // token. A consumed join code must never be sent to the server again. A
+    // request with another code is a new join.
+    let code = code_hash(&opts.code);
+    let mut other_codes = Vec::new();
     if let Some(parent) = cfg.state.parent() {
         match std::fs::read_dir(parent) {
             Ok(entries) => {
@@ -165,7 +179,10 @@ pub(crate) async fn register_standalone(cfg: &Config, opts: &JoinOptions) -> any
                     let reg: Registered = serde_json::from_slice(&std::fs::read(entry.path())?)
                         .with_context(|| format!("reading pending registration {}", entry.path().display()))?;
                     if reg.state.server_url == url && reg.state.repo == repo && reg.state.machine_id == id {
-                        return Ok((reg, entry.path()));
+                        if reg.code_hash == code {
+                            return Ok((reg, entry.path()));
+                        }
+                        other_codes.push(entry.path());
                     }
                 }
             }
@@ -173,8 +190,26 @@ pub(crate) async fn register_standalone(cfg: &Config, opts: &JoinOptions) -> any
             Err(e) => return Err(e.into()),
         }
     }
-    let reg = register_inner(cfg, opts, false, std::time::Duration::from_secs(30), true).await?;
+    let reg =
+        register_inner(cfg, opts, false, std::time::Duration::from_secs(30), true).await.map_err(
+            |e| match other_codes.first() {
+                Some(pending) => e.context(format!(
+                    "an unfinished join as `{id}` with another code is kept at {}; repeat it with that code, or remove \
+                 `{id}` from the Fleet before joining with a new one",
+                    pending.display()
+                )),
+                None => e,
+            },
+        )?;
     let pending = reg.persist_pending(cfg)?;
+    // The server gave the id out again, so the earlier registrations are gone.
+    if reg.state.machine_id == id {
+        for old in other_codes {
+            if let Err(e) = std::fs::remove_file(&old) {
+                tracing::warn!("removing the outdated pending registration {}: {e}", old.display());
+            }
+        }
+    }
     Ok((reg, pending))
 }
 
@@ -195,7 +230,8 @@ async fn register_inner(
     if insecure_http(&server_url) {
         tracing::warn!("joining over plain HTTP: the machine token travels in clear text");
     }
-    if let Some(s) = DaemonState::load(&cfg.state)?
+    let state = DaemonState::load(&cfg.state)?;
+    if let Some(s) = &state
         && !s.revoked
         && !replace
     {
@@ -212,6 +248,12 @@ async fn register_inner(
         plumbing::check_standalone_join(&repo, &remote)?;
     } else {
         plumbing::check_repo_path(&repo, &remote)?;
+        // A Machine's first join, without a daemon: as through one, its
+        // Draft and local commits are refused. (A Machine that joins again
+        // keeps them, as they are its own of this Fleet.)
+        if state.is_none() {
+            plumbing::check_standalone_join(&repo, &remote)?;
+        }
     }
 
     // Joining a machine without a repo is its first-run setup: it takes up
@@ -255,6 +297,7 @@ async fn register_inner(
         state: DaemonState::new(joined.machine_id, server_url, joined.token, repo),
         snapshot: AssignmentSnapshot { revision: joined.revision, assignment: joined.assignment, registration: None },
         harnesses,
+        code_hash: code_hash(&opts.code),
     })
 }
 
@@ -283,13 +326,21 @@ impl Registered {
     /// only once, so this comes before anything else that can fail. The
     /// snapshot is tagged with the new registration and written first: a
     /// stop in between leaves the old credentials, which ignore it, never the
-    /// new credentials with the old registration's snapshot.
+    /// new credentials with the old registration's snapshot. An error means
+    /// that the new credentials are not in place.
     pub(crate) fn persist(&self, cfg: &Config) -> anyhow::Result<()> {
         state::save_snapshot(&cfg.snapshot_path(), &self.snapshot, Some(&self.state.registration_key()))?;
         if let Some(e) = sk1ll_core::failpoint_error!(DaemonJoinAfterSnapshot, &cfg.state) {
             return Err(e.into());
         }
-        self.state.save(&cfg.state)?;
+        if let Err(e) = self.state.save(&cfg.state) {
+            // It can fail after the file is in place, and what is there counts.
+            let key = self.state.registration_key();
+            if !DaemonState::load(&cfg.state).is_ok_and(|s| s.is_some_and(|s| s.registration_key() == key)) {
+                return Err(e);
+            }
+            tracing::warn!("storing the new credentials: {e:#}");
+        }
         // The CLI's read-only commands read the cache; it is only a mirror.
         if let Err(e) = self.snapshot.assignment.save(&cfg.assignment) {
             tracing::warn!("writing the assignment cache {}: {e}", cfg.assignment.display());

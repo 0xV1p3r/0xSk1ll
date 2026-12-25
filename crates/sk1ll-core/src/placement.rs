@@ -38,7 +38,7 @@ pub(crate) fn swap_managed<E>(
 #[cfg(unix)]
 mod unix {
     use rustix::fs::{self as fd, AtFlags, Mode, OFlags};
-    use std::ffi::{OsStr, OsString};
+    use std::ffi::{CStr, OsStr, OsString};
     use std::fs::File;
     use std::io::{self, Write};
     use std::os::fd::OwnedFd;
@@ -117,6 +117,32 @@ mod unix {
             let (parent, name) = self.parent(path, true)?;
             Ok(fd::symlinkat(target, &parent, &name)?)
         }
+
+        /// Removes a directory tree without traversing symlinks, including
+        /// a directory replaced with a link while we are walking it.
+        pub(crate) fn remove_tree(&self, path: &Path) -> io::Result<()> {
+            use std::os::unix::ffi::OsStrExt;
+            let (parent, name) = self.parent(path, false)?;
+            let name = std::ffi::CString::new(name.as_bytes())?;
+            remove_tree(&parent, &name)
+        }
+    }
+
+    fn remove_tree(parent: &OwnedFd, name: &CStr) -> io::Result<()> {
+        let directory = fd::openat(parent, name, DIRECTORY, Mode::empty())?;
+        for entry in fd::Dir::read_from(&directory)? {
+            let entry = entry?;
+            let leaf = entry.file_name();
+            if matches!(leaf.to_bytes(), b"." | b"..") {
+                continue;
+            }
+            match fd::unlinkat(&directory, leaf, AtFlags::empty()) {
+                Ok(()) | Err(rustix::io::Errno::NOENT) => {}
+                Err(rustix::io::Errno::ISDIR | rustix::io::Errno::PERM) => remove_tree(&directory, leaf)?,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(fd::unlinkat(parent, name, AtFlags::REMOVEDIR)?)
     }
 
     pub(crate) fn replace_file<E>(
@@ -202,6 +228,9 @@ impl Directory {
         Err(std::io::ErrorKind::Unsupported.into())
     }
     pub fn create_file(&self, _: &Path, _: &[u8], _: bool) -> std::io::Result<()> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    pub(crate) fn remove_tree(&self, _: &Path) -> std::io::Result<()> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
 }

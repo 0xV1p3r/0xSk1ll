@@ -21,6 +21,11 @@
     "truncated": false,
     "upstream": "c0ffee123456"
   },
+  "import_state": {
+    "clean": "clean",
+    "missing": "missing",
+    "modified": "modified"
+  },
   "import_updated": {
     "changed": true,
     "name": "pdf",
@@ -41,7 +46,8 @@
         "name": "pdf",
         "path": "skills/pdf",
         "ref": "main",
-        "source": "github:example/skills"
+        "source": "github:example/skills",
+        "state": "modified"
       }
     ],
     "skipped": [
@@ -59,6 +65,10 @@
         "upstream": "c0ffee123456"
       }
     ]
+  },
+  "remove_import_request": {
+    "force": true,
+    "name": "pdf"
   },
   "resolve_request": {
     "link": "https://github.com/example/skills",

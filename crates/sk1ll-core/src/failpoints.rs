@@ -201,6 +201,25 @@ points! {
     /// Putting the previous version of an import back after its
     /// replacement failed. Path: the destination.
     SourceRestore => fault,
+    /// A commit's items are chosen; git reads their files next. Path: the
+    /// repo.
+    CommitBeforeStage,
+    /// A restore's items are chosen; their files move into recovery next.
+    /// Path: the repo.
+    RestoreAside,
+    /// The restored files are in recovery; the Baseline's go in next. Path:
+    /// the repo.
+    RestorePlace,
+    /// The fork's content was moved out of the visible repo. Path: the stage.
+    ForkStaged,
+    /// The fork's Item ID was written. Path: the stage.
+    ForkIdWritten,
+    /// The fork's manifest entry was removed. Path: the stage.
+    ForkManifestWritten,
+    /// The fork's lockfile entry was removed. Path: the stage.
+    ForkLockWritten,
+    /// The fork's content was published. Path: the personal skill.
+    ForkPublished,
 
     // Daemon (sk1ll-daemon's `failpoints` feature). Reached on the engine's
     // threads: install them with `install_shared`. Path: the Machine's

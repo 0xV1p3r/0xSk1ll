@@ -26,12 +26,11 @@ impl Daemon {
         Ok((repo, actions))
     }
 
-    /// Puts back imports an interrupted (or failed, unrolled-back) update
-    /// left set aside, before anything plans a sync: otherwise the sync would
-    /// remove their harness entries. Failing to stops the sync. It changes
+    /// Settles interrupted updates and forks, before planning a sync.
+    /// Failing to recover stops the sync. It changes
     /// the repo: only with the engine mutex and the repo's engine lock held.
     pub(super) fn recover_imports(root: &Path) -> Result<()> {
-        for name in sk1ll_core::source::recover_replaced(root)? {
+        for name in sk1ll_core::imports::recover(root)? {
             tracing::warn!("restored import {name}, which an interrupted update had set aside");
         }
         Ok(())

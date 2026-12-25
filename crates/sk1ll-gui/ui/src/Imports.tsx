@@ -66,7 +66,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
       if (failures.length && !here.current) toast({ title: 'Import update failed', description: failures.join(' '), tone: 'destructive' });
     } finally { setBatchPending(false); }
   };
-  const rows = data?.imports ?? data?.updates.map(update => ({ ...update, path: '' })) ?? [];
+  const rows = data?.imports ?? data?.updates.map(update => ({ ...update, path: '', state: undefined })) ?? [];
   return <>
     <Panel label="Imports"><PanelToolbar><SectionTitle>Imports</SectionTitle>{data && <p className="text-xs text-muted-foreground">Last checked <When seconds={data.checked_at} /></p>}
       <Action size="default" label="Check now" failure="Import check failed" disabled={batchPending} action={async () => setData(await api.checkImports())} />
@@ -79,14 +79,15 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
       <TableHeader><TableRow>{['Import'].map(label => <TableHead key={label}>{label}</TableHead>)}<TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
       <TableBody>{rows.map(entry => {
         const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name), skipped = data.skipped?.find(s => s.name === entry.name);
-        const refusal = update && (refused[entry.name] === update.locked || localEdits(results.find(r => r.name === entry.name)?.error));
+        const modified = entry.state === 'modified';
+        const refusal = update && (modified || refused[entry.name] === update.locked || localEdits(results.find(r => r.name === entry.name)?.error));
         const done = () => {
           setUpdated({ name: entry.name, item: `skill:${entry.name}` });
           setRefused(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== entry.name)));
           setResults(previous => previous.filter(result => result.name !== entry.name));
           changed();
         };
-        return <TableRow className="h-14" key={entry.name}><TableCell className="whitespace-normal"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{entry.name}</span>{failure ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="destructive">Check failed</Badge><span className="break-words text-xs text-muted-foreground" title={failure.message}>{failure.message}</span></div>
+        return <TableRow className="h-14" key={entry.name}><TableCell className="whitespace-normal"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{entry.name}</span>{modified && <Badge variant="secondary">Modified locally</Badge>}{failure ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="destructive">Check failed</Badge><span className="break-words text-xs text-muted-foreground" title={failure.message}>{failure.message}</span></div>
             : update ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="info">Update available</Badge><code className="font-mono text-xs text-muted-foreground">{shortSha(update.locked)} → {shortSha(update.upstream)}</code></div>
             : skipped ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="secondary">Not checked by Server</Badge><span className="break-words text-xs text-muted-foreground" title={skipped.reason}>{skipped.reason}. Check now checks it from this Machine.</span></div>
             : <Badge variant={data.checked_at === null ? 'secondary' : 'success'}>{data.checked_at === null ? 'Not checked' : 'Up to date'}</Badge>}</div>
@@ -100,14 +101,16 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
                 setRefused(previous => ({ ...previous, [entry.name]: update.locked }));
               }
             }} />}
-            {refusal && <>
-              <Action size="default" disabled={batchPending} label="Fork to keep my edits" failure={`${entry.name} not forked`} action={async () => { await api.fork(entry.name); done(); toast({ title: `${entry.name} forked into Draft` }); }} />
+            {(modified || refusal) &&
+              <Action size="default" disabled={batchPending} label="Fork to keep my edits" failure={`${entry.name} not forked`} action={async () => { await api.fork(entry.name); done(); toast({ title: `${entry.name} forked into Draft` }); }} />}
+            {refusal &&
               <Confirm key={update?.upstream} size="default" disabled={batchPending} label="Overwrite my edits" failure={`${entry.name} not overwritten`} title={`Overwrite edits to ${entry.name}?`}
                 description={`This replaces your local edits with upstream commit ${shortSha(update?.upstream)} in this Machine’s Draft.`}
-                action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />
-            </>}
-            <Confirm size="default" disabled={batchPending} label="Remove" failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={`Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
-              action={() => api.removeImport(entry.name)} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: rows.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name), skipped: previous.skipped?.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
+                action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />}
+            <Confirm key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Discard edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
+              ? 'This Import is marked as modified. Removing it discards its local files, including edits. Cancel and fork the Import to keep them.'
+              : `Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
+              action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name), skipped: previous.skipped?.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
       })}</TableBody></Table></div>)}
     </Panel>
   </>;

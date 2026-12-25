@@ -254,6 +254,19 @@ an attribute that also appears meanwhile, can still run. Your own git
 commands in the repo use your configuration as it is, drivers included.
 Imports keep their own handling of LFS sources.
 
+## Git repositories inside the skills repo
+
+Git lists a directory with a `.git` of its own (say, a repo cloned into
+`personal/`) as one path and never looks at its files. A commit could only
+record it as a submodule, which no Machine can pull, and a restore would
+delete work that is nowhere else. So `sk1ll commit` and `sk1ll restore`
+refuse an item that holds one, at any depth, and name it; `sk1ll diff` says
+so in one line. `sk1ll restore --all` restores the rest of the Draft and
+leaves such items as they are; it is an error if they are all there is. Move
+the `.git` directory out of the skills repo to make the files ordinary ones.
+A `.git` inside a skill the Baseline already has is not noticed: git goes on
+tracking that skill's files one by one, and nothing removes the `.git`.
+
 ## A registration left over by a rejoin
 
 `POST /join` registers before it stores anything. If the Machine's old
@@ -312,6 +325,13 @@ added, or changed, after the check stops the removal. The rest of the backup
 stays in recovery, marked changed. Files already unlinked by then are gone,
 and they matched the fingerprint. `sk1ll recover discard` is the one
 recursive deletion, and it runs only on request.
+
+Restore keeps each file it discards as an entry of its own, and those are never
+pruned. Restoring a large skill leaves one entry per changed file;
+`sk1ll recover discard --all` clears them, and everything else in recovery.
+Recovery keeps the file, not what was staged: a staged version that
+differs from its file is dropped, unless a Pull is Blocked on the item, where
+Restore refuses it instead.
 
 ## Content browsing outside Unix
 

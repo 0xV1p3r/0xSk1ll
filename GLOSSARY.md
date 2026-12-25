@@ -85,7 +85,7 @@ To send commits to the server, making them the new baseline.
 To fetch the latest baseline and carry the draft on top; it never merges, it stops as **Blocked** instead.
 
 **Restore**:
-To discard (part of) a draft and return it to baseline.
+To discard (part of) a draft and return it to baseline. The discarded version stays in **Recovery**.
 _Avoid_: Reset, revert, discard
 
 **Conflict**:
@@ -97,7 +97,7 @@ To copy content from a harness into the machine's draft: either a hand edit made
 _Avoid_: Import (reserved for external git sources), take in
 
 **Recovery**:
-Where sk1ll sets aside content it moves out of a harness or out of the way of a Pull, so nobody's edit is lost. Each entry comes from a Harness or from a Pull, and is unchanged, changed (it holds something only the user can decide on) or overwritten; a changed entry can be Adopted or discarded, the rest are pruned after a grace period.
+Where sk1ll sets aside content it moves out of a harness, out of the way of a Pull or out of the draft on Restore, so nobody's edit is lost. Each entry comes from a Harness or from the skills repo (a Pull or a Restore), and is unchanged, changed (it holds something only the user can decide on) or overwritten (an edit the user chose to replace, by a forced sync or a Restore). An unchanged entry is pruned after a grace period; the others stay until Adopted or discarded.
 _Avoid_: Displaced, backup, trash
 
 **Daemon**:

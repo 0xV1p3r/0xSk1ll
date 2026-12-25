@@ -32,6 +32,56 @@ fn the_baseline_rejection_names_missing_and_shared_item_ids() {
     assert_eq!(check_tree(fixture.root(), "HEAD", |_, _| true).unwrap(), None);
 }
 
+/// Machines count every Import the manifest declares, so the check does too:
+/// one whose files are missing, and one a personal skill of its name hides.
+#[test]
+fn an_import_without_listed_files_still_may_not_share_its_item_id() {
+    for (import, shared) in [
+        ("web", "skill:pdf (personal/pdf/.sk1ll-id), skill:web (sk1ll.toml [import.web]) share the Item ID `same`"),
+        ("pdf", "skill:pdf (personal/pdf/.sk1ll-id), skill:pdf (sk1ll.toml [import.pdf]) share the Item ID `same`"),
+    ] {
+        let home = Home::new();
+        let _entered = home.enter();
+        let fixture = SkillsRepo::new();
+        fixture.write("personal/pdf/SKILL.md", "Skill.\n");
+        fixture.write("personal/pdf/.sk1ll-id", "same\n");
+        let manifest = |id: &str| format!("[import.{import}]\nsource = 'github:o/r'\n{id}");
+        fixture.write("sk1ll.toml", &manifest("id = 'same'\n"));
+        fixture.commit_all("shared");
+        let error = check_tree(fixture.root(), "HEAD", |_, _| true).unwrap().unwrap();
+        assert!(error.contains(shared), "{error}");
+        fixture.open().repair_ids().unwrap();
+        fixture.commit_all("repaired");
+        assert_eq!(check_tree(fixture.root(), "HEAD", |_, _| true).unwrap(), None);
+        // Without files it isn't an item that needs an ID yet.
+        fixture.write("sk1ll.toml", &manifest(""));
+        fixture.commit_all("no ID");
+        assert_eq!(check_tree(fixture.root(), "HEAD", |_, _| true).unwrap(), None);
+    }
+}
+
+/// The skills repo may be a subdirectory of a larger worktree.
+#[test]
+fn a_skills_repo_in_a_subdirectory_is_checked_by_its_own_tree() {
+    let home = Home::new();
+    let _entered = home.enter();
+    let tmp = tempfile::tempdir().unwrap();
+    let write = |rel: &str, text: &str| sk1ll_testkit::write(&tmp.path().join(rel), text);
+    let commit = |message: &str| {
+        sk1ll_testkit::git::git(tmp.path(), &["add", "--all"]);
+        sk1ll_testkit::git::git(tmp.path(), &["commit", "--quiet", "-m", message]);
+    };
+    let check = || check_tree(&tmp.path().join("skills"), "HEAD", |_, _| true).unwrap();
+    sk1ll_testkit::git::git(tmp.path(), &["init", "--quiet"]);
+    write("skills/sk1ll.toml", "");
+    write("skills/instructions/r.md", "---\nid: r\n---\nRule.\n");
+    commit("complete");
+    assert_eq!(check(), None);
+    write("skills/instructions/r.md", "No ID.\n");
+    commit("no ID");
+    assert!(check().unwrap().contains("rule:r (instructions/r.md) has no Item ID"));
+}
+
 #[test]
 fn item_id_discovery_agrees_between_git_and_the_working_tree() {
     let home = Home::new();

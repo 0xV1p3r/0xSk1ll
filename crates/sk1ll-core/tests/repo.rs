@@ -32,6 +32,33 @@ fn init_starts_on_the_fleet_branch_whatever_git_defaults_to() {
 }
 
 #[test]
+fn failed_git_init_reports_the_error_and_leaves_init_retryable() {
+    let tmp = Scratch::new();
+    for (name, env) in [
+        ("bad-count", &[("GIT_CONFIG_COUNT", "invalid")][..]),
+        (
+            "bad-branch",
+            &[
+                ("GIT_CONFIG_COUNT", "1"),
+                ("GIT_CONFIG_KEY_0", "init.defaultBranch"),
+                ("GIT_CONFIG_VALUE_0", "not a branch"),
+            ][..],
+        ),
+    ] {
+        let root = tmp.join(name);
+        let error = {
+            let _git = sk1ll_core::failpoints::git_env(env);
+            Repo::init(&root).unwrap_err().to_string()
+        };
+        assert!(error.contains("could not initialize the Git repository") && error.contains("git init"), "{error}");
+        assert!(fs::read_dir(&root).unwrap().next().is_none(), "{name}");
+        let repo = Repo::init_committed(&root).unwrap();
+        assert!(repo.draft().unwrap().is_empty(), "{name}");
+        assert_eq!(git(&root, &["branch", "--show-current"]), sk1ll_core::FLEET_BRANCH);
+    }
+}
+
+#[test]
 fn a_committed_init_starts_with_an_empty_draft_but_leaves_an_existing_repo_alone() {
     let tmp = Scratch::new();
     let root = tmp.join("repo");

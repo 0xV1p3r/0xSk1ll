@@ -7,9 +7,21 @@ break compatibility.
 
 ## [Unreleased]
 
+### Upgrading
+
+- Upgrade `sk1ll` and the app together and restart a running daemon: requests
+  for conflicts and imports have changed, so 0.4.0 clients and daemons don't
+  fully work with these.
+
 ### Added
 
 - The Server image is also built for arm64.
+- `sk1ll remove --force` discards an import's local edits, and clears an
+  `imported/` folder that `sk1ll.toml` doesn't list.
+- `sk1ll recover discard --all`, and **Discard all** under Recovered content in
+  the app, delete everything in Recovery after confirming.
+- `sk1ll adopt` takes `skill:<name>` and `rule:<name>`, and asks for one when a
+  skill and a rule in the harness share the name.
 
 ### Changed
 
@@ -17,9 +29,56 @@ break compatibility.
   first. The original is still kept in Recovery when sync replaces it.
 - The bundled `sk1ll` skill tells agents to find the other skills an imported
   skill refers to and add them from the same repo.
+- Removing an import with local edits needs `--force`, or a confirmation in the
+  app that says the edits will be lost.
+- A joined Machine pushes only to the server. Joining and starting the daemon
+  remove a separate push URL from the repo's git configuration, and a push that
+  git would send elsewhere is refused.
+- `sk1ll join` without a running daemon refuses a Draft or local commits before
+  it spends the join code.
+- Settings offers Rejoin only when the server removed or rejected the Machine.
+- Restore keeps every file it discards in Recovery, until you adopt or discard
+  it, so an edit saved while it runs isn't lost. The copies don't make the
+  Machine a Conflict. `sk1ll restore` prints their ids.
 
 ### Fixed
 
+- Commit and Restore refuse a skill that holds a Git repository of its own.
+  Commit used to publish only its Item ID, and Restore deleted the repository.
+  `sk1ll restore --all` leaves it in place and says so. A Pull is Blocked by
+  such a repository where the new Baseline has a skill, instead of writing
+  into it.
+- `sk1ll commit` and the server refuse a Baseline that no Machine could open:
+  without a readable `sk1ll.toml`, with an unreadable `sk1ll.lock`, or with a
+  submodule, even one that a later commit in the push removes.
+- The server counts the Item IDs of imports without files as taken.
+- `sk1ll update` no longer overwrites an import's files without `--force` when
+  `sk1ll.lock` has no entry for it.
+- Overwrite and Adopt act on the skill or the rule you chose, not on both when
+  they share a name.
+- Commit and Restore in the app, and `sk1ll restore --all`, check that the Draft
+  still is what you reviewed before they change anything. Commit checks again
+  once git has read the files, so an edit saved meanwhile isn't committed
+  unseen.
+- A file whose name isn't UTF-8, or that can't be read, no longer hides the
+  whole Draft.
+- Stopping a command or closing the app no longer interrupts a daemon operation
+  halfway, such as a rejoin or a push.
+- A daemon started during a join uses the new credentials, and a command
+  started during one stops and asks to be run again.
+- A rejoin that can't store its new credentials, such as on a full disk, no
+  longer leaves the daemon halted. Join again with a new code.
+- The daemon refuses to start, instead of deleting the file, when something
+  other than a socket is at its socket path.
+- A push the server refused for good is no longer sent again after each pull.
+- Repeating an unfinished join with a different code no longer reuses the
+  earlier registration.
+- An interrupted `sk1ll fork` is finished with its Item ID and edits, instead of
+  leaving two items with one ID.
+- `sk1ll init` reports a failed `git init`, and can be run again after it.
+- `sk1ll delete` says when an item was never committed and can't be restored.
+- `sk1ll` escapes control characters in skill descriptions and other text from
+  imports, and no longer panics when its output is closed (`sk1ll list | true`).
 - Menus are as wide as their entries instead of their button, which wrapped
   "Adopt and open in VS Code" onto three lines.
 - Dialogs are wider, most of all Add Import.

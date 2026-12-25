@@ -9,6 +9,69 @@ use crate::git::path_bytes;
 use crate::sync::{Exclusion, SKILL_CONTENT_EXCLUSIONS, excluded_from_personal_skill, excluded_from_skill};
 use crate::{Error, IoExt, Result};
 
+/// Fingerprints the working-tree version of a Draft item, using native paths.
+/// Content nobody can read (no permission) doesn't fail it, or one such file
+/// would hide the whole Draft: its size and times stand in for it.
+pub fn draft_fingerprint(root: &Path, draft: &crate::draft::DraftItem) -> Result<String> {
+    let mut hash = Sha256::new();
+    let mut buffer = [0; BUFFER];
+    hash.update([draft.change as u8]);
+    let mut paths: Vec<_> = draft.paths.iter().collect();
+    paths.sort_unstable();
+    for relative in paths {
+        let bytes = path_bytes(relative);
+        hash.update((bytes.len() as u64).to_le_bytes());
+        hash.update(bytes);
+        let path = root.join(relative);
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                hash.update(b"-");
+                continue;
+            }
+            Err(error) => return Err(error).at(&path),
+        };
+        if metadata.is_symlink() {
+            hash.update(b"l");
+            let target = target_bytes(&fs::read_link(&path).at(&path)?);
+            hash.update((target.len() as u64).to_le_bytes());
+            hash.update(target);
+        } else if metadata.is_file() {
+            hash.update(if owner_executable(&metadata) { b"x" } else { b"f" });
+            if hash_file(&mut hash, &path, &mut buffer).is_err() {
+                hash_unreadable(&mut hash, &metadata);
+            }
+        } else if metadata.is_dir() {
+            // Git can report an embedded repo as a single path. Its HEAD and
+            // working tree matter, but its internal bookkeeping does not.
+            hash.update(b"d");
+            match hash_dir_buffered(&path, |_, name| name == ".git", &mut buffer) {
+                Ok(content) => hash.update(content),
+                Err(_) => hash_unreadable(&mut hash, &metadata),
+            }
+            if path.join(".git").exists()
+                && let Some(head) = crate::git::plumbing::rev(&path, "HEAD")?
+            {
+                hash.update((head.len() as u64).to_le_bytes());
+                hash.update(head);
+            } else {
+                hash.update(0u64.to_le_bytes());
+            }
+        } else {
+            hash.update(b"?");
+        }
+    }
+    Ok(format!("sha256:{}", hex(&hash.finalize())))
+}
+
+/// What stands in for content that can't be read.
+fn hash_unreadable(hash: &mut Sha256, metadata: &fs::Metadata) {
+    hash.update(b"!");
+    hash.update(metadata.len().to_le_bytes());
+    let modified = metadata.modified().ok().and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+    hash.update(modified.map_or(0, |at| at.as_nanos()).to_le_bytes());
+}
+
 /// Hash of the content deployable from a personal skill directory: file
 /// paths and contents, without what [`excluded_from_personal_skill`] leaves
 /// out: `.git`, the placement marker at the root of a harness copy, and the
@@ -68,13 +131,23 @@ fn hash_dir_buffered(dir: &Path, exclude: Exclusion, buf: &mut [u8]) -> Result<S
 /// Whether Git would record the file as executable: its owner may run it.
 #[cfg(unix)]
 fn executable(entry: &walkdir::DirEntry) -> std::io::Result<bool> {
-    use std::os::unix::fs::PermissionsExt;
-    Ok(fs::symlink_metadata(entry.path())?.permissions().mode() & 0o100 != 0)
+    Ok(owner_executable(&fs::symlink_metadata(entry.path())?))
 }
 
 #[cfg(not(unix))]
 fn executable(_: &walkdir::DirEntry) -> std::io::Result<bool> {
     Ok(false)
+}
+
+#[cfg(unix)]
+fn owner_executable(metadata: &fs::Metadata) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    metadata.permissions().mode() & 0o100 != 0
+}
+
+#[cfg(not(unix))]
+fn owner_executable(_: &fs::Metadata) -> bool {
+    false
 }
 
 /// Fingerprints the entire recovery payload, including directory entries,

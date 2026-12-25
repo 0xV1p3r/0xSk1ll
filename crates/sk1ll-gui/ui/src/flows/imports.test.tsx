@@ -47,10 +47,41 @@ it('checks Imports, previews upstream commits, and updates one into the Draft ag
   const remove = await dialog('Remove internal-skills?');
   await user.click(remove.getByRole('button', { name: 'Remove' }));
   expect(await main().findByText('internal-skills removal is in the Draft')).toBeTruthy();
+  expect(daemon.sent('remove_import')).toEqual([{ request: { name: 'internal-skills', force: false } }]);
   expect(screen.queryByRole('button', { name: 'Remove internal-skills' })).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Review Draft' }));
   await heading('Draft');
   expect(await screen.findByRole('checkbox', { name: 'Select skill:internal-skills' })).toBeTruthy();
+});
+
+it('refuses removal after a local edit and requires a new confirmation to discard it', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/imports' });
+  const open = async () => {
+    await user.click(await screen.findByRole('button', { name: 'Remove pdf' }));
+    return dialog('Remove pdf?');
+  };
+  await heading('Imports');
+  const clean = await open();
+  daemon.imports.imports.find(entry => entry.name === 'pdf')!.state = 'modified';
+  await user.click(clean.getByRole('button', { name: 'Remove' }));
+  expect(await clean.findByText(/locally modified import/)).toBeTruthy();
+  expect(daemon.sent('remove_import')).toEqual([{ request: { name: 'pdf', force: false } }]);
+  expect(daemon.imports.imports.some(entry => entry.name === 'pdf')).toBe(true);
+  await user.click(clean.getByRole('button', { name: 'Cancel' }));
+
+  await user.click(screen.getByRole('button', { name: 'Check now' }));
+  expect(await row('pdf').findByText('Modified locally')).toBeTruthy();
+  const modified = await open();
+  expect(modified.getByText(/discards its local files, including edits/)).toBeTruthy();
+  await user.click(modified.getByRole('button', { name: 'Cancel' }));
+  expect(daemon.sent('remove_import')).toHaveLength(1);
+  const confirmed = await open();
+  await user.click(confirmed.getByRole('button', { name: 'Discard edits and remove' }));
+  expect(await main().findByText('pdf removal is in the Draft')).toBeTruthy();
+  expect(daemon.sent('remove_import')).toEqual([
+    { request: { name: 'pdf', force: false } },
+    { request: { name: 'pdf', force: true } },
+  ]);
 });
 
 it('keeps local edits to an Import by forking it, or overwrites them only after confirming', async () => {
@@ -168,7 +199,7 @@ it('stops a batch on request, and counts a Skill that landed despite an error re
     const request = args.request as AddImportRequest;
     if (request.name === 'pdf') return new Promise(resolve => { finish = () => resolve({ name: 'pdf', old_commit: null, new_commit: 'c0ffee1234567890', changed: true }); });
     // The write lands, but the answer is lost.
-    daemon.imports.imports.push({ name: request.name, source: request.source, ref: request.ref, path: request.path, locked: request.commit ?? null });
+    daemon.imports.imports.push({ name: request.name, source: request.source, ref: request.ref, path: request.path, locked: request.commit ?? null, state: 'clean' });
     daemon.items.push({ item: `skill:${request.name}`, id: 'new-writing', in_baseline: false, draft: 'added', unpushed: false, description: null });
     return Promise.reject({ message: 'connection reset' });
   });
@@ -205,7 +236,7 @@ it('adds the one Skill a folder link names, reusing a deleted item\'s name, and 
 
   // The answer is lost, and the pdf Import that is there now comes from another commit: it isn't this one.
   daemon.override('add_import', () => {
-    daemon.imports.imports.push({ name: 'pdf', source: 'github:example/skills', ref: 'main', path: 'skills/pdf', locked: 'another-commit' });
+    daemon.imports.imports.push({ name: 'pdf', source: 'github:example/skills', ref: 'main', path: 'skills/pdf', locked: 'another-commit', state: 'clean' });
     return Promise.reject({ message: 'connection reset' });
   });
   await user.click(confirm);

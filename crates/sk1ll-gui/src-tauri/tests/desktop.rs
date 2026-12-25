@@ -147,7 +147,9 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
     let change = json!({"change":{"op":"disable","name":"codex"}});
     let changes = json!({"changes":[{"harness":"claude","kind":"skill","item_id":"local-id","name":"local","enabled":true}],
         "expected":{"revision":7}});
-    let commit = json!({"items":["skill:pdf"],"message":"Ship PDF","author":null});
+    let reviewed = json!([{"item":"skill:pdf","fingerprint":"sha256:reviewed"}]);
+    let commit = json!({"items":["skill:pdf"],"message":"Ship PDF","author":null,"reviewed":reviewed});
+    let restore = json!({"items":["skill:pdf"],"all":false,"reviewed":reviewed});
     let resolve = json!({"link":"https://github.com/example/skills/tree/main/skills/pdf","path":""});
     let import =
         json!({"name":"pdf","source":"github:example/skills","path":"skills/pdf","ref":"main","commit":"abcdef"});
@@ -158,7 +160,7 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
     let create = json!({"kind":"skill","name":"pdf","description":"PDF"});
     let delete = json!({"kind":"rule","name":"style"});
     let rename = json!({"kind":"skill","name":"pdf","to":"docs"});
-    let target = json!({"harness":"claude","name":"pdf"});
+    let target = json!({"harness":"claude","name":"pdf","kind":"skill"});
 
     // Each row: registered Tauri name, IPC arguments, the one daemon request it makes, the
     // request body, and the daemon's reply. `connection_info` answers without a request.
@@ -168,13 +170,15 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["items", {}, "GET /items", null, 200,
             [{"item":"skill:pdf","in_baseline":true,"draft":null,"unpushed":false,"description":"Read PDF files","id":null}]],
         ["assignment", {"machine":"alpha"}, "GET /machines/alpha/assignment", null, 200, {"revision":7,"harnesses":{}}],
+        ["draft", {}, "GET /draft", null, 200,
+            [{"item":"skill:pdf","change":"added","paths":["personal/pdf/SKILL.md"],"fingerprint":"sha256:reviewed"}]],
         ["diff", {"item":"skill:pdf"}, "GET /draft/diff?item=skill%3Apdf", null, 200, {"item":"skill:pdf","diff":"+new\n"}],
         ["commit_message", {"items":["skill:pdf","rule:git"]}, "GET /commit/message?items=skill%3Apdf%2Crule%3Agit", null, 200,
             {"items":["skill:pdf","rule:git"],"message":"prefilled"}],
         ["commit", {"request":commit}, "POST /commit", commit, 200,
             {"sha":"abc","items":["skill:pdf"],"message":"Ship PDF","pushed":false,"push_error":"Server offline"}],
         ["pull", {}, "POST /pull", null, 200, {"state":"blocked","baseline":"abc","items":["skill:pdf"]}],
-        ["restore", {"request":{"items":["skill:pdf"],"all":false}}, "POST /restore", {"items":["skill:pdf"],"all":false}, 200,
+        ["restore", {"request":restore}, "POST /restore", restore, 200,
             {"discarded":["skill:pdf"]}],
         ["set_assignment", {"machine":"alpha","changes":changes}, "PUT /machines/alpha/assignment", changes, 409,
             {"error":"the Assignment changed since revision 7"}],
@@ -187,6 +191,8 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["overwrite", {"target":target}, "POST /conflicts/overwrite", target, 204, null],
         ["adopt_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/adopt", null, 200, "/tmp/skills/personal/pdf"],
         ["discard_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/discard", null, 204, null],
+        ["discard_recovered", {"request":{"ids":["a","b"]}}, "POST /conflicts/displaced/discard", {"ids":["a","b"]}, 200,
+            {"left":[{"id":"b","error":"belongs to another repo"}]}],
         ["remove_machine", {"machine":"a/b"}, "DELETE /machines/a%2Fb", null, 204, null],
         ["resolve_import", {"request":resolve}, "POST /imports/resolve", resolve, 200,
             {"source":"github:example/skills","git_ref":"main","commit":"abcdef","candidates":[]}],
@@ -201,10 +207,10 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["create_item", {"request":create}, "POST /items/create", create, 204, null],
         ["delete_item", {"request":delete}, "POST /items/delete", delete, 204, null],
         ["rename_item", {"request":rename}, "POST /items/rename", rename, 200, {"item":"skill:docs"}],
-        ["remove_import", {"name":"pdf"}, "POST /imports/remove", {"name":"pdf"}, 204, null],
+        ["remove_import", {"request":{"name":"pdf","force":true}}, "POST /imports/remove", {"name":"pdf","force":true}, 204, null],
         ["check_imports", {}, "POST /imports/check", null, 200, {"imports":[],"updates":[],"errors":[],"checked_at":1}],
         ["push", {}, "POST /push", null, 200, {"pushed":true}],
-        ["conflict_diff", {"request":{"id":"recovered"}}, "POST /conflicts/diff", {"harness":null,"name":null,"id":"recovered"}, 200,
+        ["conflict_diff", {"request":{"id":"recovered"}}, "POST /conflicts/diff", {"id":"recovered"}, 200,
             {"item":"skill:pdf","diff":"+draft"}],
         ["preview_harness", {"request":change}, "POST /harnesses/preview", change, 200,
             {"path":"/h/machine.toml","fingerprint":"preview","name":"codex","before":null,"after":null,
@@ -264,55 +270,6 @@ async fn desktop_distinguishes_a_missing_daemon_from_a_missing_route() {
     let desktop = Desktop::new(&daemon.socket, &directory.path().join("connected"));
     let error = desktop.call("harness_settings", json!({})).unwrap_err();
     assert_eq!(error, json!({"message":"404 Not Found","status":404,"unreachable":false}));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn draft_review_fingerprints_change_when_binary_bytes_links_or_files_change() {
-    let directory = tempfile::tempdir().unwrap();
-    let repo = directory.path();
-    let binary = repo.join("draft.bin");
-    let link = repo.join("link");
-    fs::write(&binary, [0, 1, 2]).unwrap();
-    symlink("draft.bin", &link).unwrap();
-    let daemon = DaemonStub::start(
-        repo,
-        ok([
-            ("GET /status", status(repo)),
-            (
-                "GET /draft",
-                json!([
-                    {"item":"skill:binary","change":"added","paths":["draft.bin","link"]},
-                    {"item":"skill:reversed","change":"modified","paths":["link","draft.bin"]},
-                ]),
-            ),
-        ]),
-    );
-    let desktop = Desktop::new(&daemon.socket, &repo.join("webview"));
-    let draft = || desktop.invoke("draft", json!({}));
-    let first = draft();
-    assert_eq!(first[0]["item"], "skill:binary");
-    assert_eq!(first[0]["change"], "added");
-    assert_eq!(first[0]["paths"], json!(["draft.bin", "link"]));
-    assert_eq!(first[0]["fingerprint"].as_str().unwrap().len(), 64);
-    assert_eq!(first[0]["fingerprint"], first[1]["fingerprint"], "path order does not affect review");
-
-    fs::write(&binary, [0, 3, 2]).unwrap();
-    let edited = draft();
-    assert_ne!(first[0]["fingerprint"], edited[0]["fingerprint"], "same-length binary edit");
-    fs::remove_file(&link).unwrap();
-    symlink("elsewhere", &link).unwrap();
-    let linked = draft();
-    assert_ne!(edited[0]["fingerprint"], linked[0]["fingerprint"], "a dangling symlink still has a target");
-    fs::remove_file(&binary).unwrap();
-    assert_ne!(linked[0]["fingerprint"], draft()[0]["fingerprint"], "deleting the file");
-    assert_eq!(
-        *daemon.requests.lock().unwrap(),
-        ["GET /status", "GET /draft"]
-            .repeat(4)
-            .into_iter()
-            .map(|route| (route.into(), Value::Null))
-            .collect::<Vec<_>>()
-    );
 }
 
 #[tokio::test]

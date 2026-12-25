@@ -89,6 +89,8 @@ endpoints! {
     /// Adopts a recovered entry; answers where it went.
     AdoptDisplaced: POST "/conflicts/displaced/{id}/adopt", &'a str, () => PathBuf;
     DiscardDisplaced: POST "/conflicts/displaced/{id}/discard", &'a str, () => ();
+    /// Deletes the recovered entries it names, and answers which stayed.
+    DiscardRecovered: POST "/conflicts/displaced/discard", (), DiscardRecoveredRequest => DiscardRecoveredResult;
     /// How many notes of the keep report were dismissed.
     DismissKeepNotes: POST "/keep-report/dismiss-notes", (), () => usize;
     Adopt: POST "/conflicts/adopt", (), ConflictTarget => ();
@@ -139,7 +141,7 @@ endpoints! {
     AddImport: POST "/imports/add", (), AddImportRequest => ImportUpdated;
     /// Updates one import or all.
     UpdateImports: POST "/imports/update", (), UpdateImportsRequest => ImportsUpdated;
-    RemoveImport: POST "/imports/remove", (), ImportName => ();
+    RemoveImport: POST "/imports/remove", (), RemoveImportRequest => ();
     Fork: POST "/imports/fork", (), ImportName => ();
     RenderInstructions: GET "/harnesses/{name}/render", &'a str, () => Vec<InstructionPreview>;
     /// The sync plan.

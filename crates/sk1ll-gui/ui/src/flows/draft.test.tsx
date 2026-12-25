@@ -54,7 +54,7 @@ it('commits the reviewed selection and refuses to commit once the Draft changed 
   // Committed items leave with the dialog, and the result is announced once.
   expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull();
   expect(screen.getAllByText('Commit complete')).toHaveLength(1);
-  expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style'], message: 'Tighten the style rule' } }]);
+  expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style'], message: 'Tighten the style rule', reviewed: [{ item: 'rule:style', fingerprint: 'b2' }] } }]);
   await waitFor(() => expect(document.activeElement).toBe(sha.closest('[tabindex="-1"]')));
   expect(await screen.findByText('Draft is clean')).toBeTruthy();
 });
@@ -69,7 +69,7 @@ it('restores only the reviewed items, even when an edit or a new item arrives wh
   await user.click(trigger);
   const restore = await dialog('Restore 3 Draft items?');
   // A Skill and a Rule with the same name are told apart.
-  expect(restore.getByText('Return release-notes, style (Rule), style (Skill) to Baseline. Draft changes to these items will be lost.')).toBeTruthy();
+  expect(restore.getByText('Return release-notes, style (Rule), style (Skill) to Baseline. Your versions are kept in Recovery, where you can still Adopt them.')).toBeTruthy();
   // A binary edit changes only the fingerprint; a new item appears.
   daemon.draft.find(entry => entry.item === 'rule:style')!.fingerprint = 'binary-edit';
   daemon.draft.push({ item: 'skill:new', change: 'added', paths: ['personal/new/SKILL.md'], fingerprint: 'n1' });
@@ -78,14 +78,16 @@ it('restores only the reviewed items, even when an edit or a new item arrives wh
   const confirm = restore.getByRole('button', { name: 'Restore 3 items' });
   expect(isDisabled(confirm)).toBe(true);
   // Going back to the reviewed bytes doesn't undo the need to review.
+  const reads = daemon.sent('draft').length;
   daemon.draft.find(entry => entry.item === 'rule:style')!.fingerprint = 'b2';
   await notify('draft');
+  await waitFor(() => expect(daemon.sent('draft').length).toBeGreaterThan(reads));
   await waitFor(() => expect(isDisabled(restore.getByRole('button', { name: 'Review updated Draft' }))).toBe(false));
   expect(isDisabled(confirm)).toBe(true);
   await user.click(restore.getByRole('button', { name: 'Review updated Draft' }));
   await user.click(confirm);
 
-  await waitFor(() => expect(daemon.sent('restore')).toEqual([{ request: { items: ['skill:release-notes', 'rule:style', 'skill:style'], all: false } }]));
+  await waitFor(() => expect(daemon.sent('restore')).toEqual([{ request: { items: ['skill:release-notes', 'rule:style', 'skill:style'], all: false, reviewed: [{ item: 'skill:release-notes', fingerprint: 'a1' }, { item: 'rule:style', fingerprint: 'b2' }, { item: 'skill:style', fingerprint: 's1' }] } }]));
   await waitFor(() => expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull());
   expect(screen.getByRole('checkbox', { name: 'Select skill:new' })).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Commit (1)' })).toBeTruthy();
@@ -112,7 +114,7 @@ it('keeps the selection, open diffs and an edited commit message, and selects ev
   const message = (await dialog('Commit to Baseline')).getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
   expect(message.value).toBe('commit style from workstation, by hand');
   await user.type(message, '{Control>}{Enter}{/Control}');
-  await waitFor(() => expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style', 'rule:later'], message: 'commit style from workstation, by hand' } }]));
+  await waitFor(() => expect(daemon.sent('commit')).toEqual([{ request: { items: ['rule:style', 'rule:later'], message: 'commit style from workstation, by hand', reviewed: [{ item: 'rule:style', fingerprint: 'b2' }, { item: 'rule:later', fingerprint: 'l1' }] } }]));
 
   // The item left out stays out, new ones don't, and the next message starts fresh.
   await waitFor(() => expect(screen.getByText('Draft item', { exact: false, selector: 'span' }).textContent).toBe('1 Draft item'));
@@ -354,4 +356,33 @@ it('leaves Push and Pull out without an origin, and never commits once every rev
   expect(await screen.findByText('Commit complete')).toBeTruthy();
   expect(await screen.findByText('Draft is clean')).toBeTruthy();
   expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull();
+});
+
+it.each([
+  ['Commit (2)', 'Commit to Baseline', 'Commit', 'commit'],
+  ['Restore (2)', 'Restore 2 Draft items?', 'Restore 2 items', 'restore'],
+] as const)('requires another review when the Daemon rejects %s after the form was confirmed', async (open, title, confirm, command) => {
+  const { daemon, user } = launch('draft-changed', { hash: '#/draft' });
+  await user.click(await screen.findByRole('button', { name: open }));
+  const review = await dialog(title);
+  const submit = review.getByRole('button', { name: confirm });
+  await user.click(submit);
+  expect(await review.findByText('style: Draft content changed')).toBeTruthy();
+  expect(isDisabled(submit)).toBe(true);
+  expect(daemon.draft).toHaveLength(2);
+  expect(daemon.sent(command)[0]).toMatchObject({ request: { reviewed: expect.arrayContaining([{ item: 'rule:style', fingerprint: 'b2' }]) } });
+  await user.click(review.getByRole('button', { name: 'Review updated Draft' }));
+  await user.click(submit);
+  await screen.findByText('Draft is clean');
+  expect(daemon.sent(command)[1]).toMatchObject({ request: { reviewed: expect.arrayContaining([{ item: 'rule:style', fingerprint: 'b3' }]) } });
+});
+
+it('lists a quoted path and keeps the Draft usable when a nested repository has no displayable diff', async () => {
+  const { user } = launch('unusual-draft-paths', { hash: '#/draft' });
+  const item = String.raw`other:"bad\377.txt"`;
+  expect(await screen.findByRole('checkbox', { name: `Select ${item}` })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Expand all diffs' }));
+  expect(screen.getByLabelText(`Unified diff for ${item}`).textContent).toContain('+Draft file');
+  expect(screen.getByText('Could not read the diff')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'Commit (4)' })).toBeTruthy();
 });

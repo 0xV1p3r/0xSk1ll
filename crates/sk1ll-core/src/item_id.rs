@@ -154,7 +154,7 @@ pub(crate) fn claims_on_disk(root: &Path, manifest: &Manifest, include: impl Fn(
     Ok(claims)
 }
 
-fn import_claims(manifest: &Manifest) -> Result<Claims> {
+pub(crate) fn import_claims(manifest: &Manifest) -> Result<Claims> {
     manifest
         .import
         .iter()
@@ -490,28 +490,41 @@ pub struct ItemInventory {
     /// Where each item's Item ID is (or goes), for messages: a personal
     /// skill's sidecar, an Import's manifest table or a Rule's file.
     pub claims: BTreeMap<ItemRef, String>,
+    /// The Item IDs, and where they are, of the manifest's Imports that
+    /// `items` doesn't list: those without files, and those a personal skill
+    /// of the same name stands in for. Machines count these claims too, so
+    /// none may share its Item ID.
+    pub unlisted: Vec<(ItemRef, ItemId, String)>,
 }
 
 impl ItemInventory {
     /// What keeps this inventory from giving every item an Item ID of its
     /// own (ADR 0006); `None` if nothing does.
     pub fn id_problems(&self) -> Option<IdProblems> {
-        let mut by_id = BTreeMap::<&ItemId, Vec<&ItemRef>>::new();
+        let mut by_id = BTreeMap::<&ItemId, Vec<String>>::new();
         let mut missing = Vec::new();
         for (item, id) in &self.items {
             match id {
-                Some(id) => by_id.entry(id).or_default().push(item),
+                Some(id) => by_id.entry(id).or_default().push(named(item, self.claims.get(item))),
                 None => missing.push(item.clone()),
             }
         }
-        let shared: Vec<_> = by_id
-            .into_iter()
-            .filter(|(_, items)| items.len() > 1)
-            .map(|(id, items)| (id.clone(), items.into_iter().cloned().collect()))
-            .collect();
+        for (item, id, claim) in &self.unlisted {
+            by_id.entry(id).or_default().push(named(item, Some(claim)));
+        }
+        let shared: Vec<_> =
+            by_id.into_iter().filter(|(_, items)| items.len() > 1).map(|(id, items)| (id.clone(), items)).collect();
         let problems = IdProblems { unreadable: self.errors.clone(), missing, shared, claims: self.claims.clone() };
         (!problems.unreadable.is_empty() || !problems.missing.is_empty() || !problems.shared.is_empty())
             .then_some(problems)
+    }
+}
+
+/// An item and where its Item ID is, for messages.
+fn named(item: &ItemRef, claim: Option<&String>) -> String {
+    match claim {
+        Some(claim) => format!("{item} ({claim})"),
+        None => item.to_string(),
     }
 }
 
@@ -524,8 +537,9 @@ pub struct IdProblems {
     pub unreadable: Vec<String>,
     /// Items without an Item ID.
     pub missing: Vec<ItemRef>,
-    /// Item IDs more than one item claims, with those items.
-    pub shared: Vec<(ItemId, Vec<ItemRef>)>,
+    /// Item IDs more than one item claims, with those items and where each
+    /// one's claim is.
+    pub shared: Vec<(ItemId, Vec<String>)>,
     claims: BTreeMap<ItemRef, String>,
 }
 
@@ -542,16 +556,11 @@ impl IdProblems {
 
 impl std::fmt::Display for IdProblems {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let name = |item: &ItemRef| match self.claims.get(item) {
-            Some(claim) => format!("{item} ({claim})"),
-            None => item.to_string(),
-        };
         f.write_str("every item needs an Item ID of its own:")?;
         for item in &self.missing {
-            write!(f, "\n  {} has no Item ID", name(item))?;
+            write!(f, "\n  {} has no Item ID", named(item, self.claims.get(item)))?;
         }
         for (id, items) in &self.shared {
-            let items: Vec<_> = items.iter().map(name).collect();
             write!(f, "\n  {} share the Item ID `{id}`", items.join(", "))?;
         }
         for error in &self.unreadable {
@@ -676,6 +685,14 @@ pub fn tree_inventory(
         };
         inventory.claims.insert(ItemRef::Skill(name.into()), claim);
         skills.insert(name, id);
+    }
+    for (name, import) in manifest.iter().flat_map(|manifest| &manifest.import) {
+        let (item, claim) = (ItemRef::Skill(name.clone()), format!("{MANIFEST_FILE} [import.{name}]"));
+        if let Some(id) = &import.id
+            && inventory.claims.get(&item) != Some(&claim)
+        {
+            inventory.unlisted.push((item, id.clone(), claim));
+        }
     }
     let rules = paths.iter().filter_map(|path| {
         let name = tree_rule(path)?;

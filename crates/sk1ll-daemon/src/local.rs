@@ -65,7 +65,12 @@ impl Engine {
         if !PREPARED.load(Ordering::SeqCst) {
             bail!("sk1ll_daemon::prepare_process must run before an engine starts");
         }
-        Self::build(cfg, writer, crate::daemon::RACY_WINDOW)
+        let engine = Self::build(cfg, writer, crate::daemon::RACY_WINDOW)?;
+        if writer {
+            // Read again under the machine lock: a join may have ended since.
+            crate::check_command_credentials(engine.daemon.ident.joined().ok())?;
+        }
+        Ok(engine)
     }
 
     fn build(cfg: Config, writer: bool, racy: std::time::Duration) -> anyhow::Result<Self> {

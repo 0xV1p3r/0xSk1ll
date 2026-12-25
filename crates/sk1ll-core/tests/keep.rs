@@ -237,6 +237,42 @@ fn a_directory_in_the_way_of_a_restore_is_left_alone() {
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Blocked { .. }));
 }
 
+/// A Git repository of its own in the way of a pull is left alone, by the
+/// pull (even where an ignore rule hides it) and by keep mine, which can't
+/// put one in recovery file by file.
+#[test]
+fn a_nested_git_repository_survives_a_pull_and_keep_mine() {
+    for ignored in [false, true] {
+        let f = Fleet::new();
+        let b = f.b();
+        // One where the new Baseline has a skill, one in place of a file it changes.
+        let nested = [f.b.join("personal/cl"), f.b.join("personal/pdf/ref.md")];
+        fs::remove_file(&nested[1]).unwrap();
+        // An ignored one is in the way only where a file of its own is.
+        let file = if ignored { "SKILL.md" } else { "work.md" };
+        for dir in &nested {
+            write(&dir.join(file), "only here\n");
+            git(dir, &["init", "--quiet"]);
+        }
+        if ignored {
+            write(&f.b.join(".git/info/exclude"), "personal/cl\n");
+        }
+        f.publish("personal/cl/SKILL.md", "a's\n", "skill:cl", "cl");
+        f.publish("personal/pdf/ref.md", "a's reference\n", "skill:pdf", "pdf");
+        let before = snapshot(&f.b);
+        let PullOutcome::Blocked { items, .. } = pull(&b).unwrap() else { panic!("the pull went through") };
+        assert_eq!(items, [item("skill:cl"), item("skill:pdf")], "ignored: {ignored}");
+        let error = keep(&b, &Keep::All).unwrap_err().to_string();
+        assert!(ignored || error.contains("personal/cl is a Git repository of its own"), "{error}");
+        assert_eq!(snapshot(&f.b), before, "ignored: {ignored}");
+        assert!(!keep_pending(&b));
+        for dir in &nested {
+            assert_eq!(read(&dir.join(file)), "only here\n");
+            assert!(dir.join(".git/HEAD").is_file());
+        }
+    }
+}
+
 /// The pull's un-commit stages a committed clash: that staging is the
 /// keep's own once journaled. Interrupted after that and before the keep
 /// reset it, settling resets it while it is still exactly that; staged

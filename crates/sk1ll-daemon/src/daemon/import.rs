@@ -142,12 +142,11 @@ impl Daemon {
     }
 
     /// Removes an import (a draft change).
-    pub(crate) fn remove_import(&self, eng: &mut Engine, name: &str) -> Result<()> {
+    pub(crate) fn remove_import(&self, eng: &mut Engine, name: &str, force: bool) -> Result<()> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;
-        let removed = Repo::open(self.repo_root())?.remove_import(name);
-        self.reconcile(eng)?;
-        Ok(removed?)
+        Repo::open(self.repo_root())?.remove_import(name, force)?;
+        self.reconcile(eng).map(drop)
     }
 
     /// Turns an import into a personal skill (a draft change).
@@ -165,15 +164,18 @@ impl Daemon {
                 let repo = Repo::open(d.repo_root())?;
                 Ok((
                     repo.root().to_path_buf(),
-                    repo.manifest
-                        .import
-                        .iter()
-                        .map(|(name, i)| crate::local_api::ImportEntry {
-                            name: name.clone(),
-                            source: i.source.clone(),
-                            git_ref: i.git_ref.clone(),
-                            path: i.path.clone(),
-                            locked: repo.lock.skills.get(name).map(|l| l.commit.clone()),
+                    repo.import_status()?
+                        .into_iter()
+                        .map(|status| {
+                            let i = &repo.manifest.import[&status.name];
+                            crate::local_api::ImportEntry {
+                                name: status.name,
+                                source: i.source.clone(),
+                                git_ref: i.git_ref.clone(),
+                                path: i.path.clone(),
+                                locked: status.commit,
+                                state: status.state,
+                            }
                         })
                         .collect::<Vec<_>>(),
                 ))

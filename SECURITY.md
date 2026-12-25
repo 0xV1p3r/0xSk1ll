@@ -13,9 +13,14 @@ Only the latest release gets fixes.
 
 ## The trust model in brief
 
-- The server trusts every joined machine: any machine token can manage the
-  whole fleet, including creating join codes and removing machines. The
-  admin token can do the same and is only needed to bootstrap.
+- A `fleet` Machine token or the admin token can create join codes, change
+  Assignments, undo Assignment log entries, prune orphan toggles, and remove
+  Machines across the Fleet. A `self` Machine token can only change its own
+  Assignment, undo log entries affecting itself, prune its own orphan
+  toggles, and remove itself. Creating join codes requires `fleet` scope
+  or the admin token.
+- Both Machine scopes can read fleet state and push changes to the shared
+  Baseline. Give a join code only to a Machine you trust with that access.
 - The server speaks plain HTTP. Put a TLS proxy in front of it whenever
   machines reach it over a network you don't trust.
 - The daemon's local API is a Unix socket only its user can open.

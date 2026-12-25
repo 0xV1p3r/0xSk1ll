@@ -71,10 +71,11 @@ export interface LogFacets { machines: string[]; harnesses: string[]; authors: s
 export interface DraftEntry { item: ItemRef; change: 'added' | 'modified' | 'deleted'; paths: string[]; fingerprint: string }
 export interface DiffView { item: ItemRef; diff: string; target?: string }
 export interface CommitMessage { items: ItemRef[]; message: string }
-export interface CommitRequest { items: string[]; message?: string; author?: string }
+export interface ReviewedDraftItem { item: ItemRef; fingerprint: string }
+export interface CommitRequest { items: string[]; message?: string; author?: string; reviewed?: ReviewedDraftItem[] }
 export interface CommitResponse { sha: string; items: ItemRef[]; message: string; pushed: boolean; push_error: string | null; push_refused?: boolean; uncommitted?: boolean }
-export interface RestoreRequest { items: string[]; all: boolean }
-export interface RestoreResponse { discarded: ItemRef[]; kept?: string[] }
+export interface RestoreRequest { items: string[]; all: boolean; reviewed?: ReviewedDraftItem[] }
+export interface RestoreResponse { discarded: ItemRef[]; kept?: string[]; overwritten?: string[] }
 export type PullResult = { state: 'up_to_date' } | { state: 'updated'; from: string | null; to: string }
   | { state: 'blocked'; baseline: string; items: ItemRef[]; pending?: boolean; uncommitted?: string[] };
 export interface PullKeepRequest { items: string[]; all: boolean }
@@ -92,14 +93,19 @@ export interface ConflictView {
   // Recovered content only: the hand edit the user chose to overwrite, as it was. Kept (`changed`), but no Conflict.
   overwritten?: boolean;
   // Recovered content only: what set it aside. `harness`: a sync or an Adopt (`harness` names where); `pull`: a pull,
-  // or a Restore that kept the version a pull is Blocked on, in the skills repo's working tree.
+  // or a Restore, in the skills repo's working tree.
   source?: 'harness' | 'pull';
   // Recovered content only, what it is to the user: `changed` needs them (adopt or discard it); `overwritten` is an edit
   // they chose to overwrite, kept but no Conflict; `unchanged` is a routine copy, removed on its own after a while.
   state?: RecoveryState;
+  conflict_kind?: ConflictKind;
 }
+export interface DiscardRecoveredRequest { ids: string[] }
+// `left`: entries that couldn't be discarded, and why.
+export interface DiscardRecoveredResult { left: { id: string; error: string }[] }
 export type RecoveryState = 'unchanged' | 'changed' | 'overwritten';
-export interface ConflictTarget { harness: string; name: string }
+export type ConflictKind = 'skill' | 'rule' | 'instructions';
+export interface ConflictTarget { harness: string; name: string; kind: ConflictKind }
 export interface HarnessView {
   name: string; origin: string;
   // `kind`: the preset it is, or is an instance of; `home`: that preset's config directory (both null for a custom Harness).
@@ -205,8 +211,10 @@ export interface CreateItemRequest { kind: 'skill' | 'rule'; name: string; descr
 export interface DeleteItemRequest { kind: 'skill' | 'rule'; name: string }
 export interface RenameItemRequest { kind: 'skill' | 'rule'; name: string; to: string }
 export interface RenameItemResponse { item: ItemRef }
-export type ConflictDiffRequest = { harness: string; name: string; id?: never } | { id: string; harness?: never; name?: never };
-export interface ImportEntry { name: string; source: string; ref: string; path: string; locked: string | null }
+export type ConflictDiffRequest = (ConflictTarget & { id?: never }) | { id: string; harness?: never; name?: never; kind?: never };
+export type ImportState = 'clean' | 'modified' | 'missing';
+export interface ImportEntry { name: string; source: string; ref: string; path: string; locked: string | null; state: ImportState }
+export interface RemoveImportRequest { name: string; force: boolean }
 
 export interface MachineAssignmentCopy {
   source: string;

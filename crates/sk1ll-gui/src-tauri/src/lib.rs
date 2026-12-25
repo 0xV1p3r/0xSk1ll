@@ -83,6 +83,7 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         commands::overwrite,
         commands::adopt_displaced,
         commands::discard_displaced,
+        commands::discard_recovered,
         commands::dismiss_keep_notes,
         commands::harnesses,
         commands::setup_harnesses,

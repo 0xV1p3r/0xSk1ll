@@ -16,14 +16,27 @@ use sk1ll_core::recovery::{Source, State};
 use sk1ll_core::{ImportState, MachineConfig, Origin, Repo};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddImportRequest, ChangeKind, CommitRequest, ConflictTarget, ConflictView, ContentType, CreateItemRequest,
-    DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ImportsUpdated, ItemQuery, PlacementView,
-    PullKeepRequest, PullResult, RenameItemRequest, RepoContent, ResolveImportRequest, RestoreRequest,
-    SetHarnessAssignment, SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
+    AddImportRequest, ChangeKind, CommitRequest, ConflictKind, ConflictTarget, ConflictView, ContentEntry, ContentType,
+    CreateItemRequest, DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ImportsUpdated, ItemQuery,
+    PlacementView, PullKeepRequest, PullResult, RemoveImportRequest, RenameItemRequest, RepoContent,
+    ResolveImportRequest, RestoreRequest, ReviewedDraftItem, SetHarnessAssignment, SyncPreviewQuery, SyncRequest,
+    UpdateImportsRequest,
 };
 use sk1ll_proto::{AssignmentChanges, AssignmentWrite, ToggleChange, ToggleKind};
 
 use fleet::Session;
+
+// A closed output pipe must not unwind or terminate an in-process engine.
+macro_rules! print {
+    ($($arg:tt)*) => { crate::write_output(std::io::stdout().lock(), format_args!($($arg)*)) };
+}
+macro_rules! println {
+    () => { print!("\n") };
+    ($($arg:tt)*) => { print!("{}\n", format_args!($($arg)*)) };
+}
+macro_rules! eprintln {
+    ($($arg:tt)*) => { crate::write_output(std::io::stderr().lock(), format_args!("{}\n", format_args!($($arg)*))) };
+}
 
 mod fleet;
 mod harnesses;
@@ -110,7 +123,12 @@ enum Cmd {
         dry_run: bool,
     },
     /// Remove an import (`sk1ll delete` deletes a personal skill or rule)
-    Remove { name: String },
+    Remove {
+        name: String,
+        /// Discard local edits or remove files for an unrecorded import
+        #[arg(long)]
+        force: bool,
+    },
     /// Create a personal skill or rule in the Draft
     #[command(
         after_help = "Examples:\n  sk1ll new skill code-review --description 'Review a change'\n  sk1ll new rule commits"
@@ -341,11 +359,17 @@ enum RecoverCmd {
         #[arg(value_name = "ID")]
         id: String,
     },
-    /// Delete an entry and its content for good
+    /// Delete an entry and its content for good, or every entry with `--all`
     Discard {
         /// The entry's id, as `sk1ll recover list` or `sk1ll conflicts` prints it
-        #[arg(value_name = "ID")]
-        id: String,
+        #[arg(value_name = "ID", required_unless_present = "all")]
+        id: Option<String>,
+        /// Discard every entry, after listing them and asking
+        #[arg(long, conflicts_with = "id")]
+        all: bool,
+        /// With `--all`, don't ask
+        #[arg(long, requires = "all")]
+        yes: bool,
     },
     /// Dismiss the notes an interrupted keep left (those with no recovery entry to adopt)
     DismissNotes,
@@ -408,6 +432,23 @@ impl Switch {
 }
 
 fn main() -> Result<()> {
+    match command_main() {
+        Err(e) if e.downcast_ref::<std::io::Error>().is_some_and(|e| e.kind() == std::io::ErrorKind::BrokenPipe) => {
+            Ok(())
+        }
+        result => result,
+    }
+}
+
+fn write_output(mut output: impl Write, args: std::fmt::Arguments<'_>) {
+    if let Err(e) = output.write_fmt(args)
+        && e.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed to write CLI output: {e}");
+    }
+}
+
+fn command_main() -> Result<()> {
     // An empty variable counts as unset, as it does for the daemon: clap
     // would take it as an empty value. Single-threaded here.
     for (key, value) in std::env::vars_os() {
@@ -418,7 +459,9 @@ fn main() -> Result<()> {
     }
     let mut cli = Cli::parse();
     if let Cmd::Completions { shell } = cli.cmd {
-        clap_complete::generate(shell, &mut Cli::command(), "sk1ll", &mut std::io::stdout());
+        let mut completion = Vec::new();
+        clap_complete::generate(shell, &mut Cli::command(), "sk1ll", &mut completion);
+        std::io::stdout().write_all(&completion)?;
         return Ok(());
     }
     // A relative local source means the user's cwd, which the daemon doesn't
@@ -539,9 +582,12 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
-            for e in s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))? {
-                let kind = if e.adoptable { "item" } else { "instructions" };
-                let reason = conflict_reason(&e.harness, kind, &e.name, e.reason.as_deref());
+            let conflicts = s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;
+            let skills = unmanaged_skills_for_hints(s, &conflicts);
+            for e in &conflicts {
+                let kind = e.conflict_kind.map_or("instructions", ConflictKind::as_str);
+                let qualified = ambiguous_conflict(&conflicts, e, skills.as_deref());
+                let reason = conflict_reason(&e.harness, kind, &e.name, e.reason.as_deref(), qualified);
                 println!("! {:<10} {} {}{reason}", e.harness, e.name, e.dest.display());
             }
             // The recovery entries that hold a change need a decision too.
@@ -558,7 +604,37 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Recover { command: RecoverCmd::Adopt { id } } => {
             println!("adopted into {}", s.block(c.call::<ep::AdoptDisplaced>(&id, &()))?.display());
         }
-        Cmd::Recover { command: RecoverCmd::Discard { id } } => s.block(c.call::<ep::DiscardDisplaced>(&id, &()))?,
+        Cmd::Recover { command: RecoverCmd::Discard { id: Some(id), .. } } => {
+            s.block(c.call::<ep::DiscardDisplaced>(&id, &()))?
+        }
+        Cmd::Recover { command: RecoverCmd::Discard { id: None, yes, .. } } => {
+            let entries = s.block(c.call::<ep::Recovered>(Fresh { fresh: true }, &()))?;
+            if entries.is_empty() {
+                println!("nothing in recovery");
+                return Ok(());
+            }
+            if !yes && !std::io::stdin().is_terminal() {
+                bail!("discarding everything in recovery requires terminal confirmation or `--yes`");
+            }
+            for e in &entries {
+                print_recovered(e, false);
+            }
+            let count = plural(entries.len(), "entry", "entries");
+            if !yes && !confirm(&format!("delete {count} for good?"))? {
+                bail!("aborted");
+            }
+            // What was listed is what goes: not an entry set aside since.
+            let ids: Vec<_> = entries.into_iter().filter_map(|e| e.id).collect();
+            let listed = ids.len();
+            let left = s
+                .block(c.call::<ep::DiscardRecovered>((), &sk1ll_daemon::local_api::DiscardRecoveredRequest { ids }))?
+                .left;
+            println!("discarded {}", plural(listed - left.len(), "entry", "entries"));
+            if !left.is_empty() {
+                let why: Vec<_> = left.iter().map(|l| format!("  {}: {}", l.id, l.error)).collect();
+                bail!("left {} in recovery:\n{}", plural(left.len(), "entry", "entries"), why.join("\n"));
+            }
+        }
         Cmd::Recover { command: RecoverCmd::DismissNotes } => match s.block(c.call::<ep::DismissKeepNotes>((), &()))? {
             0 => println!("no notes to dismiss"),
             n => println!("dismissed {}; `sk1ll status` shows what is left", plural(n, "note", "notes")),
@@ -571,8 +647,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                     skill.variants.iter().flat_map(|v| v.locations.iter().map(|l| l.harness.as_str())).collect();
                 println!(
                     "{:<24} {:<24} {}",
-                    skill.name,
-                    harnesses.into_iter().collect::<Vec<_>>().join(", "),
+                    terminal_text(&skill.name),
+                    terminal_text(&harnesses.into_iter().collect::<Vec<_>>().join(", ")),
                     if skill.variants.len() > 1 { "differs" } else { "" }
                 );
             }
@@ -594,12 +670,22 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                     Origin::Personal => "personal",
                     Origin::Imported => "imported",
                 };
-                let line = format!("{:<24} {:<10} {}", skill.name, origin, skill.description.unwrap_or_default());
+                let line = format!(
+                    "{:<24} {:<10} {}",
+                    terminal_text(&skill.name),
+                    origin,
+                    terminal_text(skill.description.as_deref().unwrap_or_default())
+                );
                 println!("{}", line.trim_end());
             }
             for rule in repo.rules {
-                let scope = rule.harnesses.map(|t| format!("[{}] ", t.join(", "))).unwrap_or_default();
-                let line = format!("{:<24} {:<10} {scope}{}", rule.name, "rule", rule.description.unwrap_or_default());
+                let scope = rule.harnesses.map(|t| format!("[{}] ", terminal_text(&t.join(", ")))).unwrap_or_default();
+                let line = format!(
+                    "{:<24} {:<10} {scope}{}",
+                    terminal_text(&rule.name),
+                    "rule",
+                    terminal_text(rule.description.as_deref().unwrap_or_default())
+                );
                 println!("{}", line.trim_end());
             }
             if unassigned > 0 && repo.pull_pending {
@@ -631,19 +717,19 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 git_ref: git_ref.unwrap_or_default(),
             };
             let r = s.block(c.call::<ep::ResolveImport>((), &request)).map_err(fetch_hint)?;
-            println!("{} @ {} ({})", r.source, r.git_ref, short(&r.commit));
+            println!("{} @ {} ({})", terminal_text(&r.source), terminal_text(&r.git_ref), short(&r.commit));
             if r.candidates.is_empty() {
                 println!("no SKILL.md found");
             }
             for candidate in r.candidates {
-                let path = if candidate.path.is_empty() { "." } else { &candidate.path };
+                let path = terminal_text(if candidate.path.is_empty() { "." } else { &candidate.path });
                 let taken = if candidate.taken { "taken" } else { "" };
-                let description = candidate.description.unwrap_or_default();
-                println!("{path:<32} {:<24} {taken:<5} {description}", candidate.default_name);
+                let description = terminal_text(candidate.description.as_deref().unwrap_or_default());
+                println!("{path:<32} {:<24} {taken:<5} {description}", terminal_text(&candidate.default_name));
                 println!("  {} bytes total", candidate.total_bytes);
                 for warning in candidate.warnings {
                     let kinds: Vec<_> = warning.kinds.into_iter().map(|kind| kind.label()).collect();
-                    println!("  {:?}: {}", warning.path, kinds.join(", "));
+                    println!("  \"{}\": {}", terminal_text(&warning.path), kinds.join(", "));
                 }
             }
         }
@@ -654,7 +740,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             match s.block(c.call::<ep::AddImport>((), &req)).map_err(fetch_hint) {
                 Ok(r) => println!("added {} @ {}", r.name, short(&r.new_commit)),
                 Err(e) => {
-                    let (bundled, e) = bundled_fallback(&req.source, narrowed, e)?;
+                    let (bundled, e) = bundled_fallback(&req.source, narrowed, e)
+                        .map_err(|e| anyhow::anyhow!("{}", terminal_text(&e.to_string())))?;
                     let name = name.unwrap_or_else(|| bundled.to_string());
                     let create = CreateItemRequest {
                         kind: "skill".into(),
@@ -670,7 +757,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Update { name: Some(name), dry_run: true, .. } => {
             print_import_changes(
                 &name,
-                s.block(c.call::<ep::ImportChanges>((&name, &ImportChangesQuery { upstream: None }), &()))?,
+                s.block(c.call::<ep::ImportChanges>((&name, &ImportChangesQuery { upstream: None }), &()))
+                    .map_err(|e| anyhow::anyhow!("{}", terminal_text(&e.to_string())))?,
             );
         }
         Cmd::Update { name, force, .. } => {
@@ -689,14 +777,19 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 names => println!("review each with `sk1ll diff <name>`, then `sk1ll commit {}`", names.join(" ")),
             }
             for import in &failed {
-                eprintln!("{}: {}", import.name, import.message);
+                eprintln!("{}: {}", terminal_text(&import.name), terminal_text(&import.message));
             }
             if !failed.is_empty() {
                 bail!("Could not update {}", plural(failed.len(), "import", "imports"));
             }
         }
-        Cmd::Remove { name } => {
-            if let Err(e) = s.block(c.call::<ep::RemoveImport>((), &ImportName { name: name.to_string() })) {
+        Cmd::Remove { name, force } => {
+            if let Err(e) = s.block(c.call::<ep::RemoveImport>((), &RemoveImportRequest { name: name.clone(), force }))
+            {
+                let message = e.to_string();
+                if message != format!("no import named `{name}`") && !message.starts_with("invalid skill name") {
+                    return Err(e);
+                }
                 // A personal item has a name too, but nothing upstream to remove it from: it is deleted.
                 let named = |kind: Kind| personal_item(s, &format!("{}:{name}", kind.label())).ok();
                 let found: Vec<_> = match personal_item(s, &name) {
@@ -731,20 +824,38 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Delete { item, yes } => {
             let (kind, name) = personal_item(s, &item)?;
-            let item = item_arg(kind, &name);
-            if !yes {
-                if !std::io::stdin().is_terminal() {
-                    bail!("deleting a {} requires terminal confirmation or `--yes`", kind.label());
-                }
-                if !confirm(&format!("delete the personal {} {name} in the draft?", kind.label()))? {
-                    bail!("aborted");
-                }
+            let item_ref = match kind {
+                Kind::Skill => sk1ll_core::ItemRef::Skill(name.clone()),
+                Kind::Rule => sk1ll_core::ItemRef::Rule(name.clone()),
+            };
+            if !yes && !std::io::stdin().is_terminal() {
+                bail!("deleting a {} requires terminal confirmation or `--yes`", kind.label());
+            }
+            let never_committed =
+                s.block(c.draft_fresh())?.iter().any(|d| d.item == item_ref && d.change == ChangeKind::Added);
+            let consequence = if never_committed {
+                "This item has never been committed. Its files will be lost."
+            } else {
+                "Only the committed version can be restored."
+            };
+            if !yes
+                && !confirm(&format!("Delete the personal {} {}? {consequence}", kind.label(), terminal_text(&name)))?
+            {
+                bail!("aborted");
             }
             s.block(
                 c.call::<ep::DeleteItem>((), &DeleteItemRequest { kind: kind.label().into(), name: name.clone() }),
             )?;
-            println!("deleted {} {name} in the draft", kind.label());
-            println!("commit the deletion with `sk1ll commit {item}`, or bring it back with `sk1ll restore {item}`");
+            println!("deleted {} {} in the draft", kind.label(), terminal_text(&name));
+            if never_committed {
+                println!("This item has never been committed. There is no committed version to restore.");
+            } else {
+                let arg = item_arg(kind, &name);
+                let item = terminal_text(&arg);
+                println!(
+                    "commit the deletion with `sk1ll commit {item}`, or recover the committed version with `sk1ll restore {item}`"
+                );
+            }
         }
         Cmd::Rename { item, to } => {
             let (kind, name) = personal_item(s, &item)?;
@@ -770,6 +881,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             for import in &repo.imports {
                 let state = match import.state {
                     ImportState::Clean => "clean",
+                    ImportState::Modified if import.commit.is_none() => "unverified (no entry in sk1ll.lock)",
                     ImportState::Modified => "modified locally",
                     ImportState::Missing => "not vendored (run `sk1ll update`)",
                 };
@@ -788,7 +900,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             let overwritten = recovered.iter().filter(|e| e.recovered_state() == Some(State::Overwritten)).count();
             if overwritten > 0 {
                 println!(
-                    "recovery: {} you overwrote kept; adopt or discard with `sk1ll recover`",
+                    "recovery: {} you overwrote or restored kept; adopt or discard with `sk1ll recover`",
                     plural(overwritten, "edit", "edits")
                 );
             }
@@ -796,11 +908,11 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             let settled = kept == 0 && s.status.headline >= sk1ll_proto::MachineStatus::Drafting;
             let actions =
                 s.block(c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()))?.actions.unwrap_or_default();
-            print_plan(&actions, if settled { "harnesses in sync" } else { "nothing to place in the harnesses" });
+            print_plan(s, &actions, if settled { "harnesses in sync" } else { "nothing to place in the harnesses" });
         }
         Cmd::Sync { dry_run: true, force } => {
             let preview = s.block(c.sync(&SyncRequest { dry_run: true, force, ..Default::default() }))?;
-            print_plan(&preview.actions.unwrap_or_default(), "harnesses in sync");
+            print_plan(s, &preview.actions.unwrap_or_default(), "harnesses in sync");
         }
         Cmd::Sync { dry_run: false, force } => {
             let result = s.block(c.sync(&SyncRequest { force, ..Default::default() }))?;
@@ -808,15 +920,13 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             if conflicts.is_empty() && result.errors.is_empty() {
                 println!("harnesses in sync");
             }
+            let skills = unmanaged_skills_for_hints(s, conflicts);
             let mut adopts = Vec::new();
             for x in conflicts {
-                let kind = match (x.items.first(), x.adoptable) {
-                    (_, false) if x.name == "instructions" => "instructions",
-                    (Some(sk1ll_core::ItemRef::Rule(_)), _) => "rule",
-                    _ => "skill",
-                };
-                let reason = conflict_reason(&x.harness, kind, &x.name, x.reason.as_deref());
-                adopts.extend(adopt_command(&x.harness, kind, &x.name, x.reason.as_deref()));
+                let kind = x.conflict_kind.map_or("instructions", ConflictKind::as_str);
+                let qualified = ambiguous_conflict(conflicts, x, skills.as_deref());
+                let reason = conflict_reason(&x.harness, kind, &x.name, x.reason.as_deref(), qualified);
+                adopts.extend(adopt_command(&x.harness, kind, &x.name, x.reason.as_deref(), qualified));
                 let name = if kind == "instructions" { names_only(&x.items) } else { x.name.clone() };
                 println!("! {:<10} {}{reason}", x.harness, placement_what(kind, &name, &x.dest));
             }
@@ -883,7 +993,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                      commit --all`"
                 ),
             };
-            let resp = s.block(c.call::<ep::Commit>((), &CommitRequest { items, message, author }))?;
+            let resp = s.block(c.call::<ep::Commit>((), &CommitRequest { items, message, author, reviewed: None }))?;
             println!("committed {} as {}", names(&resp.items), short(&resp.sha));
             if s.status.mode == DaemonMode::Standalone {
                 if push {
@@ -926,7 +1036,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             false => println!("nothing to push"),
         },
         Cmd::Restore { items, all, yes } => {
-            if all {
+            let reviewed = if all {
                 // What is confirmed is what gets restored: as of now.
                 let draft = s.block(c.draft_fresh())?;
                 if draft.is_empty() {
@@ -943,10 +1053,23 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 if !yes && !confirm(&question)? {
                     bail!("aborted");
                 }
-            }
-            let resp = s.block(c.call::<ep::Restore>((), &RestoreRequest { items, all }))?;
-            if all {
+                Some(
+                    draft.into_iter().map(|d| ReviewedDraftItem { item: d.item, fingerprint: d.fingerprint }).collect(),
+                )
+            } else {
+                None
+            };
+            let listed: Vec<_> = reviewed.iter().flatten().map(|d: &ReviewedDraftItem| d.item.clone()).collect();
+            let resp = s.block(c.call::<ep::Restore>((), &RestoreRequest { items, all, reviewed }))?;
+            // A Git repository of its own, or a manifest the baseline doesn't have, stays.
+            let left: Vec<_> = listed.into_iter().filter(|item| !resp.discarded.contains(item)).collect();
+            if all && left.is_empty() {
                 println!("draft restored to the baseline");
+            } else if all {
+                if !resp.discarded.is_empty() {
+                    println!("restored {}", names(&resp.discarded));
+                }
+                println!("left in the draft: {}; `sk1ll restore <item>` says why", names(&left));
             } else if resp.discarded.is_empty() {
                 println!("nothing was restored");
             } else {
@@ -956,6 +1079,12 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 println!("kept your version of what the pull is blocked on in recovery: {}", resp.kept.join(" "));
                 println!(
                     "run `sk1ll pull` to take the new baseline; `sk1ll recover adopt <id>` brings yours back after"
+                );
+            }
+            if !resp.overwritten.is_empty() {
+                println!("kept what you discarded in recovery: {}", resp.overwritten.join(" "));
+                println!(
+                    "`sk1ll recover adopt <id>` brings a file back; `sk1ll recover discard <id>` deletes it for good"
                 );
             }
         }
@@ -1011,8 +1140,10 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Adopt { harness, name } => {
             require_harness(s, &harness)?;
-            s.block(c.call::<ep::Adopt>((), &ConflictTarget { harness: harness.clone(), name: name.clone() }))?;
-            println!("adopted {name} from {harness} into the draft; review with `sk1ll diff {name}`");
+            let target = adopt_target(s, harness, &name)?;
+            s.block(c.call::<ep::Adopt>((), &target))?;
+            let item = fleet::shell_arg(&format!("{}:{}", target.kind.as_str(), target.name));
+            println!("adopted {} from {} into the draft; review with `sk1ll diff {item}`", target.name, target.harness);
         }
         Cmd::Assign { harness, copy_from: Some(from), machine, .. } => copy_assignment(s, machine, &from, &harness)?,
         Cmd::Assign { harness, kind, name, state, default_skills, default_rules, all, machine, copy_from: None } => {
@@ -1032,6 +1163,35 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
 /// `skill:<name>` or `rule:<name>`, quoted for a shell where it needs it.
 fn item_arg(kind: Kind, name: &str) -> String {
     fleet::shell_arg(&format!("{}:{name}", kind.label()))
+}
+
+/// Resolves a bare name against the current Harness conflicts and unmanaged skills.
+fn adopt_target(s: &Session, harness: String, input: &str) -> Result<ConflictTarget> {
+    let (kind, name) = match input.split_once(':') {
+        Some(("skill", name)) => (ConflictKind::Skill, name),
+        Some(("rule", name)) => (ConflictKind::Rule, name),
+        _ => {
+            let conflicts = s.block(s.client.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;
+            let same = |kind| {
+                conflicts.iter().any(|e| e.harness == harness && e.name == input && e.conflict_kind == Some(kind))
+            };
+            let rule = same(ConflictKind::Rule);
+            let block = same(ConflictKind::Instructions);
+            let skill = same(ConflictKind::Skill)
+                || (rule || block) && unmanaged_at(&s.block(s.client.call::<ep::Skills>((), &()))?, &harness, input);
+            let kind = match (rule, skill, block) {
+                (true, true, _) => bail!(
+                    "both a skill and a rule are named `{input}` in `{harness}`; say `skill:{input}` or `rule:{input}`"
+                ),
+                (true, false, _) => ConflictKind::Rule,
+                (false, false, true) => ConflictKind::Instructions,
+                // Includes retried adoptions, which need not have a Conflict.
+                _ => ConflictKind::Skill,
+            };
+            (kind, input)
+        }
+    };
+    Ok(ConflictTarget { harness, name: name.into(), kind })
 }
 
 /// The personal skill or rule `item` names: a bare name, `skill:<name>` or
@@ -1421,13 +1581,15 @@ fn print_recovered(e: &ConflictView, paths: bool) {
     let item = e.item.as_ref().map(ToString::to_string).unwrap_or_else(|| e.name.clone());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let age = e.displaced_at.map(|at| fleet::ago(now.saturating_sub(at) as i64)).unwrap_or_default();
-    // Restore keeps the version a pull is Blocked on as a changed entry.
+    // Restore keeps the version a pull is Blocked on as a changed entry, and any
+    // other as an overwritten one.
     // A pull, and `recover adopt` (only over a path with no Draft change),
     // keep each file they replace too: a committed version while unchanged.
     // A daemon older than `source` names a pull's entries by the Harness `pull`.
     let pull = e.source.map_or(e.harness == "pull", |source| source == Source::Pull);
     let what = match (e.recovered_state(), pull) {
-        (Some(State::Overwritten), _) => "changed: your edit, kept when you overwrote it; adopt or discard it",
+        (Some(State::Overwritten), true) => "changed: your version, kept when you restored it; adopt or discard it",
+        (Some(State::Overwritten), false) => "changed: your edit, kept when you overwrote it; adopt or discard it",
         (Some(State::Changed), true) => "changed: your version; `sk1ll recover adopt` it",
         (Some(State::Changed), false) => "changed: written to while or after it was set aside; adopt or discard it",
         (_, true) => "unchanged: a committed version a pull or adopt replaced; safe to discard",
@@ -1441,13 +1603,13 @@ fn print_recovered(e: &ConflictView, paths: bool) {
 }
 
 fn print_import_changes(name: &str, changes: sk1ll_core::imports::ImportChanges) {
-    println!("{name}: {} → {}", short(&changes.locked), short(&changes.upstream));
+    println!("{}: {} → {}", terminal_text(name), short(&changes.locked), short(&changes.upstream));
     println!("Upstream commits:");
     if changes.commits.is_empty() {
         println!("  None");
     }
     for commit in changes.commits {
-        println!("  {} {} {}", commit.sha, commit.date, commit.subject);
+        println!("  {} {} {}", commit.sha, commit.date, terminal_text(&commit.subject));
     }
     if changes.truncated {
         println!("  Showing the first 50 commits");
@@ -1457,8 +1619,24 @@ fn print_import_changes(name: &str, changes: sk1ll_core::imports::ImportChanges)
         println!("  None");
     }
     for file in changes.files {
-        println!("  {file:?}");
+        println!("  \"{}\"", terminal_text(&file));
     }
+}
+
+/// Display untrusted metadata on one terminal line, including C1 controls.
+fn terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.chars().any(char::is_control) {
+        return text.into();
+    }
+    let mut escaped = String::new();
+    for ch in text.chars() {
+        if ch.is_control() {
+            escaped.extend(ch.escape_default());
+        } else {
+            escaped.push(ch);
+        }
+    }
+    escaped.into()
 }
 
 fn print_update(name: &str, old: Option<&str>, new: &str, changed: bool) {
@@ -1487,7 +1665,7 @@ fn names(items: &[sk1ll_core::ItemRef]) -> String {
 }
 
 fn confirm(question: &str) -> Result<bool> {
-    print!("{question} [y/N] ");
+    write!(std::io::stdout(), "{question} [y/N] ")?;
     std::io::stdout().flush()?;
     let mut answer = String::new();
     std::io::stdin().lock().read_line(&mut answer)?;
@@ -1496,10 +1674,15 @@ fn confirm(question: &str) -> Result<bool> {
 
 /// A sync plan: `+` create, `~` update, `-` remove, `!` a conflict left
 /// alone, or `empty` for a plan with nothing in it.
-fn print_plan(actions: &[PlacementView], empty: &str) {
+fn print_plan(s: &Session, actions: &[PlacementView], empty: &str) {
     if actions.is_empty() {
         println!("{empty}");
     }
+    let skills = if actions.iter().any(|a| a.kind == "conflict" && a.item == "rule") {
+        s.block(s.client.call::<ep::Skills>((), &())).ok()
+    } else {
+        Some(Vec::new())
+    };
     for a in actions {
         let sym = match a.kind.as_str() {
             "create" => "+",
@@ -1507,7 +1690,15 @@ fn print_plan(actions: &[PlacementView], empty: &str) {
             "remove" => "-",
             _ => "!",
         };
-        let reason = conflict_reason(&a.harness, &a.item, &a.name, a.reason.as_deref());
+        let name = placement_name(&a.item, &a.name);
+        let qualified = actions.iter().any(|other| {
+            other.kind == "conflict"
+                && other.harness == a.harness
+                && matches!((a.item.as_str(), other.item.as_str()), ("skill", "rule") | ("rule", "skill"))
+                && placement_name(&other.item, &other.name) == name
+        }) || a.item == "rule"
+            && skills.as_ref().is_none_or(|entries| unmanaged_at(entries, &a.harness, name));
+        let reason = conflict_reason(&a.harness, &a.item, name, a.reason.as_deref(), qualified);
         println!("{sym} {:<10} {}{reason}", a.harness, placement_what(&a.item, &a.name, &a.dest));
     }
 }
@@ -1515,11 +1706,10 @@ fn print_plan(actions: &[PlacementView], empty: &str) {
 /// A conflict's reason as printed after it, `  (<reason>; <what to run>)`:
 /// an edit by hand to managed content names the exact command that takes
 /// it into the repo, or says where block edits go. `kind`: `skill`, `rule`
-/// (`name` with or without `.md`), `instructions`, or `item` for either of
-/// the first two.
-fn conflict_reason(harness: &str, kind: &str, name: &str, reason: Option<&str>) -> String {
+/// or `instructions`.
+fn conflict_reason(harness: &str, kind: &str, name: &str, reason: Option<&str>, qualified: bool) -> String {
     let Some(reason) = reason else { return String::new() };
-    let hint = match adopt_command(harness, kind, name, Some(reason)) {
+    let hint = match adopt_command(harness, kind, name, Some(reason), qualified) {
         Some(adopt) => format!("; `{adopt}` it into the repo, or overwrite it with `sk1ll sync --force`"),
         None if kind == "instructions" && reason.ends_with(sk1ll_core::sync::EDITED) => {
             "; move the edits into instructions/, or overwrite them with `sk1ll sync --force`".into()
@@ -1530,12 +1720,45 @@ fn conflict_reason(harness: &str, kind: &str, name: &str, reason: Option<&str>) 
 }
 
 /// `sk1ll adopt <harness> <name>` for a skill or rule edited by hand in a harness.
-fn adopt_command(harness: &str, kind: &str, name: &str, reason: Option<&str>) -> Option<String> {
+fn adopt_command(harness: &str, kind: &str, name: &str, reason: Option<&str>, qualified: bool) -> Option<String> {
     if kind == "instructions" || !reason?.ends_with(sk1ll_core::sync::EDITED) {
         return None;
     }
-    let name = if kind == "skill" { name } else { name.strip_suffix(".md").unwrap_or(name) };
-    Some(format!("sk1ll adopt {} {}", fleet::shell_arg(harness), fleet::shell_arg(name)))
+    let name = if qualified { format!("{kind}:{name}") } else { name.to_string() };
+    Some(format!("sk1ll adopt {} {}", fleet::shell_arg(harness), fleet::shell_arg(&name)))
+}
+
+fn placement_name<'a>(kind: &str, name: &'a str) -> &'a str {
+    if kind == "rule" { name.strip_suffix(".md").unwrap_or(name) } else { name }
+}
+
+fn unmanaged_at(skills: &[ContentEntry], harness: &str, name: &str) -> bool {
+    skills.iter().any(|skill| {
+        skill.kind == ContentType::Unmanaged
+            && skill.name == name
+            && skill.variants.iter().flat_map(|v| &v.locations).any(|l| l.harness == harness)
+    })
+}
+
+fn unmanaged_skills_for_hints(s: &Session, conflicts: &[ConflictView]) -> Option<Vec<ContentEntry>> {
+    if conflicts.iter().any(|e| e.conflict_kind == Some(ConflictKind::Rule)) {
+        s.block(s.client.call::<ep::Skills>((), &())).ok()
+    } else {
+        Some(Vec::new())
+    }
+}
+
+fn ambiguous_conflict(conflicts: &[ConflictView], entry: &ConflictView, skills: Option<&[ContentEntry]>) -> bool {
+    conflicts.iter().any(|other| {
+        other.harness == entry.harness
+            && other.name == entry.name
+            && matches!(
+                (entry.conflict_kind, other.conflict_kind),
+                (Some(ConflictKind::Skill), Some(ConflictKind::Rule))
+                    | (Some(ConflictKind::Rule), Some(ConflictKind::Skill))
+            )
+    }) || entry.conflict_kind == Some(ConflictKind::Rule)
+        && skills.is_none_or(|entries| unmanaged_at(entries, &entry.harness, &entry.name))
 }
 
 /// `n` and the noun for it: `1 conflict`, `2 conflicts`.
@@ -1572,7 +1795,7 @@ fn bundled_fallback(link: &str, narrowed: bool, e: anyhow::Error) -> Result<(&'s
 
 fn print_bundled(fetch_error: &anyhow::Error, name: &str) {
     let reason = fetch_error.to_string();
-    eprintln!("could not fetch the link: {}", reason.lines().next().unwrap_or_default());
+    eprintln!("could not fetch the link: {}", terminal_text(reason.lines().next().unwrap_or_default()));
     println!("added the copy bundled with sk1ll {} as the personal skill {name}", sk1ll_core::VERSION);
     println!(
         "it won't follow upstream; to import it instead, delete personal/{name} and run `sk1ll add` again once the link works"
@@ -1583,11 +1806,15 @@ fn print_bundled(fetch_error: &anyhow::Error, name: &str) {
 fn fetch_hint(e: impl Into<anyhow::Error>) -> anyhow::Error {
     const HINT: &str = "Check the repository URL and your git credentials (SSH agent / credential helper).";
     let e = e.into();
-    let msg = e.to_string();
+    let raw = e.to_string();
+    let msg = terminal_text(&raw);
     if (msg.contains("`git clone ") || msg.contains("`git fetch ")) && !msg.contains(HINT) {
         return anyhow::anyhow!("{msg}\n{HINT}");
     }
-    e
+    match msg {
+        std::borrow::Cow::Borrowed(_) => e,
+        std::borrow::Cow::Owned(msg) => anyhow::anyhow!(msg),
+    }
 }
 
 fn short(sha: &str) -> &str {
@@ -1609,7 +1836,7 @@ mod tests {
             (&["init"], &[]),
             (&["add"], &["path", "name", "ref", "list"]),
             (&["update"], &["force", "dry-run"]),
-            (&["remove"], &[]),
+            (&["remove"], &["force"]),
             (&["fork"], &[]),
             (&["new"], &["description"]),
             (&["edit"], &[]),

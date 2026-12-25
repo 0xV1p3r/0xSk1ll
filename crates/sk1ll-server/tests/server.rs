@@ -2989,6 +2989,269 @@ async fn a_push_rejects_filter_drivers_in_the_new_baseline() {
     assert_eq!(git(&server.data().join("repo.git"), &["rev-parse", "HEAD"]), valid);
 }
 
+/// Pulls `clone` (a Machine at an earlier Baseline) and syncs a copy of
+/// everything into a harness, as the Machine's engine does.
+fn pull_and_sync(clone: &Path) -> sk1ll_core::Result<()> {
+    use sk1ll_core::sync::{PlanOptions, apply, plan};
+    let home = sk1ll_testkit::Home::new();
+    let _entered = home.enter();
+    let pulled = sk1ll_core::Repo::open(clone)?.pull(&sk1ll_core::EngineLock::acquire(clone)?)?;
+    assert!(matches!(pulled, sk1ll_core::PullOutcome::Updated { .. }), "{pulled:?}");
+    let repo = sk1ll_core::Repo::open(clone)?;
+    let harness = sk1ll_core::Harness {
+        skills: Some(home.path().join("skills").to_string_lossy().into_owned()),
+        instructions: Some(home.path().join("rules").to_string_lossy().into_owned()),
+        instructions_format: sk1ll_core::InstructionsFormat::Rules,
+        mode: sk1ll_core::LinkMode::Copy,
+        ..Default::default()
+    };
+    let harnesses = [("h".to_string(), harness)].into();
+    for action in plan(&repo, &harnesses, &Default::default(), PlanOptions::default())? {
+        apply(&repo, &action)?;
+    }
+    assert!(home.path().join("skills/kept/SKILL.md").is_file());
+    Ok(())
+}
+
+/// What the server accepts, a Machine at the Baseline before it can pull,
+/// open and sync; what no Machine could, the server refuses. Each push
+/// goes to the server and, unchecked, to a plain remote a Machine pulls from.
+///
+/// Items without an Item ID, a symlinked `sk1ll.lock` and a filter driver on
+/// files the push doesn't change are not here: the server is stricter there
+/// than a Machine has to be.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_server_accepts_exactly_the_pushes_a_machine_can_pull_and_sync() {
+    fn commit(repo: &Path, message: &str) {
+        git(repo, &["add", "-A"]);
+        git(repo, &["commit", "--quiet", "-m", message]);
+    }
+    fn file(repo: &Path, path: &str, text: &str) {
+        write_item(repo, path, text);
+        commit(repo, path);
+    }
+    fn remove(repo: &Path, path: &str) {
+        git(repo, &["rm", "--quiet", "-r", path]);
+        git(repo, &["commit", "--quiet", "-m", "remove"]);
+    }
+    /// Commits a submodule, which only the index and the tree have.
+    fn submodule(repo: &Path) {
+        let link = format!("160000,{},vendor/lib", git(repo, &["rev-parse", "HEAD"]));
+        git(repo, &["update-index", "--add", "--cacheinfo", &link]);
+        git(repo, &["commit", "--quiet", "-m", "submodule"]);
+    }
+    fn drop_submodule(repo: &Path) {
+        git(repo, &["update-index", "--force-remove", "vendor/lib"]);
+        git(repo, &["commit", "--quiet", "-m", "no submodule"]);
+    }
+    fn import(name: &str, id: &str) -> String {
+        format!("[import.{name}]\nsource = 'github:o/r'\nid = '{id}'\n")
+    }
+    const LOCK: &str = "[skills.web]\nsource = 'github:o/r'\nref = 'HEAD'\ncommit = 'c'\nhash = 'h'\n";
+    type Push = fn(&Path);
+    // What is pushed, and what the refusal says (`None`: it is accepted).
+    let rows: Vec<(&str, Push, Option<&str>)> = vec![
+        (
+            "a skill and a rule",
+            |r| {
+                write_item(r, "instructions/git.md", "Rule.\n");
+                file(r, "personal/pdf/SKILL.md", "PDFs.\n");
+            },
+            None,
+        ),
+        ("a lockfile", |r| file(r, "sk1ll.lock", LOCK), None),
+        ("no manifest", |r| remove(r, "sk1ll.toml"), Some("sk1ll.toml is missing")),
+        ("an invalid manifest", |r| file(r, "sk1ll.toml", "[import.web\n"), Some("can read sk1ll.toml")),
+        ("a manifest with moved tables", |r| file(r, "sk1ll.toml", "[targets.x]\n"), Some("can read sk1ll.toml")),
+        (
+            "a manifest that isn't UTF-8",
+            |r| {
+                std::fs::write(r.join("sk1ll.toml"), b"# \xff\n").unwrap();
+                commit(r, "bytes");
+            },
+            Some("can read sk1ll.toml"),
+        ),
+        ("an import with an invalid name", |r| file(r, "sk1ll.toml", &import("'-x'", "x")), Some("invalid skill name")),
+        (
+            "a symlinked manifest",
+            |r| {
+                std::fs::rename(r.join("sk1ll.toml"), r.join("real.toml")).unwrap();
+                std::os::unix::fs::symlink("real.toml", r.join("sk1ll.toml")).unwrap();
+                commit(r, "link");
+            },
+            Some("expected a regular file"),
+        ),
+        ("an invalid lockfile", |r| file(r, "sk1ll.lock", "skills = 1\n"), Some("can read sk1ll.lock")),
+        (
+            "a directory as the lockfile",
+            |r| {
+                // An earlier push added it as a file.
+                remove(r, "sk1ll.lock");
+                file(r, "sk1ll.lock/x", "x\n");
+            },
+            Some("can read sk1ll.lock"),
+        ),
+        (
+            "a manifest removed and put back",
+            |r| {
+                remove(r, "sk1ll.toml");
+                file(r, "sk1ll.toml", "# back\n");
+            },
+            None,
+        ),
+        ("a submodule", submodule, Some("submodules aren't supported")),
+        (
+            "a submodule added and removed",
+            |r| {
+                submodule(r);
+                drop_submodule(r);
+            },
+            Some("adds a submodule at vendor/lib"),
+        ),
+        (
+            "a submodule on a merged branch",
+            |r| {
+                git(r, &["checkout", "--quiet", "-b", "side"]);
+                submodule(r);
+                drop_submodule(r);
+                git(r, &["checkout", "--quiet", "main"]);
+                file(r, "notes.txt", "n\n");
+                git(r, &["merge", "--quiet", "--no-ff", "-m", "merge", "side"]);
+            },
+            Some("adds a submodule at vendor/lib"),
+        ),
+        (
+            "a submodule only a merge adds",
+            |r| {
+                git(r, &["checkout", "--quiet", "-b", "other"]);
+                file(r, "other.txt", "o\n");
+                git(r, &["checkout", "--quiet", "main"]);
+                file(r, "notes.txt", "n\n");
+                git(r, &["merge", "--quiet", "--no-ff", "--no-commit", "other"]);
+                submodule(r);
+                drop_submodule(r);
+            },
+            Some("adds a submodule at vendor/lib"),
+        ),
+        (
+            "a submodule in a merged unrelated root",
+            |r| {
+                git(r, &["checkout", "--quiet", "--orphan", "root"]);
+                git(r, &["rm", "--quiet", "-r", "--cached", "."]);
+                let link = format!("160000,{},vendor/lib", git(r, &["rev-parse", "main"]));
+                git(r, &["update-index", "--add", "--cacheinfo", &link]);
+                git(r, &["commit", "--quiet", "-m", "root"]);
+                drop_submodule_allow_empty(r);
+                git(r, &["checkout", "--quiet", "--force", "main"]);
+                git(r, &["merge", "--quiet", "--allow-unrelated-histories", "-m", "merge", "root"]);
+            },
+            Some("adds a submodule at vendor/lib"),
+        ),
+        (
+            "a merge without one",
+            |r| {
+                git(r, &["checkout", "--quiet", "-b", "plain"]);
+                file(r, "other.txt", "o\n");
+                git(r, &["checkout", "--quiet", "main"]);
+                file(r, "notes.txt", "n\n");
+                git(r, &["merge", "--quiet", "--no-ff", "-m", "merge", "plain"]);
+            },
+            None,
+        ),
+        (
+            "two skills sharing an Item ID",
+            |r| {
+                write(&r.join("personal/copy/.sk1ll-id"), "kept\n");
+                write(&r.join("personal/copy/SKILL.md"), "Copy.\n");
+                commit(r, "copy");
+            },
+            Some("share the Item ID `kept`"),
+        ),
+        ("an import without files", |r| file(r, "sk1ll.toml", &import("web", "web")), None),
+        (
+            "an import without files sharing an Item ID",
+            |r| file(r, "sk1ll.toml", &import("web", "kept")),
+            Some("skill:web (sk1ll.toml [import.web]) share the Item ID `kept`"),
+        ),
+        (
+            "a hidden import sharing an Item ID",
+            |r| {
+                write(&r.join("imported/kept/SKILL.md"), "Vendored.\n");
+                file(r, "sk1ll.toml", &import("kept", "kept"));
+            },
+            Some("skill:kept (sk1ll.toml [import.kept]) share the Item ID `kept`"),
+        ),
+        (
+            "a filter driver",
+            |r| {
+                write(&r.join("notes.md"), "n\n");
+                file(r, ".gitattributes", "*.md filter=lfs\n");
+            },
+            Some("filter driver"),
+        ),
+    ];
+    fn drop_submodule_allow_empty(repo: &Path) {
+        git(repo, &["update-index", "--force-remove", "vendor/lib"]);
+        git(repo, &["commit", "--quiet", "--allow-empty", "-m", "no submodule"]);
+    }
+
+    let server = start().await;
+    let token = server.join("writer", &[]).await;
+    let (dir, _) = seed(&server, "writer", &token, &["personal/kept/SKILL.md"]).await;
+    let bare = server.data().join("repo.git");
+    let run = |args: &[&str]| git(dir.path(), args);
+    for (n, (what, change, refusal)) in rows.into_iter().enumerate() {
+        let path = |kind: &str| dir.path().join(format!("{kind}-{n}"));
+        let (plain, writer, machine) = (path("plain"), path("writer"), path("machine"));
+        let text = |path: &Path| path.to_str().unwrap().to_string();
+        run(&["clone", "--quiet", "--bare", &text(&bare), &text(&plain)]);
+        for clone in [&writer, &machine] {
+            run(&["clone", "--quiet", &text(&plain), &text(clone)]);
+            git::configure(clone);
+        }
+        change(&writer);
+        let (before, new) = (git(&bare, &["rev-parse", "main"]), git(&writer, &["rev-parse", "HEAD"]));
+
+        git(&writer, &["push", "--quiet", "origin", "main"]);
+        let synced = pull_and_sync(&machine);
+        let out = git::output(&writer, &["push", &server.repo_url("writer", &token), "main"]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.success(), synced.is_ok(), "{what}: the Machine: {synced:?}, the server: {stderr}");
+        assert_eq!(git(&bare, &["rev-parse", "main"]), if out.status.success() { new } else { before }, "{what}");
+        match refusal {
+            None => assert!(out.status.success(), "{what}: {stderr}"),
+            Some(says) => assert!(stderr.contains(says), "{what}: {stderr}"),
+        }
+    }
+}
+
+/// A Baseline that was broken before the server checked for it still takes
+/// the push that repairs it, and refuses one that leaves it broken.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_push_may_repair_a_broken_baseline() {
+    let server = start().await;
+    let token = server.join("writer", &[]).await;
+    let dir = clone(&server, "writer", &token).await;
+    let (repo, bare) = (dir.path().join("repo"), server.data().join("repo.git"));
+    let link = format!("160000,{},vendor/lib", git(&repo, &["rev-parse", "HEAD"]));
+    git(&repo, &["update-index", "--add", "--cacheinfo", &link]);
+    git(&repo, &["rm", "--quiet", "sk1ll.toml"]);
+    git(&repo, &["commit", "--quiet", "-m", "broken"]);
+    // Written on the server by hand, past the hook.
+    git(&bare, &["fetch", "--quiet", repo.to_str().unwrap(), "HEAD:refs/heads/main"]);
+
+    write(&repo.join("notes.txt"), "n\n");
+    git(&repo, &["add", "notes.txt"]);
+    git(&repo, &["commit", "--quiet", "-m", "still broken"]);
+    let refused = push_output(&repo, "HEAD:main");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success());
+    assert!(stderr.contains("sk1ll.toml is missing") && stderr.contains("remove vendor/lib"), "{stderr}");
+    git(&repo, &["update-index", "--force-remove", "vendor/lib"]);
+    write(&repo.join("sk1ll.toml"), "");
+    commit_push(&server, &repo, "repaired").await;
+}
+
 #[tokio::test]
 async fn removing_and_rejoining_revokes_requests_that_already_authenticated() {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};

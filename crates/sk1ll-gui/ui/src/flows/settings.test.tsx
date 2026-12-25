@@ -52,11 +52,17 @@ it('keeps an active auth rejection in the diagnostics, with a timestamp reachabl
   expect(document.querySelector('time')?.getAttribute('tabindex')).toBe('0');
 });
 
-it('tucks Rejoin away while joined, and confirms the effective Machine id and copied Assignment before rejoining', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+it.each(['connected', 'connecting', 'offline', 'incompatible'] as const)('omits Rejoin for a %s Machine', async connection => {
+  launch('fleet', { hash: '#/settings', setup: daemon => { daemon.status.connection = connection; } });
   await heading('Settings');
+  await screen.findByRole('heading', { name: 'Fleet membership' });
+  expect(screen.queryByRole('button', { name: /rejoin/i })).toBeNull();
   expect(screen.queryByLabelText('Server URL')).toBeNull();
-  await user.click(screen.getByRole('button', { name: 'Rejoin this Machine…' }));
+});
+
+it('confirms the effective Machine id and copied Assignment before rejoining after an auth rejection', async () => {
+  const { daemon, user } = launch('auth', { hash: '#/settings' });
+  await heading('Settings');
   expect(await screen.findByLabelText('Server URL')).toBeTruthy();
 
   const id = screen.getByLabelText('Machine id') as HTMLInputElement;

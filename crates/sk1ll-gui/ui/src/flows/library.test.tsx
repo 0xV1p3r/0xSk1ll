@@ -107,7 +107,7 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   await user.click(detail.getByRole('button', { name: 'Choose editor' }));
   await user.click(await screen.findByRole('menuitem', { name: 'Adopt and open in Neovim' }));
   await waitFor(() => expect(daemon.sent('open_in_editor').at(-1)).toEqual({ editorId: 'nvim', item: 'skill:notes' }));
-  expect(daemon.sent('adopt_unmanaged').at(-1)).toEqual({ target: { name: 'notes', harness: 'codex' } });
+  expect(daemon.sent('adopt_unmanaged').at(-1)).toEqual({ target: { name: 'notes', harness: 'codex', kind: 'skill' } });
   expect(await screen.findByText(/version from codex\. The others stay unmanaged\. The original is kept in Recovery/)).toBeTruthy();
   const review = await detail.findByRole('button', { name: 'Review in Draft' });
   await waitFor(() => expect(document.activeElement).toBe(review));

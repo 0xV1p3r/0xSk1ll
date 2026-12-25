@@ -193,9 +193,47 @@ fn new_rename_and_delete_personal_items() {
     let error = run(&repo, &["delete", "code-review"]).unwrap_err();
     assert!(error.contains("terminal confirmation or `--yes`"), "{error}");
     assert!(repo.repo.root().join("personal/code-review").is_dir());
+    let prompt = decline_on_a_terminal(command(&repo, &["delete", "code-review"]));
+    assert!(prompt.contains("never been committed") && prompt.contains("files will be lost"), "{prompt}");
     let deleted = run(&repo, &["delete", "code-review", "--yes"]).unwrap();
-    assert!(deleted.contains("`sk1ll restore skill:code-review`"), "{deleted}");
+    assert!(deleted.contains("never been committed") && !deleted.contains("sk1ll restore"), "{deleted}");
     assert!(!repo.repo.root().join("personal/code-review").exists());
+    assert!(run(&repo, &["restore", "skill:code-review", "--yes"]).is_err());
+
+    run(&repo, &["commit", "rule:review"]).unwrap();
+    let committed = repo.repo.read("instructions/review.md");
+    repo.repo.write("instructions/review.md", &format!("{committed}\nMy draft edits.\n"));
+    let prompt = decline_on_a_terminal(command(&repo, &["delete", "rule:review"]));
+    assert!(prompt.contains("Only the committed version can be restored"), "{prompt}");
+    let deleted = run(&repo, &["delete", "rule:review", "--yes"]).unwrap();
+    assert!(deleted.contains("recover the committed version with `sk1ll restore rule:review`"), "{deleted}");
+    run(&repo, &["restore", "rule:review", "--yes"]).unwrap();
+    assert_eq!(repo.repo.read("instructions/review.md"), committed);
+    // What a restore discards can be brought back, and asks for nothing until then.
+    let edited = format!("{committed}\nMore edits.\n");
+    repo.repo.write("instructions/review.md", &edited);
+    let restored = run(&repo, &["restore", "rule:review"]).unwrap();
+    let kept = restored.lines().find_map(|line| line.strip_prefix("kept what you discarded in recovery: "));
+    let id = kept.unwrap_or_else(|| panic!("{restored}")).to_string();
+    let listed = run(&repo, &["recover", "list"]).unwrap();
+    assert!(listed.contains(&id) && listed.contains("kept when you restored it"), "{listed}");
+    let status = run(&repo, &["status"]).unwrap();
+    assert!(status.contains("1 edit you overwrote or restored kept") && !status.contains("changed entry"), "{status}");
+    run(&repo, &["recover", "adopt", &id]).unwrap();
+    assert_eq!(repo.repo.read("instructions/review.md"), edited);
+    // All of recovery goes in one step, once confirmed.
+    run(&repo, &["restore", "rule:review"]).unwrap();
+    let refused = run(&repo, &["recover", "discard", "--all"]).unwrap_err();
+    assert!(refused.contains("terminal confirmation or `--yes`"), "{refused}");
+    let count = run(&repo, &["recover", "list"]).unwrap().lines().count();
+    let prompt = decline_on_a_terminal(command(&repo, &["recover", "discard", "--all"]));
+    assert!(prompt.contains("kept when you restored it") && prompt.contains("for good?"), "{prompt}");
+    assert_eq!(run(&repo, &["recover", "list"]).unwrap().lines().count(), count, "declined");
+    let discarded = run(&repo, &["recover", "discard", "--all", "--yes"]).unwrap();
+    assert!(discarded.contains(&format!("discarded {count} entr")), "{discarded}");
+    assert_eq!(run(&repo, &["recover", "list"]).unwrap(), "");
+    assert_eq!(run(&repo, &["recover", "discard", "--all", "--yes"]).unwrap(), "nothing in recovery\n");
+    assert_eq!(repo.repo.read("instructions/review.md"), committed, "the repo is as it was");
     assert!(run(&repo, &["delete", "nope", "--yes"]).unwrap_err().contains("no personal skill or rule named `nope`"));
 }
 
@@ -738,6 +776,30 @@ fn add_lists_picks_and_adds_a_skill() {
 }
 
 #[test]
+fn remove_requires_force_for_modified_and_unrecorded_imports() {
+    let machine = Machine::new();
+    let source = import_source(&machine);
+    run(&machine, &["add", path(source.root()), "--path", "skills/pdf"]).unwrap();
+    machine.repo.write("imported/pdf/SKILL.md", "my edits");
+    machine.repo.write("imported/unrecorded/SKILL.md", "left over");
+    let external = machine.root().join("outside");
+    fs::create_dir(&external).unwrap();
+    write(&external.join("keep"), "outside the repo");
+    std::os::unix::fs::symlink(&external, machine.repo.root().join("imported/unrecorded/link")).unwrap();
+    for (name, reason, contents) in
+        [("pdf", "sk1ll fork pdf", "my edits"), ("unrecorded", "not in sk1ll.toml", "left over")]
+    {
+        let error = run(&machine, &["remove", name]).unwrap_err();
+        assert!(error.contains(reason) && error.contains("--force"), "{error}");
+        assert_eq!(machine.repo.read(&format!("imported/{name}/SKILL.md")), contents);
+        run(&machine, &["remove", name, "--force"]).unwrap();
+        assert!(!machine.repo.root().join("imported").join(name).exists());
+    }
+    assert_eq!(fs::read_to_string(external.join("keep")).unwrap(), "outside the repo");
+    assert!(!machine.repo.open().manifest.import.contains_key("pdf"));
+}
+
+#[test]
 fn fetch_failures_keep_gits_message_and_say_what_to_check() {
     let machine = Machine::new();
     let missing = machine.root().join("no-such-repo").to_string_lossy().into_owned();
@@ -801,6 +863,16 @@ fn update_says_what_changed_and_asks_for_a_review_only_then() {
     let changed = run(&machine, &["update"]).unwrap();
     assert!(changed.contains("review with `sk1ll diff pdf`, then `sk1ll commit pdf`"), "{changed}");
     assert!(machine.repo.root().join("imported/pdf/notes.md").is_file());
+
+    fs::remove_file(machine.repo.root().join("sk1ll.lock")).unwrap();
+    machine.repo.write("imported/pdf/notes.md", "My local notes\n");
+    let status = run(&machine, &["status"]).unwrap();
+    assert!(status.contains("unverified (no entry in sk1ll.lock)"), "{status}");
+    assert!(run(&machine, &["update", "pdf", "--dry-run"]).unwrap_err().contains("no locked commit"));
+    let refused = run(&machine, &["update", "pdf"]).unwrap_err();
+    assert!(refused.contains("no entry in sk1ll.lock") && refused.contains("--force"), "{refused}");
+    run(&machine, &["fork", "pdf"]).unwrap();
+    assert_eq!(machine.repo.read("personal/pdf/notes.md"), "My local notes\n");
 }
 
 fn import_source(machine: &Machine) -> SkillsRepo {
@@ -867,6 +939,53 @@ fn list_json_includes_stable_item_ids() {
             "rules": [{"name":"git", "id":"git-id", "description":null, "path":rule, "harnesses":null}]
         })
     );
+}
+
+#[test]
+fn human_metadata_escapes_terminal_controls_and_json_preserves_them() {
+    let mut machine = Machine::new();
+    let harness = machine.harness("h");
+    let source = import_source(&machine);
+    let dangerous = "Read \u{1b}[0m and \u{9b}31m safely";
+    let yaml = "---\ndescription: \"Read \\u001b[0m and \\u009b31m safely\"\n---\n";
+    machine.repo.write("instructions/notes.md", yaml);
+    source.write("skills/pdf/SKILL.md", yaml);
+    source.write("skills/another\u{1b}\u{9b}/SKILL.md", "Another skill\n");
+    source.commit_all("Change descriptions");
+    let src = path(source.root());
+    let list_candidates = run(&machine, &["add", "--list", src]).unwrap();
+    assert!(list_candidates.contains("skills/another\\u{1b}\\u{9b}"), "{list_candidates}");
+    run(&machine, &["add", src, "--path", "skills/pdf"]).unwrap();
+    let list = run(&machine, &["list"]).unwrap();
+    assert_eq!(list.matches("Read \\u{1b}[0m and \\u{9b}31m safely").count(), 2, "{list}");
+    let json: serde_json::Value = serde_json::from_str(&run(&machine, &["list", "--json"]).unwrap()).unwrap();
+    assert_eq!(json["skills"][0]["description"], dangerous);
+    assert_eq!(json["rules"][0]["description"], dangerous);
+
+    write(&harness.join("unmanaged\u{1b}\u{9b}/SKILL.md"), "Unmanaged skill");
+    let list_unmanaged = run(&machine, &["list", "--unmanaged"]).unwrap();
+    assert!(list_unmanaged.contains("unmanaged\\u{1b}\\u{9b}"), "{list_unmanaged}");
+    source.write("skills/pdf/changed\u{1b}.md", "New");
+    source.commit_all(dangerous);
+    let preview = run(&machine, &["update", "pdf", "--dry-run"]).unwrap();
+    assert!(preview.contains("Read \\u{1b}[0m and \\u{9b}31m safely"), "{preview}");
+    assert!(preview.contains("changed\\u{1b}.md"), "{preview}");
+    for output in [list_candidates, list, list_unmanaged, preview] {
+        assert!(!output.contains(['\u{1b}', '\u{9b}']), "{output:?}");
+    }
+}
+
+#[test]
+fn a_closed_stdout_pipe_is_quiet_for_previews_and_does_not_interrupt_writes() {
+    let machine = with_pdf();
+    for args in [&["list"][..], &["new", "skill", "created"]] {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        let output = command(&machine, args).stdout(writer).output().unwrap();
+        assert!(output.status.success() && output.stderr.is_empty(), "{}", text(&output));
+    }
+    assert!(machine.repo.root().join("personal/created/SKILL.md").is_file());
+    assert!(machine.root().join("h/created/SKILL.md").is_file());
 }
 
 #[test]
@@ -938,6 +1057,23 @@ fn on_a_terminal(mut command: std::process::Command) -> String {
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", text(&output));
     String::from_utf8(shown).unwrap().replace("\r\n", "\n")
+}
+
+fn decline_on_a_terminal(mut command: std::process::Command) -> String {
+    use std::io::Write;
+    use std::os::fd::{FromRawFd, OwnedFd};
+    let (mut master, mut slave) = (0, 0);
+    // SAFETY: openpty writes two new descriptors, which are owned from here on.
+    assert_eq!(
+        unsafe { libc::openpty(&mut master, &mut slave, std::ptr::null_mut(), std::ptr::null(), std::ptr::null()) },
+        0
+    );
+    let mut input = fs::File::from(unsafe { OwnedFd::from_raw_fd(master) });
+    command.stdin(unsafe { OwnedFd::from_raw_fd(slave) });
+    input.write_all(b"n\n").unwrap();
+    let output = command.output().unwrap();
+    assert!(failure(output.clone()).contains("aborted"), "{}", text(&output));
+    String::from_utf8(output.stdout).unwrap()
 }
 
 /// Answers the next request `stub` gets with `release` as GitHub's latest one.

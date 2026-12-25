@@ -5,7 +5,45 @@ use std::sync::Arc;
 use sk1ll_core::{ItemRef, Repo};
 
 use crate::error::{Error, Result};
-use crate::local_api::{RestoreRequest, RestoreResponse};
+use crate::local_api::{RestoreRequest, RestoreResponse, ReviewedDraftItem};
+
+/// Validate the reviewed version under the engine mutex, before any write.
+/// A whole-Draft confirmation also covers its membership.
+pub(super) fn check_draft_review(
+    repo: &Repo,
+    draft: &[sk1ll_core::draft::DraftItem],
+    reviewed: Option<&[ReviewedDraftItem]>,
+    requested: &[String],
+    all: bool,
+) -> Result<Vec<ItemRef>> {
+    let Some(reviewed) = reviewed else {
+        return requested.iter().map(|name| Ok(ItemRef::resolve(name, draft)?)).collect();
+    };
+    let expected: BTreeSet<_> = reviewed.iter().map(|entry| &entry.item).collect();
+    let mut changed = BTreeSet::new();
+    for entry in reviewed {
+        let current = draft.iter().find(|draft| draft.item == entry.item);
+        if match current {
+            Some(item) => sk1ll_core::hash::draft_fingerprint(repo.root(), item)? != entry.fingerprint,
+            None => true,
+        } {
+            changed.insert(&entry.item);
+        }
+    }
+    if all {
+        changed.extend(draft.iter().map(|entry| &entry.item).filter(|item| !expected.contains(item)));
+    }
+    if !changed.is_empty() {
+        let items: Vec<_> = changed.into_iter().map(ToString::to_string).collect();
+        return Err(Error::Conflict(format!("Draft changed since review: {}", items.join(", "))));
+    }
+    let selected =
+        requested.iter().map(|name| ItemRef::resolve(name, draft)).collect::<sk1ll_core::Result<Vec<_>>>()?;
+    if !all && selected.iter().collect::<BTreeSet<_>>() != expected {
+        return Err(Error::BadRequest("the reviewed items must match the selected Draft items".into()));
+    }
+    Ok(selected)
+}
 
 impl Daemon {
     /// Gives each item whose Item ID is a duplicate a new one, then reconciles.
@@ -30,17 +68,20 @@ impl Daemon {
         let repo = Repo::open_git_only(self.repo_root())?;
         let draft = repo.draft()?;
         let before: BTreeSet<ItemRef> = draft.iter().map(|d| d.item.clone()).collect();
-        // What a pull is Blocked on is kept in recovery, to adopt once it is done.
+        // What a pull is Blocked on needs the user: to adopt once it is done.
         let blocked: BTreeSet<ItemRef> = match self.lifecycle().pull() {
             crate::state::PullState::Blocked { items, .. } | crate::state::PullState::Pending { items, .. } => {
                 items.iter().cloned().collect()
             }
             crate::state::PullState::Clear => BTreeSet::new(),
         };
-        let kept = match (req.all, req.items.is_empty()) {
-            (true, true) => repo.restore_all_keeping(&blocked)?,
+        let restored = match (req.all, req.items.is_empty()) {
+            (true, true) => {
+                check_draft_review(&repo, &draft, req.reviewed.as_deref(), &[], true)?;
+                repo.restore_all_keeping(&blocked)?
+            }
             (false, false) => {
-                let items = req.items.iter().map(|i| ItemRef::resolve(i, &draft)).collect::<Result<Vec<_>, _>>()?;
+                let items = check_draft_review(&repo, &draft, req.reviewed.as_deref(), &req.items, false)?;
                 repo.restore_keeping(&items, &blocked)?
             }
             (true, false) => {
@@ -53,7 +94,7 @@ impl Daemon {
         let after: BTreeSet<ItemRef> = repo.draft()?.into_iter().map(|d| d.item).collect();
         let discarded: Vec<ItemRef> = before.difference(&after).cloned().collect();
         self.reconcile(eng)?;
-        Ok(RestoreResponse { discarded, kept })
+        Ok(RestoreResponse { discarded, kept: restored.kept, overwritten: restored.overwritten })
     }
 
     pub(crate) fn write_skill_file(&self, eng: &mut Engine, req: &crate::local_api::WriteFileRequest) -> Result<()> {

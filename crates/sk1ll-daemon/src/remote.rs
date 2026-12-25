@@ -34,6 +34,9 @@ pub(crate) trait Remote: Send + Sync {
     /// repo). Moves neither the working tree, `HEAD` nor the index.
     fn fetch(&self, root: &Path) -> Result<()>;
 
+    /// Whether a push would reach the remote, and only it.
+    fn check_push(&self, root: &Path) -> Result<()>;
+
     /// Whether commits are pushed as soon as they are made, and after every
     /// pull: the fleet's are, a standalone repo's only on request.
     fn pushes_commits(&self) -> bool;
@@ -96,6 +99,10 @@ impl Remote for Server {
         Ok(Repo::open_git_only(root)?.fetch()?)
     }
 
+    fn check_push(&self, root: &Path) -> Result<()> {
+        plumbing::check_push_url(root).map_err(|e| Error::Conflict(e.to_string()))
+    }
+
     fn pushes_commits(&self) -> bool {
         true
     }
@@ -147,6 +154,11 @@ impl Remote for Origin {
 
     fn fetch(&self, root: &Path) -> Result<()> {
         Ok(Repo::open_git_only(root)?.fetch()?)
+    }
+
+    /// A repo of the user's own may push elsewhere than it fetches from.
+    fn check_push(&self, _: &Path) -> Result<()> {
+        Ok(())
     }
 
     fn pushes_commits(&self) -> bool {

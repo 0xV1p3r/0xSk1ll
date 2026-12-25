@@ -319,7 +319,7 @@ fn a_conflicting_unpushed_commit_turns_back_into_draft_and_comes_back_after_the_
     assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base);
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
 
-    let kept = b.restore_keeping(&[item("skill:pdf")], &[item("skill:pdf")].into()).unwrap();
+    let kept = b.restore_keeping(&[item("skill:pdf")], &[item("skill:pdf")].into()).unwrap().kept;
     let entries: Vec<_> = kept.iter().map(|id| sk1ll_core::recovery::entry(&f.b, id).unwrap()).collect();
     let skill = entries.iter().find(|e| e.dest.ends_with("personal/pdf/SKILL.md")).expect("SKILL.md is kept");
     assert_eq!(pull(&b).unwrap(), PullOutcome::Updated { from: base, to: remote });
@@ -887,7 +887,12 @@ fn a_save_during_a_file_swap_is_kept_in_recovery() {
             other => panic!("expected the save to be displaced, got {other:?}"),
         }
     }
-    assert!(changed(&f.b).is_empty(), "adopted entries are gone; the content adopt replaced was the baseline's");
+    let left = sk1ll_core::recovery::entries(&f.b).unwrap();
+    assert!(
+        !left.iter().any(|e| e.state.needs_user()),
+        "adopted entries are gone; the content adopt replaced was the baseline's, and restore's copies need no one: \
+         {left:#?}"
+    );
 }
 
 /// A draft change that appears, after the last checks, in a path pull

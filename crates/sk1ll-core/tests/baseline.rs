@@ -256,6 +256,43 @@ fn a_clone_is_checked_out_and_an_adopted_one_must_share_the_servers_history() {
     assert!(check_shares_history(&own, &[]).unwrap_err().to_string().contains("no commits on `main`"));
 }
 
+/// A fleet's clone pushes where it fetches from: adopting one drops a push
+/// URL, and any other way to push elsewhere is found before a push.
+#[test]
+fn a_clone_that_would_push_elsewhere_is_found_and_adoption_drops_its_push_url() {
+    let s = Scratch::new();
+    let remote = server(&s);
+    let elsewhere = s.join("elsewhere.git").to_string_lossy().into_owned();
+    let push_instead = format!("url.{elsewhere}.pushInsteadOf");
+    let instead = format!("url.{remote}.insteadOf");
+    for (i, (config, refused)) in [
+        (None, false),
+        (Some(("remote.origin.pushurl", elsewhere.as_str())), true),
+        (Some(("remote.origin.url", elsewhere.as_str())), true),
+        (Some((push_instead.as_str(), remote.as_str())), true),
+        // Rewrites fetches and pushes alike.
+        (Some((instead.as_str(), "https://alias.example/")), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let clone = s.join(format!("clone-{i}"));
+        ensure_clone(&clone, &remote, &[]).unwrap();
+        if let Some((key, value)) = config {
+            git(&clone, &["config", "--add", key, value]);
+        }
+        let checked = check_push_url(&clone);
+        assert_eq!(checked.is_err(), refused, "{config:?}: {checked:?}");
+        if let Err(e) = checked {
+            assert!(e.to_string().contains("elsewhere.git"), "{e}");
+        }
+        if config.is_some_and(|(key, _)| key == "remote.origin.pushurl") {
+            assert_eq!(ensure_clone(&clone, &remote, &[]).unwrap(), Setup::Adopted);
+            check_push_url(&clone).unwrap();
+        }
+    }
+}
+
 /// A clone runs no filter driver, not even one git's configuration
 /// names only for the clone's own git directory (`includeIf.gitdir`),
 /// and a Baseline that writes a file through one is refused.

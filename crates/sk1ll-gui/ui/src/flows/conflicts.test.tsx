@@ -1,6 +1,6 @@
 // Resolving what a Harness edit or a replaced file left: Harness conflicts and recovered content.
 import { expect, it } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('resolves a Harness conflict from the Library banner and discards recovered content only after confirming', async () => {
@@ -29,7 +29,7 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
   expect(screen.getAllByText(/^Edited/)).toHaveLength(1);
   expect(screen.getByText('/home/dev/.local/share/sk1ll/recovered/d-1')).toBeTruthy();
   expect(document.querySelector('time')?.getAttribute('tabindex')).toBe('0');
-  await waitFor(() => expect(daemon.sent('conflict_diff')).toEqual(expect.arrayContaining([{ request: { harness: 'codex', name: 'code-review' } }, { request: { id: 'd-1' } }])));
+  await waitFor(() => expect(daemon.sent('conflict_diff')).toEqual(expect.arrayContaining([{ request: { harness: 'codex', name: 'code-review', kind: 'skill' } }, { request: { id: 'd-1' } }])));
 
   await user.click(screen.getByRole('button', { name: 'Overwrite code-review in codex' }));
   let confirm = await dialog('Overwrite code-review in codex?');
@@ -42,7 +42,7 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
   await user.click(confirm.getByRole('button', { name: 'Adopt into Draft' }));
   expect(await screen.findByText('code-review is in the Draft')).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole('heading', { name: 'Harness conflicts' })).toBeNull());
-  expect(daemon.sent('adopt')).toEqual([{ target: { harness: 'codex', name: 'code-review' } }]);
+  expect(daemon.sent('adopt')).toEqual([{ target: { harness: 'codex', name: 'code-review', kind: 'skill' } }]);
 
   await user.click(screen.getByRole('button', { name: 'Discard notes in claude' }));
   confirm = await dialog('Discard notes in claude?');
@@ -103,7 +103,7 @@ it('marks recovered content changed or unchanged and offers Adopt only where it 
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'linked', reason: null, changed: true, adoptable: false, state: 'changed' });
   } });
   await heading('Conflicts');
-  const [unchanged, kept] = await screen.findAllByRole('button', { name: /^Discard / });
+  const [unchanged, kept] = await screen.findAllByRole('button', { name: /^Discard .+ in / });
   expect(unchanged.getAttribute('aria-label')).toBe('Discard notes in claude');
   expect(kept.getAttribute('aria-label')).toBe('Discard linked in claude');
   expect(screen.getByText('Unchanged')).toBeTruthy();
@@ -118,6 +118,25 @@ it('marks recovered content changed or unchanged and offers Adopt only where it 
   await user.click(kept);
   await user.click((await dialog('Discard linked in claude?')).getByRole('button', { name: 'Discard' }));
   await waitFor(() => expect(daemon.sent('discard_displaced')).toEqual([{ id: 'd-2' }]));
+});
+
+it('discards all the recovered content that was listed, and nothing that arrived since', async () => {
+  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'mine', reason: null, changed: true, state: 'changed' });
+  } });
+  await heading('Conflicts');
+  await user.click(await screen.findByRole('button', { name: 'Discard all recovered content' }));
+  const confirm = await dialog('Discard 2 recovered entries?');
+  expect(confirm.getByText('1 entry holds a change no other copy may have.')).toBeTruthy();
+  daemon.recovered.push({ ...daemon.recovered[0], id: 'd-3', name: 'later' });
+  await notify('status');
+  await screen.findByText('later');
+  await user.click(confirm.getByRole('button', { name: 'Discard all' }));
+  await waitFor(() => expect(screen.queryByText('mine')).toBeNull());
+  expect(daemon.sent('discard_recovered')).toEqual([{ request: { ids: ['d-1', 'd-2'] } }]);
+  expect(screen.getByText('later')).toBeTruthy();
+  // With one entry left, its own Discard is enough.
+  expect(screen.queryByRole('button', { name: 'Discard all recovered content' })).toBeNull();
 });
 
 it('labels an edit the user overwrote apart from content that needs them, and keeps it adoptable', async () => {
@@ -140,4 +159,17 @@ it('reads changed recovered content from a Daemon older than its state', async (
   await heading('Conflicts');
   expect(await screen.findByText('Changed')).toBeTruthy();
   expect(screen.getByText('It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.')).toBeTruthy();
+});
+
+it('reviews and overwrites just the Rule when a Skill in the same Harness shares its name', async () => {
+  const { daemon, user } = launch('same-name-conflicts', { hash: '#/conflicts' });
+  await heading('Conflicts');
+  const rule = within((await screen.findByText('/home/dev/.codex/rules/code-review.md')).closest('[data-slot=card]')! as HTMLElement);
+  expect((await rule.findByLabelText('Conflict diff')).textContent).toContain('+Harness rule');
+  await user.click(rule.getByRole('button', { name: 'Overwrite code-review in codex' }));
+  const confirm = await dialog('Overwrite code-review in codex?');
+  await user.click(confirm.getByRole('button', { name: 'Overwrite' }));
+  await waitFor(() => expect(screen.queryByText('/home/dev/.codex/rules/code-review.md')).toBeNull());
+  expect(screen.getByText('/home/dev/.codex/skills/code-review')).toBeTruthy();
+  expect(daemon.sent('overwrite')).toEqual([{ target: { harness: 'codex', name: 'code-review', kind: 'rule' } }]);
 });

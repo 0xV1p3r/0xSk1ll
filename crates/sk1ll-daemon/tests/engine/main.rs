@@ -321,9 +321,16 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
         let assignment = c.set_harness_assignment("agent", false).await.unwrap();
         assert!(assignment.errors.is_empty());
         assert!(!assignment.assignment.skill_enabled("agent", &"spaced".parse().unwrap()));
-        c.call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: "agent".into(), name: "pdf".into() })
-            .await
-            .unwrap();
+        c.call::<ep::AdoptUnmanaged>(
+            (),
+            &ConflictTarget {
+                harness: "agent".into(),
+                name: "pdf".into(),
+                kind: sk1ll_daemon::local_api::ConflictKind::Skill,
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(m.repo.read("personal/pdf/SKILL.md"), "unmanaged");
         assert_eq!(read(&source), "unmanaged");
         let id = || m.repo.open().skills().unwrap().into_iter().find(|s| s.name == "pdf").unwrap().id.unwrap();
@@ -948,5 +955,154 @@ fn an_add_change_is_derived_and_checked_by_the_engine() {
             .unwrap_err();
         assert_eq!(error.status, Some(400), "{error}");
         assert_eq!(read(&cfg.machine_config), config);
+    });
+}
+
+#[test]
+fn same_name_conflicts_are_diffed_and_resolved_independently() {
+    use sk1ll_daemon::local_api::{ConflictDiffRequest, ConflictKind, ConflictTarget};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let skill = m.repo.write("personal/shared/SKILL.md", "Baseline skill\n");
+    let rule = m.repo.write("instructions/shared.md", "Baseline rule\n");
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let client = engine.client();
+        client.sync(&Default::default()).await.unwrap();
+        let harness_skill = placed(&m, "shared");
+        let harness_rule = m.root().join("rules/shared.md");
+        write(&harness_skill, "Harness skill\n");
+        write(&harness_rule, "Harness rule\n");
+        let target = |kind| ConflictTarget { harness: "agent".into(), name: "shared".into(), kind };
+        for (kind, item, line) in [
+            (ConflictKind::Skill, "skill:shared", "-Harness skill"),
+            (ConflictKind::Rule, "rule:shared", "-Harness rule"),
+        ] {
+            let diff = client.call::<ep::ConflictDiff>((), &ConflictDiffRequest::Target(target(kind))).await.unwrap();
+            assert_eq!(diff.item.to_string(), item);
+            assert!(diff.diff.contains(line), "{}", diff.diff);
+        }
+        client.call::<ep::Overwrite>((), &target(ConflictKind::Skill)).await.unwrap();
+        assert_eq!(read(&harness_skill), "Baseline skill\n");
+        assert_eq!(read(&harness_rule), "Harness rule\n");
+        assert!(read(&rule).contains("Baseline rule\n"));
+        client.call::<ep::Adopt>((), &target(ConflictKind::Rule)).await.unwrap();
+        assert!(read(&rule).contains("Harness rule\n"));
+        assert_eq!(read(&skill), "Baseline skill\n");
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn reviewed_commit_and_restore_refuse_edits_after_the_draft_read() {
+    use sk1ll_daemon::local_api::{CommitRequest, RestoreRequest, ReviewedDraftItem};
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let path = m.repo.write("payload", "baseline\n");
+    let head = m.repo.commit_all("Baseline");
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let client = engine.client();
+        let reviewed = || async {
+            client
+                .draft_fresh()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|entry| ReviewedDraftItem { item: entry.item, fingerprint: entry.fingerprint })
+                .collect::<Vec<_>>()
+        };
+        let request_items = || vec!["other:payload".to_string()];
+        for change in ["binary", "executable", "symlink", "deleted"] {
+            fs::write(&path, [0, 1]).unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            if change == "symlink" {
+                fs::remove_file(&path).unwrap();
+                symlink("first-target", &path).unwrap();
+            }
+            let review = Some(reviewed().await);
+            match change {
+                "binary" => fs::write(&path, [0, 2]).unwrap(),
+                "executable" => fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap(),
+                "symlink" => {
+                    fs::remove_file(&path).unwrap();
+                    symlink("second-target", &path).unwrap();
+                }
+                "deleted" => fs::remove_file(&path).unwrap(),
+                _ => unreachable!(),
+            }
+            let expected = reviewed().await;
+            assert_ne!(review.as_ref().unwrap(), &expected, "{change}");
+            let commit = CommitRequest { items: request_items(), reviewed: review.clone(), ..Default::default() };
+            let restore = RestoreRequest { items: request_items(), reviewed: review, ..Default::default() };
+            for error in [
+                client.call::<ep::Commit>((), &commit).await.unwrap_err(),
+                client.call::<ep::Restore>((), &restore).await.unwrap_err(),
+            ] {
+                assert_eq!(error.status, Some(409), "{change}: {error}");
+                assert!(error.message.contains("other:payload"), "{error}");
+                assert_eq!(m.repo.head(), head);
+                assert_eq!(reviewed().await, expected, "{change}: the rejected write changed the Draft");
+            }
+            client.call::<ep::Restore>((), &RestoreRequest { reviewed: Some(expected), ..restore }).await.unwrap();
+            assert_eq!(read(&path), "baseline\n");
+        }
+
+        fs::write(&path, "reviewed\n").unwrap();
+        let review = reviewed().await;
+        let new_path = m.repo.write("unreviewed", "arrived after confirmation\n");
+        let restore = RestoreRequest { all: true, reviewed: Some(review.clone()), ..Default::default() };
+        let error = client.call::<ep::Restore>((), &restore).await.unwrap_err();
+        assert_eq!(error.status, Some(409));
+        assert!(error.message.contains("other:unreviewed"), "{error}");
+        assert_eq!(read(&path), "reviewed\n");
+        assert!(new_path.is_file());
+        client
+            .call::<ep::Commit>(
+                (),
+                &CommitRequest { items: request_items(), reviewed: Some(review), ..Default::default() },
+            )
+            .await
+            .unwrap();
+        assert_ne!(m.repo.head(), head);
+        assert!(new_path.is_file());
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn draft_snapshot_lists_quoted_paths_unreadable_files_and_a_nested_repo() {
+    use sk1ll_daemon::local_api::ItemQuery;
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let unusual = m.repo.root().join(OsStr::from_bytes(b"bad\xff.txt"));
+    std::fs::write(&unusual, "first edit\n").unwrap();
+    let nested = sk1ll_testkit::SkillsRepo::init(m.repo.root().join("nested"));
+    let locked = m.repo.root().join("locked.txt");
+    std::fs::write(&locked, "secret\n").unwrap();
+    std::fs::set_permissions(&locked, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let client = engine.client();
+        let draft = client.draft_fresh().await.unwrap();
+        let unusual_item = r#"other:"bad\377.txt""#;
+        let entry = draft.iter().find(|entry| entry.item.to_string() == unusual_item).unwrap();
+        assert_eq!(entry.paths, [r#""bad\377.txt""#]);
+        assert!(client.status().await.unwrap().report.drafts.contains(&entry.item));
+        let diff = client.call::<ep::Diff>(&ItemQuery { item: unusual_item.into() }, &()).await.unwrap();
+        assert!(diff.diff.contains("+first edit"), "{}", diff.diff);
+        assert!(draft.iter().any(|entry| entry.paths == ["locked.txt"]), "{draft:?}");
+        let nested_item = draft.iter().find(|entry| entry.paths.iter().any(|path| path.starts_with("nested"))).unwrap();
+        nested.write("notes", "nested edit\n");
+        let draft = client.draft_fresh().await.unwrap();
+        let changed = draft.iter().find(|entry| entry.item == nested_item.item).unwrap();
+        assert_ne!(changed.fingerprint, nested_item.fingerprint);
     });
 }

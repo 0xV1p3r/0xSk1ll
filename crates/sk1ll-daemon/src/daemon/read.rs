@@ -7,7 +7,7 @@ use sk1ll_core::{ItemRef, MachineConfig, Repo, default_commit_message};
 use sk1ll_core::{imports, recovery};
 
 use crate::error::{Error, Result};
-use crate::local_api::{ChangeKind, CommitMessage, DiffView, DraftEntry, ItemView};
+use crate::local_api::{ChangeKind, CommitMessage, ConflictDiffRequest, ConflictKind, DiffView, DraftEntry, ItemView};
 use sk1ll_core::git::plumbing;
 
 impl Daemon {
@@ -214,19 +214,22 @@ impl Daemon {
     /// A reader: no engine mutex.
     pub(crate) fn draft(&self) -> Result<Vec<DraftEntry>> {
         let repo = Repo::open_git_only(self.repo_root())?;
-        Ok(repo
-            .draft()?
+        repo.draft()?
             .into_iter()
-            .map(|d| DraftEntry {
-                item: d.item,
-                change: match d.change {
-                    sk1ll_core::Change::Added => ChangeKind::Added,
-                    sk1ll_core::Change::Modified => ChangeKind::Modified,
-                    sk1ll_core::Change::Deleted => ChangeKind::Deleted,
-                },
-                paths: d.paths,
+            .map(|d| {
+                let fingerprint = sk1ll_core::hash::draft_fingerprint(repo.root(), &d)?;
+                Ok(DraftEntry {
+                    item: d.item,
+                    change: match d.change {
+                        sk1ll_core::Change::Added => ChangeKind::Added,
+                        sk1ll_core::Change::Modified => ChangeKind::Modified,
+                        sk1ll_core::Change::Deleted => ChangeKind::Deleted,
+                    },
+                    paths: d.paths.iter().map(|path| sk1ll_core::draft::display_path(path)).collect(),
+                    fingerprint,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// A reader: no engine mutex.
@@ -297,17 +300,21 @@ impl Daemon {
     ) -> Result<DiffView> {
         use sk1ll_core::Origin;
         let repo = Repo::open(self.repo_root())?;
-        let (view, recovery) = if let Some(id) = &req.id {
-            match recovery::diff(&repo, id)? {
+        let (view, recovery) = match req {
+            ConflictDiffRequest::Recovery { id } => match recovery::diff(&repo, id)? {
                 recovery::Diff::Text { item, target, diff } => return Ok(DiffView { item, target, diff }),
                 recovery::Diff::Item { entry, target } => (recovered_view(*entry), Some(*target)),
+            },
+            ConflictDiffRequest::Target(target) => {
+                let view =
+                    snapshot.conflict(target)?.ok_or_else(|| Error::NotFound("Conflict no longer exists".into()))?;
+                (view, None)
             }
-        } else {
-            let view = snapshot.conflict(req)?.ok_or_else(|| Error::NotFound("Conflict no longer exists".into()))?;
-            (view, None)
         };
         let left_source = view.path.unwrap_or(view.dest);
-        let mut item = if view.name == BLOCK_NAME { Some(ItemRef::Other(view.name.clone())) } else { None }
+        let block = view.conflict_kind == Some(ConflictKind::Instructions);
+        let mut item = block
+            .then(|| ItemRef::Other(view.name.clone()))
             .or(view.item.clone())
             .or_else(|| view.items.first().cloned())
             .unwrap_or(ItemRef::Other(view.name.clone()));
@@ -357,7 +364,7 @@ impl Daemon {
             }
         }
         let mut left = left_source;
-        if view.name == BLOCK_NAME && matches!(item, ItemRef::Other(_)) {
+        if block {
             let text = std::fs::read_to_string(&left).map_err(anyhow::Error::from)?;
             let content = sk1ll_core::instructions::managed_content(&text, &left)?;
             left = temp.path().join("Harness");

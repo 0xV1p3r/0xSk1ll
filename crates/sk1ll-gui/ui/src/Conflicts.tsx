@@ -9,6 +9,7 @@ import { toast } from './toast';
 import { api } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { itemLabels } from './draftReview';
+import { plural } from './model';
 import { reverseUnified } from './textDiff';
 import { Details, DiffView, ErrorNotice, Loading, Nothing, Notice, Pending, SectionTitle, When } from './shared';
 import type { ConflictView, DiffView as DiffResponse, RecoveryState } from './types';
@@ -69,22 +70,24 @@ const STATE_NOTE: Record<RecoveryState, string> = {
   changed: 'It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.',
   unchanged: 'Unchanged since sk1ll set it aside. A routine copy is removed on its own after a while.',
 };
+// A Daemon older than `state` sends only the flags it is made from.
+const stateOf = (entry: ConflictView): RecoveryState => entry.state ?? (entry.overwritten ? 'overwritten' : entry.changed ? 'changed' : 'unchanged');
 function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
   entry: ConflictView; displaced: boolean; revision: number; expanded: boolean; changed: () => void; adopted: (adopted: Adopted) => void;
 }) {
-  const target = { harness: entry.harness, name: entry.name };
+  const { harness, name, conflict_kind: kind } = entry;
+  const target = { harness, name, kind: kind! };
   // Recovered content needs the user only while it holds a change they didn't choose to overwrite;
   // Adopt is offered only where it can tell where it goes.
-  // A Daemon older than `state` sends only the flags it is made from.
-  const state: RecoveryState = entry.state ?? (entry.overwritten ? 'overwritten' : entry.changed ? 'changed' : 'unchanged');
+  const state = stateOf(entry);
   const [open, setOpen] = useState(expanded && !(displaced && state === 'unchanged'));
   const [deciding, setDeciding] = useState(false);
-  const load = useCallback(() => api.conflictDiff(displaced ? { id: entry.id! } : { harness: entry.harness, name: entry.name }), [entry.id, entry.harness, entry.name, displaced]);
+  const load = useCallback(() => api.conflictDiff(displaced ? { id: entry.id! } : { harness, name, kind: kind! }), [entry.id, harness, name, kind, displaced]);
   // Read only while it matters, also behind a closed diff once a dialog asks about it.
   const diff = useResource(load, revision, undefined, open || deciding);
   const view = <ConflictDiff diff={diff} displaced={displaced} adoptable={entry.adoptable} />;
   const attention = !displaced || state === 'changed';
-  const canAdopt = !displaced || entry.adoptable;
+  const canAdopt = entry.adoptable;
   return <Card size="default" className="relative border pt-0 ring-0">
     {attention && <span aria-hidden className="absolute inset-y-0 left-0 w-1 bg-warning" />}
     <CardHeader className="border-b border-border bg-muted/40 py-3">
@@ -130,9 +133,24 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
     </CardFooter>
   </Card>;
 }
-function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
-  return <section className="flex flex-col gap-3"><div><SectionTitle>{title}</SectionTitle>
-    <p className="text-sm text-muted-foreground">{description}</p></div>{children}</section>;
+// Discards what was listed when its dialog opened: an entry that arrives meanwhile stays.
+function DiscardAll({ entries, changed }: { entries: ConflictView[]; changed: () => void }) {
+  const [listed, setListed] = useState(entries);
+  const undecided = listed.filter(entry => stateOf(entry) === 'changed').length;
+  return <Decision label="Discard all" ariaLabel="Discard all recovered content" variant="destructive" triggerVariant="destructive-outline" failure="Discard failed" disabled={false}
+    title={`Discard ${plural(listed.length, 'recovered entry', 'recovered entries')}?`} onOpenChange={open => { if (open) setListed(entries); }}
+    description={<>Permanently remove everything listed under Recovered content. The Draft is unchanged.{undecided > 0
+      && <> <strong>{undecided === 1 ? '1 entry holds a change' : `${undecided} entries hold changes`} no other copy may have.</strong></>}</>}
+    action={async () => {
+      const { left } = await api.discardRecovered({ ids: listed.flatMap(entry => entry.id ?? []) });
+      return () => left.length
+        ? toast({ title: `${plural(left.length, 'entry', 'entries')} not discarded`, description: [...new Set(left.map(entry => entry.error))].join('\n'), tone: 'warning' })
+        : toast({ title: 'Recovered content discarded' });
+    }} done={changed} />;
+}
+function Section({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) {
+  return <section className="flex flex-col gap-3"><div className="flex items-start justify-between gap-4"><div><SectionTitle>{title}</SectionTitle>
+    <p className="text-sm text-muted-foreground">{description}</p></div>{action && <div className="shrink-0">{action}</div>}</div>{children}</section>;
 }
 export function InDraft({ name, item, reviewDraft }: { name?: string; item?: string; reviewDraft: (item?: string) => void }) {
   return name ? <Notice title={`${name} is in the Draft`}>Review it in the Draft, then Commit it to the Baseline.
@@ -152,7 +170,8 @@ export function Conflicts({ revision, changed, reviewDraft }: { revision: number
     {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="Adopt copies a Harness edit into the Draft. Overwrite replaces it with the Draft.">
       {conflicts.data.map(entry => <Conflict key={`${entry.harness}/${entry.name}/${entry.dest}`} entry={entry} revision={revision} expanded={total <= 3} displaced={false} changed={changed} adopted={setAdopted} />)}
     </Section>}
-    {ready && !!displaced.data?.length && <Section title="Recovered content" description="Content saved when a Harness file was replaced. Changed content needs your decision; an edit you overwrote waits here until you adopt or discard it. Adopt copies it into the Draft. Discard permanently removes the saved content.">
+    {ready && !!displaced.data?.length && <Section title="Recovered content" description="Content saved when a Harness file was replaced or a Draft item was restored. Changed content needs your decision; an edit you overwrote or restored waits here until you adopt or discard it. Adopt copies it into the Draft. Discard permanently removes the saved content."
+      action={displaced.data.length > 1 && <DiscardAll entries={displaced.data} changed={changed} />}>
       {displaced.data.map(entry => <Conflict key={entry.id} entry={entry} revision={revision} expanded={total <= 3} displaced changed={changed} adopted={setAdopted} />)}
     </Section>}
   </>;

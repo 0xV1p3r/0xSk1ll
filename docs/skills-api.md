@@ -267,14 +267,15 @@ recovery entry, each with an `id` to adopt or discard. An entry with
 `changed` holds a change (a save during a swap, a Draft edit Adopt
 replaced, the original of an adopted unmanaged skill that holds a `.git`
 the copy left out) and needs the user; one without it is as sk1ll set it
-aside. One with `overwritten` too is a hand edit the user chose to
-overwrite (Overwrite, `sync --force`), as it was: it stays until adopted or
+aside. One with `overwritten` too is an edit the user chose to
+overwrite (Overwrite, `sync --force`, Restore), as it was: it stays until adopted or
 discarded, but needs no one. A write to it since clears `overwritten`.
 `state` says what those two mean to the user: `changed` (needs them),
 `overwritten` or `unchanged`. `source` says what set it aside: `harness` (a
-sync or an Adopt, `harness` naming where) or `pull` (a pull, or a Restore
-that kept the version a pull is Blocked on, in the skills repo's working
-tree; its `harness` is `pull`).
+sync or an Adopt, `harness` naming where) or `pull` (a pull or a
+Restore, in the skills repo's working tree; its `harness` is `pull`).
+`POST /conflicts/displaced/discard` deletes the entries whose `ids` it gets
+and returns those it couldn't as `left`, each with its `error`.
 `adoptable` is false where Adopt can't tell where the content goes (a skill
 link, content with no record of where it came from, or a destination since
 taken by another item), by the same resolution Adopt uses short of its walk
