@@ -204,6 +204,60 @@ fn placement_follows_the_plan_through_an_items_life() {
     w.check("pdf", "files", P::PendingRemoval, &[Some("sk1ll explain skill:reader"), Some("sk1ll sync")]);
 }
 
+/// The block doesn't record its Rules, so a Rule edited since the last sync is
+/// recognized by its committed text, and never called gone on a guess.
+#[test]
+fn a_rule_edited_and_turned_off_before_a_sync_is_not_called_gone() {
+    let mut w = World::new();
+    let _home = w.m.home.enter();
+    let edit = |w: &World, body: &str| drop(w.m.repo.rule(Rule::new("style").id("style-id").body(body)));
+    let sync = Some("sk1ll sync");
+    w.sync(false);
+    w.assignment.set_rule("block", &id("style-id"), false);
+    edit(&w, "Be very brief.");
+    w.check("style", "block", P::PendingRemoval, &[sync]);
+    // Renamed as well: its Item ID still leads to the committed text.
+    fs::rename(w.m.repo.root().join("instructions/style.md"), w.m.repo.root().join("instructions/tone.md")).unwrap();
+    w.check("tone", "block", P::PendingRemoval, &[sync]);
+    fs::rename(w.m.repo.root().join("instructions/tone.md"), w.m.repo.root().join("instructions/style.md")).unwrap();
+    w.sync(false);
+    w.check("style", "block", P::NotPlaced, &[]);
+
+    // Synced as a Draft that is gone: nothing says whose text it is.
+    w.assignment.set_rule("block", &id("style-id"), true);
+    w.sync(false);
+    w.assignment.set_rule("block", &id("style-id"), false);
+    edit(&w, "Be terse.");
+    w.check("style", "block", P::Unknown, &[sync]);
+    w.sync(false);
+    w.check("style", "block", P::NotPlaced, &[]);
+    // Another Rule's edit alone, with its committed text in the block, is told apart.
+    w.m.repo.rule(Rule::new("git").id("git-id").body("Tiny commits."));
+    w.check("style", "block", P::NotPlaced, &[]);
+}
+
+#[test]
+fn a_block_file_in_recovery_is_named_until_it_is_settled() {
+    let w = World::new();
+    let _home = w.m.home.enter();
+    w.sync(false);
+    let block = w.m.root().join("AGENTS.md");
+    write(&block, &read(&block).replace("Small commits.", "Tiny commits."));
+    w.sync(true);
+    // Overwritten on purpose, so it needs no one until it changes.
+    w.check("style", "block", P::Placed, &[]);
+    let entries = recovery::entries(w.m.repo.root()).unwrap();
+    let entry = entries.iter().find(|entry| entry.kind == recovery::Kind::Instructions).unwrap();
+    write(&entry.path, "Edited again.");
+    for item in ["style", "git"] {
+        let found = w.check(item, "block", P::Placed, &[Some(&format!("sk1ll recover adopt {}", entry.id))]);
+        assert!(found.issues[0].message.contains("the instructions file"), "{found:#?}");
+    }
+    // It is the block's, not a skill's or another harness's.
+    w.check("pdf", "block", P::Placed, &[]);
+    w.check("style", "files", P::Placed, &[]);
+}
+
 #[test]
 fn a_conflict_says_what_is_in_the_way_and_how_to_settle_it() {
     let mut w = World::new();

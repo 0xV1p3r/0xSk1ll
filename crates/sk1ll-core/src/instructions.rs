@@ -159,6 +159,19 @@ pub(crate) fn holds_rule(block: &str, rule: &Rule) -> bool {
     format!("{block}\n\n").contains(&format!("{body}\n\n"))
 }
 
+/// Whether `block` holds text besides `rules` as [`render`] writes them.
+pub(crate) fn holds_more_than<'a>(block: &str, rules: impl Iterator<Item = &'a Rule>) -> bool {
+    let mut rest = format!("{}\n\n", block.strip_prefix(NOTE).unwrap_or(block));
+    let mut bodies: Vec<String> =
+        rules.filter_map(|rule| render(&[rule])).map(|alone| format!("{}\n\n", &alone[NOTE.len()..])).collect();
+    // The longest first: a short rule's text can be part of another's.
+    bodies.sort_by_key(|body| std::cmp::Reverse(body.len()));
+    for body in bodies {
+        rest = rest.replacen(&body, "\n\n", 1);
+    }
+    !rest.trim().is_empty()
+}
+
 /// File name and content of a rule in the `rules` format. Frontmatter is
 /// kept (e.g. Claude's `paths:` for path-scoped rules) minus 0xSk1ll's own
 /// `harnesses`, `targets` and `id` keys.

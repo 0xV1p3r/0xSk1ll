@@ -49,6 +49,20 @@ fn text_says_where_an_item_stands_and_what_to_run() {
 }
 
 #[test]
+fn an_issue_every_harness_shares_is_said_once() {
+    let machine = with_harnesses();
+    machine.repo.skill(Skill::new("pdf").body("PDFs."));
+    let out = run(&machine, &["explain", "pdf"]).unwrap();
+    let (shared, each) = out.split_once("\n\na\n").unwrap();
+    assert!(shared.contains("\nin every harness below\n  ! It has no Item ID yet"), "{out}");
+    assert_eq!(out.matches("no Item ID yet, so").count(), 1, "{out}");
+    assert!(!each.contains('!') && each.contains("\n\nb\n") && each.contains("\n\nc\n"), "{out}");
+    // With one harness there is nothing to share.
+    let out = run(&machine, &["explain", "pdf", "--harness", "a"]).unwrap();
+    assert!(!out.contains("in every harness") && out.contains("\na\n") && out.contains("! It has no Item ID"), "{out}");
+}
+
+#[test]
 fn an_unknown_or_old_assignment_is_never_shown_as_off() {
     runtime().block_on(async {
         let mut server = Server::start().await;

@@ -8,7 +8,7 @@ use sk1ll_core::explain::{AssignmentState as A, Explanation, PlacementState as P
 use sk1ll_core::{Assignment, HarnessAssignment, ItemRef};
 use sk1ll_daemon::client::ClientError;
 use sk1ll_daemon::local_api::ExplainQuery;
-use sk1ll_daemon::state::{PullRecord, PullState, save_snapshot};
+use sk1ll_daemon::state::{PullRecord, PullState, PushRefusal, save_snapshot};
 use sk1ll_daemon::{DaemonState, local::Engine};
 use sk1ll_proto::AssignmentSnapshot;
 use sk1ll_testkit::{Rule, Skill};
@@ -172,6 +172,14 @@ fn a_joined_machine_adds_where_the_item_stands_in_the_fleet() {
     m.repo.commit_all("change");
     joined(&m, &cfg, on(), false, PullRecord::default());
     assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), [sync, "sk1ll push"]);
+    let commit = m.repo.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let refusal = PushRefusal { commit, reason: "no filter drivers".into() };
+    joined(&m, &cfg, on(), false, PullRecord { push_refused: Some(refusal), ..PullRecord::default() });
+    let found = explain(&m, &cfg, "pdf", None).unwrap();
+    assert_eq!(commands(&found), [sync, "sk1ll push"]);
+    let message = &found.harnesses[0].issues[1].message;
+    assert!(message.contains("the Server refused the push: no filter drivers"), "{message}");
+    joined(&m, &cfg, on(), false, PullRecord::default());
 
     // Deleted here, still in the Baseline.
     m.repo.git(&["rm", "-r", "--quiet", "personal/pdf"]);

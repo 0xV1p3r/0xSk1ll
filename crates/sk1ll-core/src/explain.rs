@@ -176,6 +176,17 @@ pub struct Subject {
     rule: Option<Rule>,
     /// The Import of the same name that this personal skill stands in for.
     shadows_import: bool,
+    root: PathBuf,
+}
+
+/// Whether a block, which doesn't record its Rules, holds one of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Yes,
+    /// It holds text that no Rule has now or had when last committed: an
+    /// older version of some Rule.
+    Perhaps,
+    No,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,7 +227,7 @@ impl Subject {
                 _ => None,
             };
             let shadows_import = inventory.unlisted.iter().any(|(import, ..)| *import == item);
-            return Ok(Some(Self { item, id, presence: Presence::InRepo, rule, shadows_import }));
+            return Ok(Some(Self { item, id, presence: Presence::InRepo, rule, shadows_import, root: root.into() }));
         }
         let head = plumbing::rev(root, "HEAD")?;
         let revisions = [(head, false), (plumbing::baseline(root)?, true)];
@@ -231,7 +242,7 @@ impl Subject {
                 ItemRef::Rule(name) => rule_at(root, &revision, name, id.clone()),
                 _ => None,
             };
-            return Ok(Some(Self { item, id, presence, rule, shadows_import: false }));
+            return Ok(Some(Self { item, id, presence, rule, shadows_import: false, root: root.into() }));
         }
         Ok(None)
     }
@@ -312,13 +323,30 @@ impl Subject {
         })
     }
 
-    /// Whether the Harness's block holds this Rule, as far as its text tells.
-    fn block_holds(&self, harness: &Harness) -> bool {
+    /// Whether the Harness's block holds this Rule, in the version it has now
+    /// or a committed one: it may have changed since the last sync.
+    fn block_holds(&self, harness: &Harness) -> Held {
         let block = harness.instructions_file().and_then(|path| {
             let text = instructions::read_optional(&path).ok()??;
             instructions::managed_content(&text, &path).ok()
         });
-        self.rule.as_ref().zip(block).is_some_and(|(rule, block)| instructions::holds_rule(&block, rule))
+        let Some(block) = block.filter(|block| !block.is_empty()) else { return Held::No };
+        if self.rule.as_ref().is_some_and(|rule| instructions::holds_rule(&block, rule)) {
+            return Held::Yes;
+        }
+        let committed = committed_rules(&self.root);
+        let same = |rule: &&Rule| match (&self.id, &rule.id) {
+            (Some(ours), Some(theirs)) => ours == theirs,
+            _ => rule.name == self.item.name(),
+        };
+        if committed.iter().filter(same).any(|rule| instructions::holds_rule(&block, rule)) {
+            return Held::Yes;
+        }
+        let current = instructions::discover(&self.root).unwrap_or_default();
+        match instructions::holds_more_than(&block, current.iter().chain(&committed)) {
+            true => Held::Perhaps,
+            false => Held::No,
+        }
     }
 
     /// The state of the item in a Harness, and the action behind it.
@@ -332,9 +360,13 @@ impl Subject {
         let Some(planned) = action else {
             return (if wanted { PlacementState::Placed } else { PlacementState::NotPlaced }, None);
         };
-        if self.in_block(&target.harness) && !wanted && !self.block_holds(&target.harness) {
-            // The block changes, or was edited, for other Rules.
-            return (PlacementState::NotPlaced, None);
+        if self.in_block(&target.harness) && !wanted {
+            match self.block_holds(&target.harness) {
+                Held::Yes => {}
+                Held::Perhaps => return (PlacementState::Unknown, action),
+                // The block changes, or was edited, for other Rules.
+                Held::No => return (PlacementState::NotPlaced, None),
+            }
         }
         let state = match (planned.kind, &planned.item) {
             (ActionKind::Conflict, _) if !wanted && unmanaged_skill(planned) => PlacementState::NotPlaced,
@@ -378,31 +410,51 @@ impl Subject {
             }
             Ok(actions) if target.off.is_some() => {
                 // Sync neither updates nor removes anything there.
-                let left = self.action(actions).is_some() && (!self.in_block(harness) || self.block_holds(harness));
-                if left {
+                let left = match self.action(actions) {
+                    None => Held::No,
+                    Some(_) if self.in_block(harness) => self.block_holds(harness),
+                    Some(_) => Held::Yes,
+                };
+                if left != Held::No {
                     issues.push(
                         Issue::new(
-                            "Sync placed it here before the harness was turned off, and neither updates nor removes it \
-                             now.",
+                            match left {
+                                Held::Perhaps => {
+                                    "The instructions file holds an older version of a rule, maybe this one, and sync \
+                                     leaves it alone while the harness is off."
+                                }
+                                _ => {
+                                    "Sync placed it here before the harness was turned off, and neither updates nor \
+                                     removes it now."
+                                }
+                            },
                             "Turn the harness on again to have it kept in line, or delete what is there yourself.",
                         )
                         .command(format!("sk1ll harnesses enable {}", shell_quote(name))),
                     );
                 }
-                if left { PlacementState::Unknown } else { PlacementState::NotPlaced }
+                if left == Held::No { PlacementState::NotPlaced } else { PlacementState::Unknown }
             }
             Ok(actions) => {
                 let (state, action) = self.placement(target, wanted, actions);
                 match (state, action) {
-                    (PlacementState::Conflict, Some(action)) => {
+                    (PlacementState::Conflict | PlacementState::Unknown, Some(action))
+                        if action.kind == ActionKind::Conflict =>
+                    {
                         issues.push(self.conflict(target, action, wanted, machine.repo));
                     }
-                    (PlacementState::Pending | PlacementState::PendingRemoval, _) => {
+                    (PlacementState::Pending | PlacementState::PendingRemoval | PlacementState::Unknown, _) => {
                         match Self::sync_failure(dest.as_deref(), machine) {
                             Some(failure) => issues.push(failure),
                             None if state == PlacementState::Pending => {
                                 to_sync =
                                     Some(("The harness doesn't have the repo's version yet.", "Sync to place it."));
+                            }
+                            None if state == PlacementState::Unknown => {
+                                to_sync = Some((
+                                    "The instructions file holds an older version of a rule, maybe this one.",
+                                    "Sync to take out what no longer belongs there.",
+                                ));
                             }
                             None => {
                                 to_sync = Some((
@@ -676,6 +728,21 @@ fn rule_at(root: &Path, revision: &str, name: &str, id: Option<ItemId>) -> Optio
     let git = RepoGit::with_env(root, &[("GIT_OPTIONAL_LOCKS".into(), "0".into())]).ok()?;
     let text = git.git().args(["show", &format!("{revision}:{path}")]).run().ok()?;
     instructions::parse_rule(&String::from_utf8(text).ok()?, root.join(path), id).ok()
+}
+
+/// Every version of a Rule in `HEAD` and the Baseline that parses.
+fn committed_rules(root: &Path) -> Vec<Rule> {
+    let mut rules = Vec::new();
+    let head = plumbing::rev(root, "HEAD").ok().flatten();
+    let baseline = plumbing::baseline(root).ok().flatten().filter(|baseline| Some(baseline) != head.as_ref());
+    for revision in [head, baseline].into_iter().flatten() {
+        let items = crate::content::item_ids_at(root, &revision).unwrap_or_default();
+        rules.extend(items.into_iter().filter_map(|(item, id)| match item {
+            ItemRef::Rule(name) => rule_at(root, &revision, &name, id),
+            _ => None,
+        }));
+    }
+    rules
 }
 
 /// A Harness to explain the item in.
