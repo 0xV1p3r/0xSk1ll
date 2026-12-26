@@ -92,6 +92,8 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     { item: 'rule:style', id: 'id-style', in_baseline: true, draft: 'modified', unpushed: false, description: 'House code style rules shared by every Harness.' },
     { item: 'rule:security', id: 'id-security', in_baseline: true, draft: null, unpushed: false, description: null },
   ];
+  const itemTags: Record<string, string[]> = { 'skill:code-review': ['git', 'quality', 'review', 'security'], 'skill:deploy': ['docker', 'ops'],
+    'skill:release-notes': ['git', 'writing'], 'rule:style': ['quality'], 'skill:pdf': ['documents'] };
   let nextId = 0;
   const newId = () => `new-${++nextId}`;
   const content: T.ContentEntry[] = empty ? [] : [
@@ -99,10 +101,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       const [kind, name] = item.item.split(':');
       return { name, item: item.item, id: item.id, type: kind === 'rule' ? 'rule' : 'personal', description: item.description,
         draft: item.draft, in_baseline: item.in_baseline, path: `${status.repo}/${kind === 'rule' ? `instructions/${name}.md` : `personal/${name}`}`,
-        enabled_harnesses: ['claude', 'codex'], clashes_with_repo: false, tags: [], variants: [] };
+        enabled_harnesses: ['claude', 'codex'], clashes_with_repo: false, tags: itemTags[item.item] ?? [], variants: [] };
     }),
     { name: 'pdf', item: 'skill:pdf', id: 'id-pdf', type: 'import', description: 'Work with PDFs.', draft: null, in_baseline: true,
-      path: `${status.repo}/imported/pdf`, enabled_harnesses: ['claude'], clashes_with_repo: false, tags: [], variants: [] },
+      path: `${status.repo}/imported/pdf`, enabled_harnesses: ['claude'], clashes_with_repo: false, tags: itemTags['skill:pdf'], variants: [] },
     { name: 'notes', item: null, id: null, type: 'unmanaged', description: 'Collect notes.', draft: null, in_baseline: false,
       path: null, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [
         { hash: 'sha256:one', description: 'Collect notes.', locations: [{ harness: 'claude', path: '/home/dev/.claude/skills/notes' }] },
@@ -268,6 +270,94 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   };
   const editedFiles = new Map<string, { text: string; fingerprint: string }>();
   let fileRevision = 0;
+  // What an item's main file ends with, besides the text every item has.
+  const ownText: Record<string, string> = {
+    'skill:code-review': '\n\nFollow [the checklist](references/checklist.md) and leave one comment per finding.',
+    'skill:deploy': '\n\nBuild the server container, then roll it out one Machine at a time.\nCheck the server log before the next one.',
+    'skill:release-notes': '\n\nGroup changes by area and link each pull request.\nTODO: add an example.',
+    'skill:pdf': '\n\nExtract tables before text, so columns stay together.',
+    'rule:security': '\n\nNever print a token. Run scripts/scan-secrets.sh before you commit.',
+    'unmanaged:notes': '\n\nWrite one line per decision and link the pull request.',
+  };
+  const mainFile = (item: string) => item.startsWith('rule:') ? `${item.slice(5)}.md` : 'SKILL.md';
+  const fileText = (item: string, path: string, hash?: string) => (hash ? undefined : editedFiles.get(JSON.stringify([item, path]))?.text)
+    ?? `---\nname: ${item.split(':')[1]}\ndescription: ${hash === 'sha256:two' ? 'Collect detailed notes.' : 'Work with this Skill.'}\n---\n# Instructions\n\nUse **careful review** before making changes.\n\n- Read the files.\n- Check the result.${path === mainFile(item) ? ownText[item] ?? '' : ''}`;
+  // Every word must be on the line, or in the path, ignoring case.
+  const search = (q: string): T.SearchResults => {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const matching = (text: string) => words.length > 0 && words.every(word => text.toLowerCase().includes(word));
+    return { truncated: false, items: content.flatMap((entry): T.ItemMatches[] => {
+      const item = entry.item ?? `unmanaged:${entry.name}`;
+      const variants = entry.variants.length ? entry.variants.map(variant => ({ hash: variant.hash, harness: variant.locations[0].harness })) : [undefined];
+      const found = variants.flatMap(variant => [mainFile(item), ...item.startsWith('rule:') ? [] : ['references/example.md']].flatMap((path): T.FileMatch[] => {
+        const at = (line: number | null, text: string): T.FileMatch => ({ path, line, text, ...variant && { harness: variant.harness } });
+        return [...matching(path) ? [at(null, path)] : [], ...fileText(item, path, variant?.hash).split('\n').flatMap((text, i) => matching(text) ? [at(i + 1, text.trim())] : [])];
+      }));
+      return found.length ? [{ item, matches: found.slice(0, 5), more: Math.max(0, found.length - 5) }] : [];
+    }) };
+  };
+  // Each finding shows for as long as the item's main file holds the text it is about.
+  const lint = (): T.LintReport => {
+    const checks: (Omit<T.Finding, 'item' | 'path' | 'line'> & { item: string; about: string })[] = [
+      { item: 'skill:code-review', about: 'references/checklist.md', code: 'broken-link', severity: 'error', uncertain: false, message: 'Links to references/checklist.md, which does not exist.', action: 'Add the file or fix the link.' },
+      { item: 'skill:code-review', about: 'description: Work', code: 'vague-description', severity: 'warning', uncertain: true, message: 'The description may not say when to use this Skill.', action: 'Name the tasks that should trigger it.' },
+      { item: 'skill:release-notes', about: 'TODO', code: 'placeholder', severity: 'warning', uncertain: false, message: 'Still has a TODO.', action: 'Finish or remove it before you Commit.' },
+      { item: 'rule:security', about: 'scripts/scan-secrets.sh', code: 'missing-path', severity: 'warning', uncertain: true, message: 'Mentions scripts/scan-secrets.sh, which is not in the skills repo.', action: 'Ignore this if the path is meant for the project an agent works in.' },
+    ];
+    const present = content.filter(entry => entry.type !== 'unmanaged' && entry.draft !== 'deleted');
+    const findings = checks.flatMap(({ item, about, ...check }): T.Finding[] => {
+      const line = present.some(entry => entry.item === item) ? fileText(item, mainFile(item)).split('\n').findIndex(text => text.includes(about)) : -1;
+      return line < 0 ? [] : [{ ...check, item, path: item.startsWith('rule:') ? `instructions/${mainFile(item)}` : `personal/${item.split(':')[1]}/${mainFile(item)}`, line: line + 1 }];
+    });
+    if (scenario === 'repo-findings') findings.unshift({ code: 'unknown-key', severity: 'warning', uncertain: false, item: null, path: 'sk1ll.toml', line: 4, message: 'Unknown key `harness`.', action: 'Remove it or correct its spelling.' });
+    return { findings, checked: present.length };
+  };
+  // The Assignment's view of one item in this Machine's Harnesses; toggling it changes the answer.
+  const explain = (entry: T.ContentEntry, only?: string): T.Explanation => {
+    const item = entry.item!, [kind, name] = item.split(':');
+    const snapshot = assignments[status.machine_id];
+    const unread = status.awaiting_assignment;
+    return { item, id: entry.id, assignment: standalone ? 'current' : unread ? 'awaiting' : status.connection === 'connected' ? 'current' : 'stale',
+      harnesses: local.harnesses.filter(({ name }) => !only || name === only).map(({ name: harness }): T.HarnessExplanation => {
+        const view = setupHarnesses.find(h => h.name === harness)?.harness;
+        const cell = cellState(snapshot, harness, item, entry.id);
+        // Items the reports don't track keep the Harnesses they came with, as if set by hand.
+        const enabled = items.some(value => value.item === item) ? cell.enabled : entry.enabled_harnesses.includes(harness);
+        const source = unread ? 'unknown' : cell.explicit || enabled !== cell.enabled ? 'explicit' : own(snapshot.harnesses, harness) ? 'harness_default' : 'new_harness_default';
+        const not_applicable = item === 'rule:security' && harness === 'claude' ? 'its `harnesses:` names only codex.' : kind === 'skill' && !view?.skills ? `${harness} has no skills directory.` : null;
+        const conflict = conflicts.some(value => value.harness === harness && value.items.includes(item));
+        const pending = daemon.syncPending && item === 'rule:style' && harness === 'claude';
+        const state: T.PlacementState = unread ? 'unknown' : not_applicable ? 'not_placed' : conflict ? 'conflict' : !enabled ? 'not_placed' : pending ? 'pending' : 'placed';
+        const root = kind === 'skill' ? view?.skills && `${view.skills}/${name}` : view?.instructions;
+        return { harness, setting: { source, enabled: unread ? null : enabled }, not_applicable,
+          placement: { state, dest: root && state !== 'not_placed' ? expanded(root) : null, mode: kind === 'skill' && state !== 'not_placed' ? view?.mode ?? null : null },
+          issues: conflict ? [{ message: 'Edited by hand in the Harness after the last sync.', action: 'Adopt the edit into the Draft, or overwrite it.', command: `sk1ll adopt ${harness} ${name}` }]
+            : pending ? [{ message: 'The Draft holds a newer version.', action: 'Sync to place it.', command: 'sk1ll sync' }] : [] };
+      }) };
+  };
+  // Tags as the Baseline has them; an edit is a Draft change of tags.toml until it is back to that.
+  let baselineTags = new Map(content.map(entry => [entry.item, entry.tags]));
+  const tagsFile = 'other:tags.toml';
+  const editTags = ({ item, add, remove }: T.EditTags): T.ItemTags | string => {
+    const entry = content.find(value => value.item === item && value.type !== 'unmanaged' && value.draft !== 'deleted');
+    if (!entry) return `No item named \`${item}\``;
+    const clean = (tag: string) => tag.trim().toLowerCase();
+    const added = add.map(clean), removed = remove.map(clean);
+    if (added.some(tag => !tag || [...tag].length > 40 || /[,\p{Cc}]/u.test(tag))) return 'a tag has 1 to 40 characters, without commas or control characters';
+    const tags = [...new Set([...entry.tags.filter(tag => !removed.includes(tag)), ...added])].sort();
+    if (tags.length > 20) return 'an item can have at most 20 tags';
+    entry.tags = tags;
+    const pending = draft.findIndex(value => value.item === tagsFile);
+    if (pending >= 0) draft.splice(pending, 1);
+    local.drafts = local.drafts.filter(value => value !== tagsFile);
+    const line = (value: T.ContentEntry, list: string[]) => `"${value.item}" = [${list.map(tag => JSON.stringify(tag)).join(', ')}]`;
+    const lines = content.filter(value => value.type !== 'unmanaged').map(value => [line(value, baselineTags.get(value.item) ?? []), line(value, value.tags)]).filter(([before, after]) => before !== after);
+    if (lines.length) {
+      draft.push({ item: tagsFile, change: 'modified', paths: ['tags.toml'], fingerprint: `tags-${++fileRevision}` }); local.drafts.push(tagsFile);
+      diffs[tagsFile] = `@@ -1,${lines.length} +1,${lines.length} @@\n${lines.map(([before, after]) => `-${before}\n+${after}`).join('\n')}`;
+    }
+    return { item, tags };
+  };
   const latency = options.latency ?? 1;
   // Answers are copies, as if they crossed the wire: later changes to the mock's state don't reach what the App holds.
   // As the Daemon: only a Harness that isn't synced into yet takes another's Assignment with its change.
@@ -306,6 +396,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       if (!done.includes(item.item)) continue;
       if (!committed && item.draft === 'added') items.splice(i, 1);
       else Object.assign(item, { draft: null, in_baseline: committed ? item.draft !== 'deleted' : item.in_baseline });
+    }
+    if (done.includes(tagsFile)) {
+      if (committed) baselineTags = new Map(content.map(entry => [entry.item, entry.tags]));
+      else for (const entry of content) entry.tags = baselineTags.get(entry.item) ?? [];
     }
     for (const entry of content) if (entry.item && done.includes(entry.item)) Object.assign(entry, { draft: null, in_baseline: true });
   };
@@ -449,7 +543,18 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const query = a.query as T.ContentQuery & { path: string };
         const edited = query.hash ? undefined : editedFiles.get(JSON.stringify([query.item, query.path]));
         if (edited) return delay({ path: query.path, ...edited, binary: false, too_large: false, size: new TextEncoder().encode(edited.text).length });
-        return delay({ fingerprint: query.hash || !content.some(entry => entry.item === query.item && (entry.type === 'personal' || entry.type === 'rule')) ? null : "mock-file", path: query.path, text: `---\nname: ${query.item.split(':')[1]}\ndescription: ${query.hash === 'sha256:two' ? 'Collect detailed notes.' : 'Work with this Skill.'}\n---\n# Instructions\n\nUse **careful review** before making changes.\n\n- Read the files.\n- Check the result.`, binary: false, too_large: false, size: 120 });
+        return delay({ fingerprint: query.hash || !content.some(entry => entry.item === query.item && (entry.type === 'personal' || entry.type === 'rule')) ? null : "mock-file", path: query.path, text: fileText(query.item, query.path, query.hash), binary: false, too_large: false, size: 120 });
+      }
+      case 'search_skills': return delay(search((a.query as { q: string }).q));
+      case 'lint': return delay(lint());
+      case 'explain': {
+        const query = a.query as T.ExplainQuery;
+        const entry = content.find(value => value.item === query.item && value.type !== 'unmanaged');
+        return entry ? delay(explain(entry, query.harness)) : Promise.reject({ status: 404, message: `No item named \`${query.item}\`` });
+      }
+      case 'edit_tags': {
+        const result = editTags(a.request as T.EditTags);
+        return typeof result === 'string' ? Promise.reject({ status: 400, message: result }) : delay(result);
       }
       case 'write_skill_file': {
         const request = a.request as T.ContentQuery & { path: string; expected: string; content: string };

@@ -10,7 +10,7 @@ it('edits a file in place: guards unsaved edits, saves against what it read, and
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const { daemon, user } = launch('fleet', { hash: '#/library' });
   await heading('Library');
-  await user.click(await screen.findByRole('row', { name: 'View Personal code-review' }));
+  await user.click(await screen.findByRole('row', { name: /^View Personal code-review/ }));
   const detail = await dialog('code-review');
   await user.click(await detail.findByRole('button', { name: 'Edit' }));
   const text = detail.getByRole('textbox', { name: 'SKILL.md' });

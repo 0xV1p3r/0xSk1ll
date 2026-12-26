@@ -6,13 +6,15 @@ import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { installMock } from '../dev/mock';
 import { ToastProvider } from '../toast';
-import { Skills, type LibrarySession, type SkillsHandoff } from '../Skills';
+import { Skills, newLibrarySession, type LibrarySession, type SkillsHandoff } from '../Skills';
 import type { FileEditState } from '../SkillFile';
 import type { ContentEntry, FleetView } from '../types';
 import type { Resource } from '../hooks';
 import { dialog, heading, isDisabled, launch, nav, notify, toastButton } from './harness';
 
-const rows = () => within(screen.getByRole('table', { name: 'Skills' })).getAllByRole('row').slice(1);
+const searchLabel = 'Search names, descriptions, tags and file contents';
+// The items, without the rows that hold their matches.
+const rows = () => within(screen.getByRole('table', { name: 'Skills' })).getAllByRole('row', { name: /^View / });
 
 it('filters, searches and sorts the Library, and reads an item\'s files rendered or raw', async () => {
   const { daemon, user } = launch('fleet', { hash: '#/library' });
@@ -25,17 +27,17 @@ it('filters, searches and sorts the Library, and reads an item\'s files rendered
   }
   expect(rows()).toHaveLength(2);
   await user.selectOptions(screen.getByLabelText('Type'), 'all');
-  await user.type(screen.getByLabelText('Search by name or description'), 'PDF');
+  await user.type(screen.getByLabelText(searchLabel), 'PDF');
   expect(rows()).toHaveLength(1);
-  await user.type(screen.getByLabelText('Search by name or description'), 'x');
-  expect(screen.getByText('No matching Skills or Rules')).toBeTruthy();
+  await user.type(screen.getByLabelText(searchLabel), 'x');
+  expect(await screen.findByText('No matching Skills or Rules')).toBeTruthy();
   expect(screen.queryByRole('button', { name: 'Add Import' })).toBeNull();
   // Descriptions count too, and the arrow key goes on to the rows.
-  await user.clear(screen.getByLabelText('Search by name or description'));
-  await user.type(screen.getByLabelText('Search by name or description'), 'server container{ArrowDown}');
+  await user.clear(screen.getByLabelText(searchLabel));
+  await user.type(screen.getByLabelText(searchLabel), 'server container{ArrowDown}');
   expect(rows()).toHaveLength(1);
   expect(document.activeElement).toBe(screen.getByRole('row', { name: 'View Personal deploy' }));
-  await user.clear(screen.getByLabelText('Search by name or description'));
+  await user.clear(screen.getByLabelText(searchLabel));
   const first = rows()[0].textContent;
   await user.click(screen.getByRole('button', { name: 'Name' }));
   expect(rows()[0].textContent).not.toBe(first);
@@ -183,17 +185,17 @@ it('says what deleting an item loses, by its Draft state', async () => {
   const { user } = launch('fleet', { hash: '#/library' });
   await heading('Library');
   for (const [row, title, text] of [
-    ['View Personal release-notes, Added', 'Delete Skill release-notes?', "This was never committed. Deleting it can't be undone."],
-    ['View Rule style, Modified', 'Delete Rule style?', 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'],
-    ['View Rule security', 'Delete Rule security?', /The deletion reaches other Machines after you commit and push it and they sync./],
+    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This was never committed. Deleting it can't be undone."],
+    [/^View Rule style, Modified/, 'Delete Rule style?', 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'],
+    [/^View Rule security/, 'Delete Rule security?', /The deletion reaches other Machines after you commit and push it and they sync./],
   ] as const) {
     await user.click(await screen.findByRole('row', { name: row }));
     await user.click(await screen.findByRole('button', { name: 'Delete…' }));
     const confirm = await dialog(title);
     expect(confirm.getByText(text)).toBeTruthy();
-    await user.click(confirm.getByRole('button', { name: row.includes('security') ? 'Delete' : 'Cancel' }));
+    await user.click(confirm.getByRole('button', { name: title.includes('security') ? 'Delete' : 'Cancel' }));
     await waitFor(() => expect(screen.queryByRole('dialog', { name: title })).toBeNull());
-    if (!row.includes('security')) await user.keyboard('{Escape}');
+    if (!title.includes('security')) await user.keyboard('{Escape}');
   }
   expect(await screen.findByText('Restore it in Draft to bring back the Baseline version.')).toBeTruthy();
   expect(toastButton('Review in Draft')).toBeTruthy();
@@ -286,7 +288,7 @@ function libraryProps(entries: ContentEntry[]) {
   const daemon = installMock('fleet', { latency: 0 });
   const fleet = { data: undefined, error: '', loading: false } as unknown as Resource<FleetView>;
   const session = createRef() as { current: LibrarySession };
-  session.current = { search: '', filter: 'all', sort: { column: 'name', descending: false }, scroll: 0 };
+  session.current = { ...newLibrarySession };
   const fileEditState = createRef() as { current: FileEditState };
   fileEditState.current = 'clean';
   const props = { entries: entries.length ? entries : [], session, fileEditState, fleet, status: daemon.status, revision: 0, changed: () => {}, reviewDraft: vi.fn(), assignment: () => {}, addImport: vi.fn() };
@@ -299,19 +301,19 @@ it('keeps search, Type, sort and scroll for the next visit, unless a handoff ask
   const scrollTo = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
   const { props, show } = libraryProps(content());
   const first = render(show());
-  await user.type(screen.getByLabelText('Search by name or description'), 'review');
+  await user.type(screen.getByLabelText(searchLabel), 'review');
   await user.selectOptions(screen.getByLabelText('Type'), 'personal');
   await user.click(screen.getByRole('button', { name: 'Type' }));
   first.unmount();
   props.session.current.scroll = 240;
   const second = render(show());
-  expect((screen.getByLabelText('Search by name or description') as HTMLInputElement).value).toBe('review');
+  expect((screen.getByLabelText(searchLabel) as HTMLInputElement).value).toBe('review');
   expect((screen.getByLabelText('Type') as HTMLSelectElement).value).toBe('personal');
   expect(screen.getByRole('columnheader', { name: 'Type' }).getAttribute('aria-sort')).toBe('ascending');
   await waitFor(() => expect(scrollTo).toHaveBeenCalledWith(0, 240));
   second.unmount();
   render(show({ handoff: { filter: 'unmanaged' } }));
-  expect((screen.getByLabelText('Search by name or description') as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText(searchLabel) as HTMLInputElement).value).toBe('');
   expect((screen.getByLabelText('Type') as HTMLSelectElement).value).toBe('unmanaged');
 });
 
@@ -409,10 +411,9 @@ it('opens on Library and matches placements by ID across renames, offline report
   expect(detail.getByText('2 confirmed · 1 unknown at last sync')).toBeTruthy();
   await user.click(detail.getByText('Where it’s used'));
   const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
-  expect(row('workstation')).toContain('claude');
-  expect(row('workstation')).not.toContain('codex');
   expect(row('laptop')).toMatch(/as ship.*Draft.*claude_2/);
   expect(row('ci-runner')).toMatch(/Offline.*Unknown/);
+  expect(detail.queryByRole('listitem', { name: 'workstation' })).toBeNull();
   expect(row('build-box')).toContain('Not in repo');
   expect(detail.queryByText('wrong-tool')).toBeNull();
   expect(daemon.sent('assignment')).toHaveLength(0);
