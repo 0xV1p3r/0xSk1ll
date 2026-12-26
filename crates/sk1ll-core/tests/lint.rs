@@ -244,6 +244,7 @@ fn a_damaged_repo_is_linted_whole() {
     let f = Fixture::new();
     f.repo.write("sk1ll.toml", "[import.web]\nsource = \n");
     f.repo.write("sk1ll.lock", "skills = 1\n");
+    f.repo.write("tags.toml", "[tags]\na = 'docs'\n");
     f.repo.skill(Skill::new("a").id("same"));
     f.repo.skill(Skill::new("b").id("same"));
     f.repo.skill(skill("c").body("[x](gone.md)"));
@@ -262,6 +263,7 @@ fn a_damaged_repo_is_linted_whole() {
             "error stranded-rename personal/.sk1ll-stage-rename-1-x",
             "error invalid-lock sk1ll.lock:1",
             "error invalid-manifest sk1ll.toml:2",
+            "error invalid-tags tags.toml:2",
             "error shared-item-id personal/a/.sk1ll-id",
             "error shared-item-id personal/b/.sk1ll-id",
             "error broken-link personal/c/SKILL.md:5",

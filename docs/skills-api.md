@@ -19,6 +19,7 @@ These endpoints use the Daemon's local Unix socket. Shared Rust types are in
   "path": "/home/me/skills/personal/pdf",
   "enabled_harnesses": ["claude", "codex"],
   "clashes_with_repo": false,
+  "tags": ["documents"],
   "variants": []
 }
 ```
@@ -40,6 +41,9 @@ supported content types. A Rule's frontmatter restricts it further. It is
 empty while the authoritative Assignment is unavailable and for unmanaged
 entries.
 
+`tags` is sorted. It is empty for unmanaged entries and while `tags.toml`
+doesn't parse.
+
 An unmanaged entry uses the same fields:
 
 ```json
@@ -53,6 +57,7 @@ An unmanaged entry uses the same fields:
   "path": null,
   "enabled_harnesses": [],
   "clashes_with_repo": false,
+  "tags": [],
   "variants": [
     {
       "hash": "sha256:...",
@@ -75,6 +80,32 @@ personal copy of the same name, which an interrupted Adopt left behind (see
 already has this name and no variant is resumable. When one is, only the
 resumable variants can be adopted. Repo entries always have an empty
 `variants` array and `clashes_with_repo: false`.
+
+## Search, tags, lint and explain
+
+`GET /skills/search?q=pull+request` searches file contents and returns
+`{"items": [...], "truncated": false}`. Each item has `item` (`skill:<name>`,
+`rule:<name>` or `unmanaged:<name>`), up to three `matches` and `more`, the
+number left out. A match has `path`, `line` (null when the path itself
+matches), `text` and, for an Unmanaged skill, `harness`. A query under two
+characters finds nothing; one over 200 is refused. `truncated` means the search
+stopped at its read limit. Names, descriptions and tags are the client's to
+search in the inventory. See [Search and filter](gui.md#search-and-filter) for
+how words match.
+
+`POST /items/tags` takes `{"item": "skill:pdf", "add": ["Docs"], "remove": []}`
+and returns the item's tags as saved, `{"item": "skill:pdf", "tags": ["docs"]}`.
+It edits `tags.toml` in the Draft.
+
+`GET /lint` returns `{"findings": [...], "checked": 12}`. A finding has `code`,
+`severity` (`error` or `warning`), `uncertain`, `item` (null for the repo
+itself), a repo-relative `path`, `line`, `message` and `action`.
+
+`GET /explain?item=skill:pdf&harness=claude` explains one item on this Machine;
+`harness` is optional. `assignment` is `current`, `stale` or `awaiting`. Each
+entry of `harnesses` has the `setting` and its source, `not_applicable`, the
+`placement` and `issues`, each with a `message` and an optional `action` and
+`command`.
 
 ## Tree and text
 

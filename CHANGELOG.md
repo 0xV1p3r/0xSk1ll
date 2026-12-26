@@ -15,6 +15,19 @@ break compatibility.
 
 ### Added
 
+- Library search looks inside the text files of Skills, Imports, Rules and
+  Unmanaged skills, and shows the matching lines. Filter by type, tag and
+  harness.
+- Tag Skills, Imports and Rules in the Library. Tags are kept in `tags.toml` in
+  the skills repo, follow an item through renames and forks, and reach other
+  machines once you commit and push them. Imported files stay as they are.
+- `sk1ll lint` checks skills and rules for malformed metadata, broken links and
+  missing files, and says what to do about each. The Library shows the same
+  findings.
+- `sk1ll explain <item> --harness <name>` says why an item is or isn't in a
+  harness: whether it was set or follows a default, whether it applies, where
+  it is placed and what is in the way. **Where it's used** in the Library shows
+  this for every harness on the machine.
 - The Server image is also built for arm64.
 - `sk1ll remove --force` discards an import's local edits, and clears an
   `imported/` folder that `sk1ll.toml` doesn't list.

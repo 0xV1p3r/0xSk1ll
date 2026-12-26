@@ -1863,6 +1863,8 @@ mod tests {
             (&["delete"], &["yes"]),
             (&["list"], &["json", "unmanaged"]),
             (&["repair-ids"], &[]),
+            (&["lint"], &["json", "strict"]),
+            (&["explain"], &["harness", "json"]),
             (&["status"], &[]),
             (&["sync"], &["dry-run", "force"]),
             (&["render"], &[]),

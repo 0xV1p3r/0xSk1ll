@@ -65,6 +65,8 @@ these or warn about them, so check after every `add`:
 ```sh
 sk1ll list                # skills and instruction rules
 sk1ll status              # import state and pending sync actions
+sk1ll lint                # broken links, missing files and bad metadata
+sk1ll explain <name>      # why an item is or isn't in each harness
 sk1ll update <name>       # re-fetch an import from its source into the Draft
 ```
 

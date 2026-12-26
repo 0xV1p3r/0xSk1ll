@@ -474,11 +474,7 @@ impl Files {
     /// The text of a regular file of at most [`MAX_FILE_BYTES`]; `None` for
     /// anything else.
     pub(crate) fn text(&self, path: &str) -> Result<Option<String>> {
-        let file = self.0.file(relative(path)?)?;
-        let meta = file.metadata().at(path)?;
-        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-            return Ok(None);
-        }
+        let Some(file) = self.0.regular_file(relative(path)?)? else { return Ok(None) };
         let mut bytes = Vec::new();
         file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).at(path)?;
         if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {

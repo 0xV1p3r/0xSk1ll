@@ -15,6 +15,7 @@ use crate::item_id::{item_for_path, working_inventory};
 use crate::lock::LOCK_FILE;
 use crate::manifest::{MANIFEST_FILE, Manifest};
 use crate::skill::{ID_FILE, IMPORTED_DIR, PERSONAL_DIR, frontmatter_field, split_frontmatter};
+use crate::tags::TAGS_FILE;
 use crate::{Error, IoExt, ItemRef, Result};
 
 const SKILL_MD: &str = "SKILL.md";
@@ -27,6 +28,7 @@ pub(super) fn lint(root: &Path) -> Result<LintReport> {
     }
     let mut lint = Lint { root: root.canonicalize().at(root)?, findings: Vec::new(), checked: BTreeSet::new() };
     let manifest = lint.metadata();
+    lint.tags();
     for dir in [PERSONAL_DIR, IMPORTED_DIR] {
         for (name, kind) in lint.entries(dir) {
             lint.skill(dir, &name, kind, manifest.as_ref());
@@ -161,6 +163,21 @@ impl Lint {
             }
         }
         parsed.filter(|_| problems.manifest.is_none())
+    }
+
+    /// `tags.toml`: nothing but the Library's tags depends on it.
+    fn tags(&mut self) {
+        let Err(e) = crate::tags::load(&self.root) else { return };
+        let (why, line) = one_line(&reason(&e));
+        self.push(
+            "invalid-tags",
+            Grade::Error,
+            None,
+            TAGS_FILE,
+            line,
+            format!("{TAGS_FILE} can't be read, so no item shows its tags and none can be edited: {why}"),
+            format!("Fix {TAGS_FILE}, or go back to the Baseline's with `sk1ll restore other:{TAGS_FILE}`"),
+        );
     }
 
     /// The entries of a content folder. sk1ll's staging directories are left

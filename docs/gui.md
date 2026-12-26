@@ -34,6 +34,10 @@ Search matches names, descriptions and tags as you type. From two characters on,
 
 Narrow the list by type, tag and Harness. Filters combine with the search.
 
+### Diagnostics
+
+The Library runs the same checks as [`sk1ll lint`](cli.md#check-the-repo). An item with findings has a badge with its errors, warnings or possible issues. Open the item to read each one with what to do about it, and choose its file name to open that file. **Has diagnostics** narrows the list to those items. Problems with the repo itself, or with an item too broken to be listed, are shown above the list.
+
 ### Tags
 
 Add and remove tags on a Skill, Import or Rule in its detail view. Tags are lowercase, up to 40 characters, and an item can have 20. They are saved in `tags.toml` in the skills repo, never in the item's own files, so an Import stays as its source has it. The change shows in Draft as `other:tags.toml`; commit and push it to share the tags with the Fleet. Tags stay with an item when you rename or fork it. Unmanaged skills can't be tagged until you adopt them.

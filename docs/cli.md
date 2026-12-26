@@ -56,6 +56,27 @@ Pull requires Git 2.40 or later, and 2.42 when the new Baseline changes a `.gita
 
 If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes it. Edits to paths it already updated stay as Draft on the new Baseline. While Pull is pending, `git status` shows the partially updated tree, and `sk1ll commit`, `sk1ll sync`, `sk1ll push` and `sk1ll repair-ids` refuse to run. A harness change is saved but syncs once the Pull finishes. Restoring an item a Pull is Blocked on, or that blocks a pending Pull, marks your version in recovery `changed`, so status reminds you of it. Your versions in recovery stay until you adopt or discard them. Pull's entries for the files it replaced, which hold only their committed versions, are routine copies: once the Pull is finished they are pruned after ten minutes, like sync's. One that something wrote to since (a save during the swap, a write through a file opened before the Pull), or that holds bytes or extended attributes the old commit can't give back (an edit inside an expanded `$Id$`, a mode other than checkout's, an attribute beyond its SELinux label), stays, `changed`. `sk1ll recover adopt` also keeps each file it replaces, a committed version: `sk1ll recover list` marks your version `changed` and those `unchanged`, safe to discard. `sk1ll status` counts the changed entries, apart from the edits you chose to overwrite (`sync --force`, Overwrite) or restored, which `recover list` marks `kept when you overwrote it` or `kept when you restored it` and which don't make the Machine a Conflict.
 
+## Check the repo
+
+`sk1ll lint` reads the whole skills repo, or only the items you name, and changes nothing. It also works when `sk1ll.toml` is too broken for other commands.
+
+```
+personal/pdf/SKILL.md:5: error: Skill `pdf` links to `references/forms.md`, which doesn't exist [broken-link]
+    Add the file, or fix or remove the link
+personal/pdf/SKILL.md:6: possible warning: Skill `pdf` mentions `scripts/check.py`, which is not in the skill [missing-file]
+    Add the file or fix the path; ignore this if it means a file elsewhere
+```
+
+| Kind | Examples |
+|---|---|
+| Error | `sk1ll.toml`, `sk1ll.lock` or `tags.toml` doesn't parse, two items share an Item ID, an Import's files are missing, a `SKILL.md` has no frontmatter or no `description`, a Rule's frontmatter is invalid, a link leads to a file the skill doesn't have |
+| Warning | `name` differs from the folder, a link leaves the skill's folder, a Rule links to a relative path (a Rule is placed as one file), a file is over 1 MiB |
+| Possible warning | A path in code or a shell command that isn't in the skill, frontmatter that isn't strict YAML |
+
+A possible warning is a guess, so read it before you act on it. What is wrong inside an Import's files is a warning at most, since the fix belongs upstream.
+
+`lint` exits 1 if there are errors. `--strict` also fails on warnings, but never on possible ones. Links in raw HTML and paths in code blocks that aren't marked as shell are not checked.
+
 ## Explain an assignment
 
 `sk1ll explain pdf` answers for every harness sync writes into; `--harness` picks one, which may also be turned off.
@@ -100,6 +121,7 @@ A `block` instructions file doesn't record which rules it holds, so `explain` lo
 | `repair-ids` | Give each item that shares an Item ID, or has none, a fresh one in the Draft; of items sharing one, the item that holds it in the Baseline keeps it (else the first by path) |
 | `status` | Import drift and pending sync actions |
 | `sync [--dry-run] [--force]` | Write skills and instructions into harnesses |
+| `lint [item...] [--strict]` | Check Skills, Imports and Rules for problems. See [Check the repo](#check-the-repo). `--json` prints the findings for scripts |
 | `explain <item> [--harness <name>]` | Say why an item is or isn't in each harness, and what to do about it. See [Explain an assignment](#explain-an-assignment). `--json` prints it for scripts |
 | `render <harness>` | Print the instruction files a harness would receive |
 | `harnesses [--all] [enable\|disable\|add\|remove]` | List the harnesses sync writes into and use `--all` to include disabled Harnesses and opt-in presets. The subcommands change `machine.toml` after previewing what stays in each Harness. `add <name> --preset <preset> --home <dir>` adds a [preset instance](configuration.md#several-config-directories-of-one-tool); `--copy-assignment-from <harness>` gives it that harness's Assignment before its first sync. `enable <name>` adds one found in the environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`), which `--all` lists |
