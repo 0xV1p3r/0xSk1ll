@@ -41,6 +41,7 @@ pub struct ContentEntry {
     pub clashes_with_repo: bool,
     pub variants: Vec<Variant>,
     /// The user's own tags ([`crate::tags`]), sorted. Unmanaged skills have none.
+    #[serde(default)]
     pub tags: Vec<String>,
 }
 
