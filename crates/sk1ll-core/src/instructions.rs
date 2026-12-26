@@ -76,24 +76,29 @@ pub(crate) fn discover_with(root: &Path, ids: &crate::item_id::Claims) -> Result
             let path = root.join(relative);
             let text =
                 read_optional(&path)?.ok_or_else(|| Error::Invalid(format!("{} no longer exists", path.display())))?;
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let harnesses = parse_harnesses(&text, &path)?;
-            // Prepare this while errors can still be returned, before sync writes
-            // any rules. Rendering only uses these validated source slices.
-            let (rule_frontmatter, metadata_source) =
-                split_metadata(split_frontmatter(&text).0.unwrap_or_default(), &path, &METADATA_KEYS)?;
-            Ok(Rule {
-                id: ids[relative].clone(),
-                name,
-                description: frontmatter_field(&text, "description"),
-                harnesses,
-                body: split_frontmatter(&text).1.trim().to_string(),
-                rule_frontmatter,
-                metadata_source,
-                path,
-            })
+            parse_rule(&text, path, ids[relative].clone())
         })
         .collect()
+}
+
+/// The Rule that `text`, from the file at `path`, holds.
+pub(crate) fn parse_rule(text: &str, path: PathBuf, id: Option<ItemId>) -> Result<Rule> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let harnesses = parse_harnesses(text, &path)?;
+    // Prepare this while errors can still be returned, before sync writes
+    // any rules. Rendering only uses these validated source slices.
+    let (rule_frontmatter, metadata_source) =
+        split_metadata(split_frontmatter(text).0.unwrap_or_default(), &path, &METADATA_KEYS)?;
+    Ok(Rule {
+        id,
+        name,
+        description: frontmatter_field(text, "description"),
+        harnesses,
+        body: split_frontmatter(text).1.trim().to_string(),
+        rule_frontmatter,
+        metadata_source,
+        path,
+    })
 }
 
 pub(crate) fn validate_edit(text: &str, path: &Path) -> Result<()> {
@@ -143,6 +148,15 @@ pub fn render(rules: &[&Rule]) -> Option<String> {
         let content = format!("{NOTE}\n\n{}", bodies.join("\n\n"));
         [BEGIN, END].iter().fold(content, |text, marker| text.replace(&format!("\n{marker}"), &format!("\n {marker}")))
     })
+}
+
+/// Whether `block` (a managed block's content) holds `rule` as [`render`]
+/// writes it now. The block doesn't record its rules, so one whose text
+/// changed since is not found.
+pub(crate) fn holds_rule(block: &str, rule: &Rule) -> bool {
+    let Some(alone) = render(&[rule]) else { return false };
+    let body = &alone[NOTE.len()..];
+    format!("{block}\n\n").contains(&format!("{body}\n\n"))
 }
 
 /// File name and content of a rule in the `rules` format. Frontmatter is

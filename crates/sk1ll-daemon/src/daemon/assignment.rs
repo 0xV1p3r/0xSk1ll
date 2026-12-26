@@ -165,13 +165,20 @@ impl Daemon {
     pub(super) fn preview_inputs(
         &self,
     ) -> Result<(std::collections::BTreeMap<String, sk1ll_core::Harness>, sk1ll_core::Assignment)> {
+        let (config, assignment) = self.preview_config()?;
+        Ok((config.harnesses(), assignment?))
+    }
+
+    /// [`Self::preview_inputs`] with the whole machine config, also while
+    /// there is no Assignment to go with it.
+    pub(super) fn preview_config(&self) -> Result<(sk1ll_core::MachineConfig, Result<sk1ll_core::Assignment>)> {
         let config = &self.cfg.machine_config;
         if let Some(file) = self.store.local().and(self.store.file())
             && let Some(intent) = RenameIntent::load(&self.cfg.state_dir, config, None)?
         {
-            return Ok((intent.renamed_config(config)?.harnesses(), intent.renamed_assignment(file)?));
+            return Ok((intent.renamed_config(config)?, Ok(intent.renamed_assignment(file)?)));
         }
-        Ok((sk1ll_core::MachineConfig::load(config)?.harnesses(), self.current_assignment()?))
+        Ok((sk1ll_core::MachineConfig::load(config)?, self.current_assignment()))
     }
 
     /// Under the engine mutex: makes `snap`, already saved where the
