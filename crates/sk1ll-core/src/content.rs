@@ -359,6 +359,91 @@ fn source(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &ContentQue
     }))
 }
 
+/// An item in `HEAD` that the working tree no longer lists, for reading its files.
+#[cfg(unix)]
+pub(crate) struct Absent {
+    pub(crate) item: ItemRef,
+    pub(crate) files: AbsentFiles,
+}
+
+#[cfg(unix)]
+pub(crate) enum AbsentFiles {
+    /// Only its `SKILL.md` is gone; the rest is still in this folder.
+    Disk(PathBuf),
+    /// Deleted: its regular files in `HEAD`, each with its object.
+    Head(Vec<(FileEntry, String)>),
+}
+
+/// The items [`list`] shows from `HEAD`, those not in `present`, with the
+/// files that [`tree`] and [`file`] read for them.
+#[cfg(unix)]
+pub(crate) fn absent(repo: &Repo, present: &BTreeSet<ItemRef>) -> Result<Vec<Absent>> {
+    let items: BTreeSet<ItemRef> = tracked(repo.root(), "HEAD")?
+        .iter()
+        .filter(|(path, _, _)| is_item(path))
+        .map(|(path, _, _)| ItemRef::for_path(Path::new(path)))
+        .filter(|item| !present.contains(item))
+        .collect();
+    let mut absent = Vec::new();
+    for item in items {
+        let query = ContentQuery { item: item.to_string(), hash: None, harness: None };
+        let files = match source(repo, &BTreeMap::new(), &query) {
+            Ok(Source::Disk(root)) => AbsentFiles::Disk(root),
+            Ok(Source::Head(root)) => AbsentFiles::Head(head_files(repo.root(), &root, &item)?),
+            // Linked from elsewhere: not repo content.
+            Err(Error::Invalid(_)) => continue,
+            Err(e) => return Err(e),
+        };
+        absent.push(Absent { item, files });
+    }
+    Ok(absent)
+}
+
+#[cfg(unix)]
+fn head_files(repo: &Path, root: &Path, item: &ItemRef) -> Result<Vec<(FileEntry, String)>> {
+    let base = if matches!(item, ItemRef::Rule(_)) { root.parent().unwrap() } else { root };
+    let path = root.to_str().ok_or_else(|| Error::Invalid("content path is not UTF-8".into()))?;
+    let raw = git(repo)?.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD", "--", path]).run()?;
+    let mut files = Vec::new();
+    for row in raw.split(|b| *b == 0).filter(|row| !row.is_empty()) {
+        // `<mode> <type> <oid> <size>\t<path>`
+        let Some((meta, path)) = std::str::from_utf8(row).ok().and_then(|row| row.split_once('\t')) else { continue };
+        let fields: Vec<_> = meta.split_whitespace().collect();
+        let ["100644" | "100755", _, oid, size] = fields[..] else { continue };
+        let (Ok(size), Ok(path)) = (size.parse(), Path::new(path).strip_prefix(base)) else { continue };
+        if path.components().enumerate().any(|(depth, c)| reserved_name(depth + 1, c.as_os_str())) {
+            continue;
+        }
+        let entry = FileEntry { path: path.to_string_lossy().into_owned(), kind: "file".into(), size };
+        files.push((entry, oid.to_string()));
+    }
+    Ok(files)
+}
+
+/// The text of each blob in `oids`, read by one git process; `None` for one
+/// that isn't text.
+#[cfg(unix)]
+pub(crate) fn blob_texts(repo: &Path, oids: &[&str]) -> Result<Vec<Option<String>>> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = oids.iter().flat_map(|oid| [*oid, "\n"]).collect::<String>().into_bytes();
+    let out = git(repo)?.args(["cat-file", "--batch"]).stdin(input).run()?;
+    let invalid = || Error::Invalid("unexpected output of git cat-file".into());
+    let mut rest = out.as_slice();
+    let mut texts = Vec::new();
+    for _ in oids {
+        // `<oid> blob <size>`, a line end, the content and another line end.
+        let end = rest.iter().position(|b| *b == b'\n').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&rest[..end]).map_err(|_| invalid())?;
+        let size = header.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok()).ok_or_else(invalid)?;
+        let content = rest.get(end + 1..end + 1 + size).ok_or_else(invalid)?;
+        texts.push(std::str::from_utf8(content).ok().filter(|text| !text.contains('\0')).map(String::from));
+        rest = rest.get(end + size + 2..).ok_or_else(invalid)?;
+    }
+    Ok(texts)
+}
+
 fn is_sidecar(name: &std::ffi::OsStr) -> bool {
     name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(crate::skill::ID_FILE))
 }

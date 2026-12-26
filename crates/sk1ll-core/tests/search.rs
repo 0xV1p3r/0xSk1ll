@@ -102,3 +102,39 @@ fn nothing_outside_an_item_is_searched() {
     symlink(tmp.join("outside"), repo.personal_dir().join("linked")).unwrap();
     assert!(found(&repo, "needle").is_empty());
 }
+
+#[test]
+fn items_deleted_in_the_draft_are_searched_as_last_committed() {
+    let m = sk1ll_testkit::Machine::new();
+    let _home = m.home.enter();
+    m.repo.skill(sk1ll_testkit::Skill::new("pdf").id("pdf-id").description(Some("Fill forms")).body("Old needle."));
+    m.repo.write("personal/pdf/references/fonts.md", "embed fonts\n");
+    m.repo.write("personal/pdf/binary", "needle\0");
+    m.repo.rule(sk1ll_testkit::Rule::new("style").id("style-id").body("A needle."));
+    m.repo.skill(sk1ll_testkit::Skill::new("half").id("half-id").body("Needle."));
+    m.repo.write("personal/half/notes.md", "needle in the Baseline\n");
+    m.repo.write("tags.toml", "[tags]\npdf-id = [\"office\"]\n");
+    m.repo.commit_all("items");
+    let repo = m.repo.open();
+    let before = found(&repo, "needle");
+    assert_eq!(before.len(), 4, "{before:?}");
+
+    fs::remove_dir_all(m.repo.root().join("personal/pdf")).unwrap();
+    fs::remove_file(m.repo.root().join("instructions/style.md")).unwrap();
+    // Without its SKILL.md alone, an item's other files are still the Draft's.
+    fs::remove_file(m.repo.root().join("personal/half/SKILL.md")).unwrap();
+    m.repo.write("personal/half/notes.md", "needle in the Draft\n");
+    let mut after = found(&repo, "needle");
+    after.sort();
+    let mut expected: Vec<_> = before.into_iter().filter(|line| !line.starts_with("skill:half")).collect();
+    expected.push("skill:half notes.md:1 needle in the Draft".into());
+    expected.sort();
+    assert_eq!(after, expected);
+    // The description and the tags count as they do for any other item.
+    for query in ["forms embed", "office embed"] {
+        assert_eq!(found(&repo, query), ["skill:pdf references/fonts.md:1 embed fonts"], "{query}");
+    }
+    // Once the deletion is committed the Library has no such item.
+    m.repo.commit_all("delete");
+    assert!(found(&repo, "embed").is_empty());
+}

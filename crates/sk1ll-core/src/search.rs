@@ -55,8 +55,8 @@ pub struct FileMatch {
     pub harness: Option<String>,
 }
 
-/// Searches the working tree's Skills, Imports and Rules, then the
-/// Unmanaged skills in `harnesses`. Case is ignored, and an item matches when
+/// Searches the working tree's Skills, Imports and Rules, those deleted in
+/// the Draft as `HEAD` has them, then the Unmanaged skills in `harnesses`. Case is ignored, and an item matches when
 /// one of its files (or a file's path) has every word of the query that its
 /// name, description and tags lack; when they lack none, every word. Binary
 /// files and those over [`MAX_FILE_BYTES`] are skipped, and so are symlinks
@@ -85,6 +85,13 @@ pub fn search(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &Search
     for rule in &rules {
         let known = [&*rule.name, rule.description.as_deref().unwrap_or_default(), &tags(rule.id.as_ref())].join(" ");
         search.repo_item(repo, format!("rule:{}", rule.name), &known, &rule.path, true);
+    }
+    #[cfg(unix)]
+    {
+        use crate::ItemRef;
+        let present = skills.iter().map(|skill| ItemRef::Skill(skill.name.clone()));
+        let present = present.chain(rules.iter().map(|rule| ItemRef::Rule(rule.name.clone()))).collect();
+        search.absent(repo, &present, tags)?;
     }
     // Harness content may be unreadable; the repo's matches still count.
     let mut found = unmanaged::locate(repo, harnesses).unwrap_or_default();
@@ -133,18 +140,77 @@ impl Search {
         }
     }
 
+    /// The items gone from the working tree but still in `HEAD`.
+    #[cfg(unix)]
+    fn absent(
+        &mut self,
+        repo: &Repo,
+        present: &std::collections::BTreeSet<crate::ItemRef>,
+        tags: impl Fn(Option<&crate::ItemId>) -> String,
+    ) -> Result<()> {
+        use crate::content::{AbsentFiles, absent, blob_texts, item_ids_at};
+        let absent = absent(repo, present)?;
+        if absent.is_empty() {
+            return Ok(());
+        }
+        // Only for their tags: IDs that clash leave the content searchable.
+        let ids = item_ids_at(repo.root(), "HEAD").unwrap_or_default();
+        for entry in absent {
+            let rule = matches!(entry.item, crate::ItemRef::Rule(_));
+            let mut known = [entry.item.name(), &tags(ids.get(&entry.item).and_then(Option::as_ref))].join(" ");
+            let matches = match entry.files {
+                AbsentFiles::Disk(root) => self.item(&known, &root, rule),
+                AbsentFiles::Head(mut files) => {
+                    // The order and the limits of `scan`, which reads them.
+                    files.sort_by_key(|(file, _)| file.path != "SKILL.md");
+                    let mut left = self.budget;
+                    let wanted: Vec<_> = files
+                        .iter()
+                        .filter(|(file, _)| {
+                            let fits = file.size <= MAX_FILE_BYTES && file.size <= left;
+                            left -= if fits { file.size } else { 0 };
+                            fits
+                        })
+                        .collect();
+                    let oids: Vec<_> = wanted.iter().map(|(_, oid)| oid.as_str()).collect();
+                    let paths = wanted.iter().map(|(file, _)| file.path.clone());
+                    let mut texts: BTreeMap<_, _> = paths.zip(blob_texts(repo.root(), &oids)?).collect();
+                    let main = files.first().and_then(|(file, _)| texts.get(&file.path)).and_then(Option::as_deref);
+                    if let Some(description) = main.and_then(|t| crate::skill::frontmatter_field(t, "description")) {
+                        known = format!("{known} {description}");
+                    }
+                    let files = files.into_iter().map(|(file, _)| file).collect();
+                    self.scan(&known, files, rule, |path| texts.remove(path).flatten())
+                }
+            };
+            self.found(entry.item.to_string(), matches);
+        }
+        Ok(())
+    }
+
     /// The matches in the files of the item at `root`; `known` is what the
     /// Library already matches it by.
     #[cfg(unix)]
     fn item(&mut self, known: &str, root: &Path, rule: bool) -> Vec<FileMatch> {
+        let Ok(files) = crate::content::Files::open(root, rule) else { return Vec::new() };
+        let Ok(tree) = files.tree() else { return Vec::new() };
+        self.scan(known, tree, rule, |path| files.text(path).ok().flatten())
+    }
+
+    #[cfg(unix)]
+    fn scan(
+        &mut self,
+        known: &str,
+        mut tree: Vec<crate::content::FileEntry>,
+        rule: bool,
+        mut read: impl FnMut(&str) -> Option<String>,
+    ) -> Vec<FileMatch> {
         let known = plain(known);
         let mut words: Vec<_> = self.words.iter().filter(|word| !known.contains(&plain(word))).cloned().collect();
         if words.is_empty() {
             words = self.words.clone();
         }
         let mut matches = Vec::new();
-        let Ok(files) = crate::content::Files::open(root, rule) else { return matches };
-        let Ok(mut tree) = files.tree() else { return matches };
         tree.retain(|file| file.kind == "file");
         tree.sort_by_key(|file| file.path != "SKILL.md");
         for file in tree {
@@ -161,7 +227,7 @@ impl Search {
                 continue;
             }
             self.budget -= file.size;
-            if let Ok(Some(text)) = files.text(&file.path) {
+            if let Some(text) = read(&file.path) {
                 matches.extend(lines(&text, &words, &file.path));
             }
         }
@@ -173,6 +239,15 @@ impl Search {
         self.results.truncated = true;
         Vec::new()
     }
+}
+
+/// Whether an item's name, description and tags, given as `known`, have
+/// every word of `query`: a match without looking into its files.
+pub fn matches_known(query: &str, known: &str) -> bool {
+    let known = plain(known);
+    let query = plain(query);
+    let mut words = query.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|word| known.contains(word))
 }
 
 /// `text` as the Library compares names: `code-review` is `code review`.
