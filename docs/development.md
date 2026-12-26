@@ -69,7 +69,7 @@ The automated tests don't drive the desktop app. Test interactive GUI flows by h
 
 Time sync planning with `cargo test -p sk1ll-core sync_plan_no_change -- --ignored --nocapture`.
 
-CI (`.github/workflows/ci.yml`) runs the same checks on Linux, plus `scripts/check-version.sh` and `gh actions-lock --verify`.
+CI (`.github/workflows/ci.yml`) runs the same checks on Linux, plus `scripts/check-version.sh` and `gh actions-lock --verify`. The one difference is the dev fleet test: a PR always runs its Ctrl-C and command exit cases, but the SIGTERM and TERM-resistant hook cases only when it touches a path listed in the `Dev fleet` step (the dev fleet script and test, process lifecycle and git code, workflows, dependencies). Pushes to `main` and local runs always run all four.
 
 ## Workflow actions
 

@@ -56,7 +56,7 @@ test-home *args:
 test-daemon:
     HOME=$(mktemp -d) cargo test -p sk1ll-daemon --all-features --locked
 
-# The isolated dev fleet end to end (CI: Dev fleet)
+# The isolated dev fleet end to end, all cases (CI: Dev fleet, which skips the slow ones on unrelated PRs)
 test-fleet:
     cargo build -p sk1ll-server -p sk1ll-daemon --locked
     python3 crates/sk1ll-gui/tests/test_dev_fleet.py

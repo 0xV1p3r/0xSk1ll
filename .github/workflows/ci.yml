@@ -23,6 +23,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2 # the Dev fleet step diffs a PR's merge commit against its base
       - name: Install system packages
         run: |
           sudo apt-get update
@@ -68,8 +69,33 @@ jobs:
       # differently from --workspace; prebuild so the test's startup deadline
       # does not absorb a cold compile.
       - run: cargo build -p sk1ll-server -p sk1ll-daemon --locked
+      # Every PR runs the Ctrl-C and command exit tests. The SIGTERM and
+      # TERM-resistant hook tests also run on main, and on PRs that touch what
+      # they exercise. If the diff fails, everything runs.
       - name: Dev fleet
-        run: python3 crates/sk1ll-gui/tests/test_dev_fleet.py
+        run: |
+          full_paths=(
+            .github/workflows
+            scripts/dev-fleet.sh
+            crates/sk1ll-gui/tests
+            crates/sk1ll-core/src/git
+            crates/sk1ll-daemon/src/{main,lib,lifecycle,service}.rs
+            crates/sk1ll-server/src/{main,lib,git}.rs
+            Cargo.toml
+            Cargo.lock
+            rust-toolchain.toml
+          )
+          # A path that was moved must be updated here, not silently stop matching.
+          git ls-files --error-unmatch -- "${full_paths[@]}" > /dev/null
+          tests=()
+          if [[ $GITHUB_EVENT_NAME == pull_request ]] && git diff --quiet HEAD^1 HEAD -- "${full_paths[@]}"; then
+            tests=(
+              DevelopmentFleet.test_start_and_ctrl_c_cleans_sessions
+              DevelopmentFleet.test_command_exit_cleans_sessions
+            )
+          fi
+          echo "Dev fleet tests: ${tests[*]:-all}"
+          python3 crates/sk1ll-gui/tests/test_dev_fleet.py "${tests[@]}"
 
   audit:
     # Known vulnerabilities in what is locked. A job of its own: a new
