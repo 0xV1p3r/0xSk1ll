@@ -2,8 +2,8 @@
 // Screenshots of the GUI against the dev mock Daemon (`?mock=<scenario>`, crates/sk1ll-gui/ui/src/dev/mock.ts)
 // in light and dark mode, with headless Chrome. Starts Vite on a free port, so parallel worktrees don't collide.
 // Usage: node scripts/shots.mjs [--out DIR] [scenario ...]
-import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { resolve } from "node:path";
 
@@ -36,18 +36,68 @@ for (let i = 0; ; i++) {
   await new Promise((r) => setTimeout(r, 200));
 }
 
+// Drives Chrome over CDP: `--screenshot --window-size` counts the browser toolbar in the window height,
+// so the page is laid out shorter than the image and leaves a blank band at the bottom.
+async function shoot(url, pref, file) {
+  const proc = spawn(chrome, [
+    "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
+    `--user-data-dir=${resolve(out, ".chrome-profile")}`,
+    `--blink-settings=preferredColorScheme=${pref}`,
+    "--remote-debugging-port=0", "about:blank",
+  ], { stdio: ["ignore", "ignore", "pipe"] });
+  const exited = new Promise((res) => proc.once("close", res));
+  let ws, timer;
+  try {
+    await Promise.race([
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("timed out")), 60000); }),
+      (async () => {
+        const endpoint = await new Promise((res, rej) => {
+          let log = "";
+          proc.once("error", rej);
+          proc.once("close", (code) => rej(new Error(`Chrome exited (${code}): ${log}`)));
+          proc.stderr.on("data", (d) => { log += d; const m = log.match(/DevTools listening on (ws:\S+)\s/); if (m) res(m[1]); });
+        });
+        const targets = await (await fetch(`http://${new URL(endpoint).host}/json/list`)).json();
+        ws = new WebSocket(targets.find((t) => t.type === "page").webSocketDebuggerUrl);
+        await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("CDP connection failed")); });
+        const pending = new Map();
+        let id = 0, settled;
+        const idle = new Promise((res) => { settled = res; });
+        ws.onmessage = ({ data }) => {
+          const msg = JSON.parse(data);
+          if (msg.method === "Emulation.virtualTimeBudgetExpired") settled();
+          const call = pending.get(msg.id);
+          if (!call) return;
+          pending.delete(msg.id);
+          if (msg.error) call.rej(new Error(msg.error.message)); else call.res(msg.result);
+        };
+        const send = (method, params = {}) => new Promise((res, rej) => {
+          pending.set(++id, { res, rej });
+          ws.send(JSON.stringify({ id, method, params }));
+        });
+        await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        const { errorText } = await send("Page.navigate", { url });
+        if (errorText) throw new Error(errorText);
+        await send("Emulation.setVirtualTimePolicy", { policy: "pauseIfNetworkFetchesPending", budget: 4000 });
+        await idle;
+        const { data } = await send("Page.captureScreenshot", { format: "png" });
+        writeFileSync(file, Buffer.from(data, "base64"));
+      })(),
+    ]);
+  } finally {
+    clearTimeout(timer);
+    ws?.close();
+    proc.kill();
+    await exited; // the next shot reuses the profile
+  }
+}
+
 let failed = 0;
 for (const scenario of scenarios) {
   for (const [theme, pref] of [["light", 1], ["dark", 0]]) {
     const file = resolve(out, `${scenario}-${theme}.png`);
     try {
-      execFileSync(chrome, [
-        "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
-        `--user-data-dir=${resolve(out, ".chrome-profile")}`,
-        `--blink-settings=preferredColorScheme=${pref}`,
-        "--window-size=1440,900", "--virtual-time-budget=4000",
-        `--screenshot=${file}`, `${base}?mock=${encodeURIComponent(scenario)}`,
-      ], { stdio: "ignore", timeout: 60000 });
+      await shoot(`${base}?mock=${encodeURIComponent(scenario)}`, pref, file);
       console.log(`shot  ${file}`);
     } catch (e) {
       console.error(`FAIL  ${scenario} ${theme}: ${e.message}`); failed++;
