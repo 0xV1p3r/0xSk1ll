@@ -8,6 +8,7 @@ The repo lives in `~/.local/share/sk1ll/repo` (`$XDG_DATA_HOME/sk1ll/repo`) unle
 ~/.local/share/sk1ll/repo/
   sk1ll.toml                 # import sources
   sk1ll.lock                 # pinned commit and content hash per import
+  tags.toml                  # tags you gave items in the app, by Item ID
   personal/<name>/SKILL.md   # your skills
   imported/<name>/...        # vendored imports; review updates with git diff
   instructions/<name>.md     # one rule per file, rendered in file-name order

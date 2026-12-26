@@ -23,6 +23,14 @@ _Avoid_: Fragment, instruction (when meaning a single file)
 The stable identifier of a personal skill, Rule or Import, always explicit: it is never derived from the item's name. Assignment toggles follow it through renames. sk1ll writes a fresh one, as a Draft change, to an item that lacks one; until then the item has no toggle and follows the defaults.
 _Avoid_: UUID, key
 
+**Tag**:
+A label the user gives a Skill, Import or Rule to find it in the Library. Tags are kept by Item ID in `tags.toml`, not in the item, and are part of the Draft like any other file.
+_Avoid_: Label, category
+
+**Finding**:
+One problem `sk1ll lint` or the Library reports in a Skill or Rule: an error, or a warning. It is **uncertain** when the text may mean something else, such as a path that is only an example.
+_Avoid_: Diagnostic, issue
+
 ## Where content goes
 
 **Machine**:

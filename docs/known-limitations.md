@@ -341,6 +341,15 @@ platforms containment uses best-effort canonical-path checks. A concurrent
 ancestor-directory symlink replacement can redirect a read or listing after
 that check. Avoid browsing content being changed by an untrusted process there.
 
+Content search is off on those systems and says its results are incomplete.
+
+## Tags edited on two Machines
+
+All tags are in one file, `tags.toml`. If two Machines change tags before
+either pulls, the second one's Pull is Blocked on `other:tags.toml`, even when
+they tagged different items. Keep mine keeps the whole file, so the other
+Machine's tag changes have to be added again. A deleted item's tags stay in the file.
+
 ## Import checks reach whatever the server can reach
 
 The server checks each import's upstream with `git ls-remote`. The source
