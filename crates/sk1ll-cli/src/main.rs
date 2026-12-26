@@ -43,7 +43,9 @@ mod fleet;
 mod harnesses;
 mod lint;
 mod release_check;
+mod search;
 mod setup;
+mod tag;
 
 #[derive(Parser)]
 #[command(
@@ -95,6 +97,10 @@ enum Cmd {
     Lint(lint::LintArgs),
     /// Explain why an item is, or isn't, in this Machine's harnesses
     Explain(explain::ExplainArgs),
+    /// Search names, descriptions, tags and file contents of the repo's items and Unmanaged skills
+    Search(search::SearchArgs),
+    /// List, add or remove the tags of a Skill, Import or Rule, in the Draft
+    Tag(tag::TagArgs),
     /// Open a personal Skill or Rule in $VISUAL or $EDITOR
     Edit { name: String },
     /// Import a skill from a link (GitHub repo, folder or file), github:owner/repo, git URL or local path
@@ -395,13 +401,14 @@ impl Cmd {
                 | Self::List { .. }
                 | Self::Lint(_)
                 | Self::Explain(_)
+                | Self::Search(_)
                 | Self::Diff { .. }
                 | Self::Edit { .. }
                 | Self::Harnesses { command: None, .. }
                 | Self::Draft
                 | Self::Conflicts
                 | Self::Recover { command: RecoverCmd::List { .. } }
-        )
+        ) || matches!(self, Self::Tag(args) if args.only_lists())
     }
 
     /// Works on a repo whose configuration is damaged: it needs only git
@@ -599,6 +606,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Lint(args) => lint::run(s, args)?,
         Cmd::Explain(args) => explain::run(s, args)?,
+        Cmd::Search(args) => search::run(s, args)?,
+        Cmd::Tag(args) => tag::run(s, args)?,
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
             let conflicts = s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;
