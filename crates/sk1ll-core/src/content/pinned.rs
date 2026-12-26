@@ -8,7 +8,7 @@ use std::os::unix::ffi::OsStrExt;
 
 use crate::placement::{DIRECTORY, open_directory};
 
-pub(super) struct Item {
+pub(crate) struct Item {
     directory: OwnedFd,
     rule: Option<OsString>,
     path: PathBuf,
@@ -19,7 +19,7 @@ fn open_at(dir: &OwnedFd, name: &std::ffi::OsStr, flags: OFlags, path: &Path) ->
 }
 
 impl Item {
-    pub(super) fn open(path: &Path, rule: bool) -> Result<Self> {
+    pub(crate) fn open(path: &Path, rule: bool) -> Result<Self> {
         let base = if rule { path.parent().unwrap() } else { path };
         let directory = open_directory(base, false).at(path)?;
         Ok(Self { directory, rule: rule.then(|| path.file_name().unwrap().to_owned()), path: path.into() })
@@ -28,6 +28,19 @@ impl Item {
     pub(super) fn file(&self, relative: &Path) -> Result<fs::File> {
         let (directory, name) = self.parent(relative)?;
         self.open_file(&directory, &name)
+    }
+
+    /// The regular file at `relative`, `None` if anything else is there: a
+    /// FIFO or a device is not even opened.
+    pub(crate) fn regular_file(&self, relative: &Path) -> Result<Option<fs::File>> {
+        let (directory, name) = self.parent(relative)?;
+        let meta =
+            fd::statat(&directory, &name, AtFlags::SYMLINK_NOFOLLOW).map_err(std::io::Error::from).at(&self.path)?;
+        if FileType::from_raw_mode(meta.st_mode) != FileType::RegularFile {
+            return Ok(None);
+        }
+        let file = self.open_file(&directory, &name)?;
+        Ok(file.metadata().at(&self.path)?.is_file().then_some(file))
     }
 
     fn open_file(&self, directory: &OwnedFd, name: &std::ffi::OsStr) -> Result<fs::File> {
@@ -97,7 +110,7 @@ impl Item {
         Err(Error::Invalid("invalid file path".into()))
     }
 
-    pub(super) fn tree(&self) -> Result<Vec<FileEntry>> {
+    pub(crate) fn tree(&self) -> Result<Vec<FileEntry>> {
         let mut result = Vec::new();
         if let Some(name) = &self.rule {
             self.entry(&self.directory, name, Path::new(name), &mut result)?;

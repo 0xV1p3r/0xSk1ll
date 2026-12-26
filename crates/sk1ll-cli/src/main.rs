@@ -404,9 +404,18 @@ impl Cmd {
         )
     }
 
-    /// Works on a repo whose configuration is damaged: it needs only git.
+    /// Works on a repo whose configuration is damaged: it needs only git
+    /// (`lint` not even that).
     fn git_only(&self) -> bool {
-        matches!(self, Self::Draft | Self::Diff { .. } | Self::Restore { .. } | Self::Commit { .. } | Self::Pull { .. })
+        matches!(
+            self,
+            Self::Lint(_)
+                | Self::Draft
+                | Self::Diff { .. }
+                | Self::Restore { .. }
+                | Self::Commit { .. }
+                | Self::Pull { .. }
+        )
     }
 }
 

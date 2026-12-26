@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(unix))]
 use walkdir::WalkDir;
 #[cfg(unix)]
-mod pinned;
+pub(crate) mod pinned;
 
 use crate::git::Git;
 use crate::sync::unmanaged::{self, Variant};
