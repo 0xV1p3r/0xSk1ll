@@ -38,8 +38,10 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::write_output(std::io::stderr().lock(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+mod explain;
 mod fleet;
 mod harnesses;
+mod lint;
 mod release_check;
 mod setup;
 
@@ -89,6 +91,10 @@ enum Cmd {
         #[arg(long, conflicts_with = "unmanaged")]
         json: bool,
     },
+    /// Check Skills, Imports and Rules for malformed metadata, broken references and missing files
+    Lint(lint::LintArgs),
+    /// Explain why an item is, or isn't, in this Machine's harnesses
+    Explain(explain::ExplainArgs),
     /// Open a personal Skill or Rule in $VISUAL or $EDITOR
     Edit { name: String },
     /// Import a skill from a link (GitHub repo, folder or file), github:owner/repo, git URL or local path
@@ -387,6 +393,8 @@ impl Cmd {
                 | Self::Render { .. }
                 | Self::Sync { dry_run: true, .. }
                 | Self::List { .. }
+                | Self::Lint(_)
+                | Self::Explain(_)
                 | Self::Diff { .. }
                 | Self::Edit { .. }
                 | Self::Harnesses { command: None, .. }
@@ -580,6 +588,8 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
 fn command(s: &Session, cmd: Cmd) -> Result<()> {
     let c = &s.client;
     match cmd {
+        Cmd::Lint(args) => lint::run(s, args)?,
+        Cmd::Explain(args) => explain::run(s, args)?,
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
             let conflicts = s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;

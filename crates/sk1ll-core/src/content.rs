@@ -40,6 +40,8 @@ pub struct ContentEntry {
     pub enabled_harnesses: Vec<String>,
     pub clashes_with_repo: bool,
     pub variants: Vec<Variant>,
+    /// The user's own tags ([`crate::tags`]), sorted. Unmanaged skills have none.
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -163,6 +165,7 @@ pub fn list(
                 enabled_harnesses: Vec::new(),
                 clashes_with_repo: false,
                 variants: Vec::new(),
+                tags: Vec::new(),
             },
         );
     };
@@ -229,6 +232,7 @@ pub fn list(
                 enabled_harnesses: Vec::new(),
                 clashes_with_repo: false,
                 variants: Vec::new(),
+                tags: Vec::new(),
             },
         );
     }
@@ -269,6 +273,7 @@ pub fn list(
             enabled_harnesses: Vec::new(),
             clashes_with_repo: skill.clashes_with_repo,
             variants: skill.variants,
+            tags: Vec::new(),
         });
     }
     Ok(entries)

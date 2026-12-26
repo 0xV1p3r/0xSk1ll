@@ -99,12 +99,12 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       const [kind, name] = item.item.split(':');
       return { name, item: item.item, id: item.id, type: kind === 'rule' ? 'rule' : 'personal', description: item.description,
         draft: item.draft, in_baseline: item.in_baseline, path: `${status.repo}/${kind === 'rule' ? `instructions/${name}.md` : `personal/${name}`}`,
-        enabled_harnesses: ['claude', 'codex'], clashes_with_repo: false, variants: [] };
+        enabled_harnesses: ['claude', 'codex'], clashes_with_repo: false, tags: [], variants: [] };
     }),
     { name: 'pdf', item: 'skill:pdf', id: 'id-pdf', type: 'import', description: 'Work with PDFs.', draft: null, in_baseline: true,
-      path: `${status.repo}/imported/pdf`, enabled_harnesses: ['claude'], clashes_with_repo: false, variants: [] },
+      path: `${status.repo}/imported/pdf`, enabled_harnesses: ['claude'], clashes_with_repo: false, tags: [], variants: [] },
     { name: 'notes', item: null, id: null, type: 'unmanaged', description: 'Collect notes.', draft: null, in_baseline: false,
-      path: null, enabled_harnesses: [], clashes_with_repo: false, variants: [
+      path: null, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [
         { hash: 'sha256:one', description: 'Collect notes.', locations: [{ harness: 'claude', path: '/home/dev/.claude/skills/notes' }] },
         { hash: 'sha256:two', description: 'Collect detailed notes.', locations: [{ harness: 'codex', path: '/home/dev/.codex/skills/notes' }] },
       ] },
@@ -362,7 +362,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (content.some(e => e.item === item)) return Promise.reject({ message: 'Name is taken' });
         const path = r.kind === 'skill' ? `personal/${r.name}/SKILL.md` : `instructions/${r.name}.md`;
         const id = newId();
-        content.push({ name: r.name, item, id, type: r.kind === 'skill' ? 'personal' : 'rule', description: r.description ?? null, draft: 'added', in_baseline: false, path: `${status.repo}/${path}`, enabled_harnesses: [], clashes_with_repo: false, variants: [] });
+        content.push({ name: r.name, item, id, type: r.kind === 'skill' ? 'personal' : 'rule', description: r.description ?? null, draft: 'added', in_baseline: false, path: `${status.repo}/${path}`, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [] });
         items.push({ item, id, in_baseline: false, draft: 'added', unpushed: false, description: r.description ?? null });
         draft.push({ item, change: 'added', paths: [path], fingerprint: `created-${r.name}` }); local.drafts.push(item);
         return delay(undefined);
@@ -715,7 +715,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           return Promise.reject({ message: 'Import name already exists', status: 409, unreachable: false });
         imports.imports.push({ name: request.name, source: request.source, ref: request.ref, path: request.path, locked: request.commit ?? 'c0ffee1234567890', state: 'clean' });
         const id = newId();
-        content.push({ name: request.name, item: `skill:${request.name}`, id, type: 'import', description: null, draft: 'added', in_baseline: false, path: `${status.repo}/imported/${request.name}`, enabled_harnesses: [], clashes_with_repo: false, variants: [] });
+        content.push({ name: request.name, item: `skill:${request.name}`, id, type: 'import', description: null, draft: 'added', in_baseline: false, path: `${status.repo}/imported/${request.name}`, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [] });
         items.push({ item: `skill:${request.name}`, id, in_baseline: false, draft: 'added', unpushed: false, description: null });
         draft.push({ item: `skill:${request.name}`, change: 'added', paths: [`imported/${request.name}/SKILL.md`], fingerprint: 'new' });
         return delay({ name: request.name, old_commit: null, new_commit: 'c0ffee1234567890', changed: true });

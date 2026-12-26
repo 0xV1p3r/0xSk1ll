@@ -75,6 +75,7 @@ use crate::{Config, MachineLock};
 mod adopt;
 mod assignment;
 mod content;
+mod explain;
 mod harness_rename;
 mod harnesses;
 mod import;

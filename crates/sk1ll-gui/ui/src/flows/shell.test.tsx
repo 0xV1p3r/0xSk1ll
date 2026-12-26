@@ -252,7 +252,7 @@ it('refreshes what each Daemon notification touches and leaves the rest alone', 
   };
   // A Draft change can add an Import, so the Library and Imports reload; the Fleet doesn't.
   daemon.content.push({ name: 'triage', item: 'skill:triage', id: 'id-triage', type: 'personal', description: null, draft: 'added', in_baseline: false,
-    path: `${daemon.status.repo}/personal/triage`, enabled_harnesses: [], clashes_with_repo: false, variants: [] });
+    path: `${daemon.status.repo}/personal/triage`, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [] });
   await refreshed('draft', ['skills', 'imports']);
   expect(await screen.findByRole('row', { name: /^View Personal triage/ })).toBeTruthy();
   // Fleet changes never reload what is open in the Library.
