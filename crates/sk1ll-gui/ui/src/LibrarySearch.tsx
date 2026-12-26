@@ -13,7 +13,7 @@ export const typeLabels: Record<ContentType, string> = { personal: 'Personal', i
 const debounceMs = 200, minimumLength = 2;
 type Answer = { query: string; results?: SearchResults; error?: string };
 /** What the files hold for `search`. The answer names its query, so nothing shows under a search it doesn't belong to. */
-export function useContentSearch(search: string, revision: number) {
+export function useContentSearch(search: string, revision: string) {
   const typed = search.trim();
   const query = [...typed].length >= minimumLength ? typed : '';
   const [settled, setSettled] = useState(query);

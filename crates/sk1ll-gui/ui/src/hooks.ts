@@ -3,7 +3,7 @@ import { errorMessage } from './api';
 import { toast } from './toast';
 
 const replace = <T,>(_previous: T | undefined, next: T) => next;
-export function useResource<T>(load: () => Promise<T>, revision: number, merge = replace<T>, enabled = true) {
+export function useResource<T>(load: () => Promise<T>, revision: number | string, merge = replace<T>, enabled = true) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);

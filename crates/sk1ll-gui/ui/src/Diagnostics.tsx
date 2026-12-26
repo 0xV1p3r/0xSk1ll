@@ -1,6 +1,8 @@
 import { ChevronDown, CircleAlert, CircleHelp, TriangleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { api } from './api';
+import { useResource } from './hooks';
 import { Notice } from './shared';
 import { plural } from './model';
 import type { ContentEntry, Finding } from './types';
@@ -63,4 +65,10 @@ export function RepoFindings({ findings }: { findings: Finding[] }) {
   return <Notice title={level === 'possible' ? 'Possible issue in the skills repo' : `${plural(findings.length, 'issue')} in the skills repo`} tone={level === 'error' ? 'destructive' : level === 'warning' ? 'warning' : 'default'}>
     <ul className="flex flex-col gap-2 text-xs">{findings.map((finding, i) => <li key={i} className="flex items-start gap-2"><FindingText finding={finding} />
       <code className="shrink-0 font-mono text-muted-foreground">{placeOf(finding.path, finding)}</code></li>)}</ul></Notice>;
+}
+
+/** All findings, for when the Library itself can't be listed: they say what to fix. */
+export function RepoDiagnostics({ revision }: { revision: number }) {
+  const lint = useResource(api.lint, revision);
+  return <RepoFindings findings={lint.data?.findings ?? []} />;
 }

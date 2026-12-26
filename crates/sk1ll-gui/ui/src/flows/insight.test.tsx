@@ -90,6 +90,13 @@ it('goes to the line of a match or finding, rendered, raw and while editing', as
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect([input.selectionStart, input.selectionEnd]).toEqual([text.indexOf('- two'), text.indexOf('- two')]);
     await user.click(detail.getByRole('button', { name: 'Cancel' }));
+    // A comment isn't rendered, so the raw text shows it.
+    await user.click(detail.getByRole('button', { name: 'Rendered' }));
+    daemon.override('skill_file', args => ({ path: (args.query as { path: string }).path, text: text.replace('second needle', '\n<!-- hidden -->\n'), fingerprint: 'g', binary: false, too_large: false, size: 1 }));
+    await notify('draft');
+    await waitFor(() => expect(detail.queryByText(/second needle/)).toBeNull());
+    await go(9);
+    await waitFor(() => expect(marked()).toEqual(['<!-- hidden -->']));
     // Another file has no such line.
     await user.click(detail.getByRole('button', { name: 'example.md' }));
     await detail.findByRole('heading', { name: 'references/example.md' });
@@ -334,4 +341,41 @@ it('tells old and missing reports of other Machines from what is known now', asy
   const none = await library({ setup: d => d.override('fleet', () => Promise.reject({ message: 'Server is down' })) });
   const { detail } = await places(none.user, 'code-review');
   expect(detail.getByText(/so other Machines are unknown/)).toBeTruthy();
+});
+
+it('searches again once an Unmanaged skill changed in its Harness', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const { daemon, user } = await library();
+  await user.type(searchBox(), 'needle');
+  daemon.override('search_skills', () => oneMatch('unmanaged:notes', 'needle'));
+  await act(() => vi.advanceTimersByTimeAsync(300));
+  await screen.findByRole('row', { name: 'Matches in notes' });
+  const searches = daemon.sent('search_skills').length;
+  await act(() => vi.advanceTimersByTimeAsync(15500));
+  expect(daemon.sent('search_skills')).toHaveLength(searches);
+  daemon.override('search_skills', () => ({ truncated: false, items: [] }));
+  daemon.content.find(entry => entry.name === 'notes')!.variants[0].hash = 'sha256:changed';
+  await act(() => vi.advanceTimersByTimeAsync(15500));
+  await waitFor(() => expect(screen.queryByRole('row', { name: 'Matches in notes' })).toBeNull());
+});
+
+it('shows what is wrong with a repo whose Library cannot be listed', async () => {
+  launch('repo-findings', { hash: '#/library', setup: daemon => daemon.override('skills', () => Promise.reject({ message: 'Bad manifest' })) });
+  expect(await screen.findByText('Bad manifest')).toBeTruthy();
+  expect(await screen.findByText('sk1ll.toml:4')).toBeTruthy();
+  expect(screen.getByText('Unknown key `harness`.', { exact: false })).toBeTruthy();
+});
+
+it('drops settings of an Assignment that is gone, and marks an answer it could not renew', async () => {
+  const { daemon, user } = await library();
+  const { detail, row } = await places(user, 'code-review');
+  expect(await row('claude')).toMatch(/On.*Placed/);
+  daemon.override('explain', () => Promise.reject({ message: 'Repo is busy' }));
+  await notify('draft');
+  expect(await detail.findByText('This is the last answer and may be out of date.')).toBeTruthy();
+  expect(await row('claude')).toMatch(/On.*Placed/);
+  daemon.status.awaiting_assignment = true;
+  await notify('status');
+  await waitFor(() => expect(detail.queryByRole('listitem', { name: 'claude' })).toBeNull());
+  expect(detail.getByText('Enabled on this Machine: Unknown')).toBeTruthy();
 });

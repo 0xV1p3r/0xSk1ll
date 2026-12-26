@@ -161,7 +161,9 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const findingsOf = (value: ContentEntry) => value.item && findings.get(value.item) || noFindings;
   // An item too broken to be listed has no row, so its findings show with the repo's.
   const unlisted = (lint.data?.findings ?? noFindings).filter(finding => !finding.item || !entries.some(value => value.item === finding.item));
-  const contents = useContentSearch(search, revision);
+  // Unmanaged skills change without a new revision; the list, which is read again now and then, tells.
+  const unmanaged = JSON.stringify(entries.flatMap(value => value.variants.map(variant => [value.name, variant.hash, variant.locations])));
+  const contents = useContentSearch(search, `${revision} ${unmanaged}`);
   const matches = new Map(contents.results?.items.map(value => [value.item, value]));
   const tags = [...new Set(entries.flatMap(value => value.tags))].sort((a, b) => a.localeCompare(b));
   const harnesses = [...new Set([...status.report.harnesses.map(harness => harness.name), ...entries.flatMap(harnessesOf)])].sort((a, b) => a.localeCompare(b));
@@ -447,7 +449,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
         <DialogDescription>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
-          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
+          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {status.awaiting_assignment ? 'Unknown' : entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
         {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} standalone={status.mode === 'standalone'} disconnected={disconnected} changed={changed} filter={filterTag} />}
       </DialogHeader>
       {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">

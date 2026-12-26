@@ -30,13 +30,14 @@ const linesIn = (text: string) => text.split('\n').length - 1;
 
 type HastNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HastNode[]; position?: { start: { line: number }; end: { line: number } } };
 const lineBlocks = new Set(['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'tr', 'blockquote', 'hr']);
-/** Marks what `line` of the Markdown was rendered to: its line of a code block, else the innermost block it is in. */
-function markLine(line: number) {
+/** Marks what `line` of the Markdown was rendered to: its line of a code block, else the innermost block it is in. A
+ * blank line marks the block above. Marks nothing for a line that isn't shown, such as an HTML comment. */
+function markLine(line: number, blank: boolean) {
   return (tree: HastNode) => {
     let block: HastNode | undefined;
     const visit = (node: HastNode) => {
-      // In document order, so the last to start by then is the innermost, or the one above a blank line.
-      if (node.position && lineBlocks.has(node.tagName ?? '') && (!block || node.position.start.line <= line)) block = node;
+      // In document order, so the last one is the innermost.
+      if (node.position && lineBlocks.has(node.tagName ?? '') && node.position.start.line <= line && (blank || node.position.end.line >= line)) block = node;
       node.children?.forEach(visit);
     };
     visit(tree);
@@ -232,7 +233,13 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     }
   }, [editing]);
   const content = useRef<HTMLDivElement>(null);
-  useEffect(() => { if (target) content.current?.querySelector('[data-target-line]')?.scrollIntoView?.({ block: 'center' }); }, [target, raw]);
+  useEffect(() => {
+    if (!target || !content.current) return;
+    const marked = content.current.querySelector('[data-target-line]');
+    if (marked) marked.scrollIntoView?.({ block: 'center' });
+    // Only the raw text has the line.
+    else setRaw(true);
+  }, [target, raw]);
   if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setEditing(false); }} />;
   if (file.too_large) return <Notice title="File too large">This file exceeds the 1 MiB preview limit.</Notice>;
   if (file.binary || file.text === null) return <Notice title="Binary file">This file has no text preview.</Notice>;
@@ -249,7 +256,7 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
       </div>
     </div>
     {!!rows.length && <section aria-label="Frontmatter" data-target-line={target && !line ? '' : undefined} className="rounded-md border bg-muted/30 p-3"><Details rows={rows} /></section>}
-    {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={line ? [[() => markLine(line)]] : []} skipHtml
+    {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={line ? [[() => markLine(line, !body.split('\n')[line - 1]?.trim())]] : []} skipHtml
       components={{ a: ({ children, href, title }) => <MarkdownLink href={href} title={title} from={file.path} links={links}>{children}</MarkdownLink>,
         img: ({ alt }) => <span>[Image: {alt || 'No description'}]</span> }}>{body}</Markdown></article>
       : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words"><RawText text={body} line={line} /></pre>}

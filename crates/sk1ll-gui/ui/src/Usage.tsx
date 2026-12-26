@@ -105,6 +105,8 @@ const Heading = ({ children }: { children: ReactNode }) => <h3 className="border
 export function Usage({ entry, item, missing, status, fleet, revision }: { entry: ContentEntry; item: string; missing: boolean; status: StatusView; fleet: Resource<FleetView>; revision: number }) {
   const [open, setOpen] = useState(false);
   const explanation = useResource(useCallback(() => api.explain({ item }), [item]), revision, undefined, open && !missing);
+  // Settings read from an Assignment this Machine no longer has say nothing about now.
+  const explained = status.awaiting_assignment && explanation.data?.assignment !== 'awaiting' ? undefined : explanation.data;
   const joined = status.mode === 'joined';
   const saved = joined && (!!fleet.error || status.connection !== 'connected');
   const here: ReportRow = { id: status.machine_id, machine: null, report: status.report };
@@ -123,7 +125,8 @@ export function Usage({ entry, item, missing, status, fleet, revision }: { entry
     {open && <>
       <Heading>This Machine · {status.machine_id}</Heading>
       {explanation.error && <div className="border-t p-2"><ErrorNotice title="Could not explain this Machine's Harnesses" error={explanation.error} /></div>}
-      {explanation.data ? <ThisMachine explanation={explanation.data} rule={entry.type === 'rule'} />
+      {explained && explanation.error && <p className="border-t px-3 py-2 text-warning-foreground">This is the last answer and may be out of date.</p>}
+      {explained ? <ThisMachine explanation={explained} rule={entry.type === 'rule'} />
         : explanation.error || missing ? <ul className="border-t">{row(here)}</ul> : <div className="border-t p-3"><Loading rows={2} /></div>}
       {joined && <>
         <Heading>Other Machines, as of their last sync</Heading>
