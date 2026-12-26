@@ -20,7 +20,9 @@ After the wizard, the Library shows a getting-started checklist: add a skill or 
 
 The app opens on **Library**. The number beside **Fleet** counts machines that are offline, blocked or in conflict.
 
-Open a skill or rule and expand **Where it’s used**. **Enabled on this Machine** shows the tools selected on this machine. **Placed at last sync** shows where each machine last matched or wrote the item. An offline machine shows its last report. **Unknown** means the machine could not confirm placement or runs an older version. **None** means the sync confirmed no placements. A tool may need a restart to pick up a file.
+Open a skill or rule and expand **Where it’s used**. For each Harness on this Machine it shows whether the item is on and whether that was set for the item or follows a default, why the item doesn't apply if it doesn't, where it is placed, and each issue with what to do about it. `sk1ll explain` [prints the same](cli.md#explain-an-assignment). If the Assignment is stale because the Server can't be reached, or hasn't arrived yet, it says so.
+
+**Other Machines** shows where each one last matched or wrote the item, and what to do if it is behind, Blocked or in Conflict. An offline machine shows its last report, marked as such. **Unknown** means the machine could not confirm placement or runs an older version. **None** means the sync confirmed no placements. A tool may need a restart to pick up a file.
 
 The baseline identifies the repository commit. Draft and unpushed badges show changes to this item. If another machine renamed it, you’ll see its name there.
 

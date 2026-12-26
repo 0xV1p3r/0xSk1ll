@@ -56,6 +56,31 @@ Pull requires Git 2.40 or later, and 2.42 when the new Baseline changes a `.gita
 
 If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes it. Edits to paths it already updated stay as Draft on the new Baseline. While Pull is pending, `git status` shows the partially updated tree, and `sk1ll commit`, `sk1ll sync`, `sk1ll push` and `sk1ll repair-ids` refuse to run. A harness change is saved but syncs once the Pull finishes. Restoring an item a Pull is Blocked on, or that blocks a pending Pull, marks your version in recovery `changed`, so status reminds you of it. Your versions in recovery stay until you adopt or discard them. Pull's entries for the files it replaced, which hold only their committed versions, are routine copies: once the Pull is finished they are pruned after ten minutes, like sync's. One that something wrote to since (a save during the swap, a write through a file opened before the Pull), or that holds bytes or extended attributes the old commit can't give back (an edit inside an expanded `$Id$`, a mode other than checkout's, an attribute beyond its SELinux label), stays, `changed`. `sk1ll recover adopt` also keeps each file it replaces, a committed version: `sk1ll recover list` marks your version `changed` and those `unchanged`, safe to discard. `sk1ll status` counts the changed entries, apart from the edits you chose to overwrite (`sync --force`, Overwrite) or restored, which `recover list` marks `kept when you overwrote it` or `kept when you restored it` and which don't make the Machine a Conflict.
 
+## Explain an assignment
+
+`sk1ll explain pdf` answers for every harness sync writes into; `--harness` picks one, which may also be turned off.
+
+```
+skill:pdf (Item ID 01MAQY0FQ6C5QDYVK7EWSRVB6G)
+
+claude
+  on: set for this item
+  placed, up to date: ~/.claude/skills/pdf (symlink)
+
+codex
+  on: the harness's default for new items
+  conflict, sync leaves it alone: ~/.codex/skills/pdf (copy)
+  ! It was edited by hand in the harness, so sync leaves ~/.codex/skills/pdf alone.
+    Adopt the edit into the repo, or force a sync, which keeps it in recovery.
+    $ sk1ll adopt codex skill:pdf
+```
+
+The first line under a harness says whether the item is on and whether that was set for this item or comes from a default. The next says where it is placed, or that it doesn't apply there, such as a rule whose `harnesses:` leaves the harness out. Each `!` is something in the way, with the command that settles it if there is one.
+
+It reads the files as they are now and changes nothing. On a Fleet Machine without a connection it starts with `STALE ASSIGNMENT`: on and off are what the Server last sent. `NO ASSIGNMENT YET` means the Server hasn't sent one, so on and off are unknown. It only knows this Machine; the app shows what other Machines last reported.
+
+A `block` instructions file doesn't record which rules it holds, so `explain` looks for the rule's text. If you edit a rule and turn it off before the next sync, it says `not placed` while the old text is still there.
+
 ## Commands
 
 | Command | What it does |
@@ -75,6 +100,7 @@ If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes
 | `repair-ids` | Give each item that shares an Item ID, or has none, a fresh one in the Draft; of items sharing one, the item that holds it in the Baseline keeps it (else the first by path) |
 | `status` | Import drift and pending sync actions |
 | `sync [--dry-run] [--force]` | Write skills and instructions into harnesses |
+| `explain <item> [--harness <name>]` | Say why an item is or isn't in each harness, and what to do about it. See [Explain an assignment](#explain-an-assignment). `--json` prints it for scripts |
 | `render <harness>` | Print the instruction files a harness would receive |
 | `harnesses [--all] [enable\|disable\|add\|remove]` | List the harnesses sync writes into and use `--all` to include disabled Harnesses and opt-in presets. The subcommands change `machine.toml` after previewing what stays in each Harness. `add <name> --preset <preset> --home <dir>` adds a [preset instance](configuration.md#several-config-directories-of-one-tool); `--copy-assignment-from <harness>` gives it that harness's Assignment before its first sync. `enable <name>` adds one found in the environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`), which `--all` lists |
 | `assign <harness> skill\|rule <name> on\|off` | Toggle a local repo item for one harness |
