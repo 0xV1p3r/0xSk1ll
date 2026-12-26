@@ -38,7 +38,7 @@ pub use types::*;
 
 /// The version of this local API. Bump it on any change an older daemon or
 /// client would misread; additive fields with serde defaults don't need one.
-pub const API_VERSION: u32 = 3;
+pub const API_VERSION: u32 = 4;
 
 /// Request header carrying the client's [`API_VERSION`]. A daemon refuses a
 /// request that names another version (426); one without it is accepted.

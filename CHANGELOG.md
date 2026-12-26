@@ -5,13 +5,15 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
-## [Unreleased]
+## [0.5.0] - 2026-12-26
 
 ### Upgrading
 
-- Upgrade `sk1ll` and the app together and restart a running daemon: requests
-  for conflicts and imports have changed, so 0.4.0 clients and daemons don't
-  fully work with these.
+- Upgrade `sk1ll` and the app together, then restart a running daemon:
+  `systemctl --user restart sk1ll-daemon`. The local API's version is now 4, so
+  the new `sk1ll` and app don't work with a 0.4.0 daemon.
+- Upgrade the Server and every Machine. They still connect across 0.4.0 and
+  0.5.0.
 
 ### Added
 
@@ -626,6 +628,7 @@ daemon and fleets; the CLI also builds elsewhere in standalone mode.
 - `--version` on every binary, `/healthz` and the app's Diagnostics name the
   release and the commit it was built from.
 
+[0.5.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.1.0...v0.2.0
