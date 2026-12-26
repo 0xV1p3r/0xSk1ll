@@ -6,6 +6,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::{ItemRef, Result};
 
+#[cfg(unix)]
+mod check;
+#[cfg(unix)]
+mod markdown;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -41,6 +46,14 @@ pub struct LintReport {
 }
 
 /// Lints the repo at `root`, which may be too damaged for [`crate::Repo::open`].
-pub fn lint(_root: &Path) -> Result<LintReport> {
-    Err(crate::Error::Invalid("not implemented".into()))
+/// A problem with one item is a finding, never an error, so it doesn't hide
+/// what is wrong with the others.
+pub fn lint(root: &Path) -> Result<LintReport> {
+    #[cfg(unix)]
+    return check::lint(root);
+    #[cfg(not(unix))]
+    {
+        let _ = root;
+        Err(crate::Error::Invalid("linting is unavailable on this platform".into()))
+    }
 }
