@@ -11,6 +11,7 @@ pub mod config_file;
 pub mod content;
 pub mod draft;
 pub mod engine;
+pub mod explain;
 #[cfg(any(test, feature = "failpoints"))]
 pub mod failpoints;
 pub mod git;
@@ -20,6 +21,7 @@ pub mod hash;
 pub mod imports;
 pub mod instructions;
 pub mod item_id;
+pub mod lint;
 pub mod lock;
 pub mod machine;
 pub mod manifest;
@@ -29,9 +31,11 @@ pub mod real_path;
 pub mod recovery;
 pub mod redact;
 pub mod repo;
+pub mod search;
 pub mod skill;
 pub mod source;
 pub mod sync;
+pub mod tags;
 
 use std::path::{Path, PathBuf};
 

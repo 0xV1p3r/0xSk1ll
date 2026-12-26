@@ -21,7 +21,8 @@ import { Draft, type DraftSession, type DraftTarget } from './Draft';
 import { Conflicts } from './Conflicts';
 import { Imports } from './Imports';
 import { Log } from './Log';
-import { Skills, type LibrarySession, type SkillsHandoff } from './Skills';
+import { Skills, newLibrarySession, type SkillsHandoff } from './Skills';
+import { RepoDiagnostics } from './Diagnostics';
 import { canLeaveFile, type FileEditState } from './SkillFile';
 import { dialogBusy, useResource } from './hooks';
 import { allTopics, eventTopics, type Topic } from './invalidation';
@@ -132,7 +133,7 @@ export function App() {
     try { localStorage.setItem(sidebarKey, String(open)); } catch { return; }
   }, []);
   const [skillsHandoff, setSkillsHandoff] = useState<SkillsHandoff>({});
-  const librarySession = useRef<LibrarySession>({ search: '', filter: 'all', sort: { column: 'name', descending: false }, scroll: 0 });
+  const librarySession = useRef(newLibrarySession);
   const [draftTarget, setDraftTarget] = useState<DraftTarget>();
   const draftSession = useRef<DraftSession>({ excluded: [], expanded: [] });
   // Each request increments, so the dialog opens again even when Imports is already shown.
@@ -260,8 +261,8 @@ export function App() {
         if (input) { event.preventDefault(); input.focus(); }
       }
     };
-    // The palette's query is nothing to lose, and the file editor has its own guard.
-    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
+    // The palette's query and a tag half typed are nothing to lose, and the file editor has its own guard.
+    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content, #new-tag') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
     window.addEventListener('resize', resize); window.addEventListener('keydown', keydown); window.addEventListener('input', input);
     return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); window.removeEventListener('input', input); };
   }, []);
@@ -444,7 +445,7 @@ export function App() {
         {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} machines={fleet.data?.machines.length} scope={ownScope(fleet.data, status.machine_id)}
           addImport={addImport} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
-        {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data ? skills.loading && !skills.error ? <Loading />
+        {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? skills.loading && !skills.error ? <Loading />
           : <Button variant="outline" size="sm" className="self-start" aria-disabled={skills.loading} onClick={() => { if (!skills.loading) void refreshSkills(); }}><Pending pending={skills.loading}>Retry</Pending></Button>
           : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} fleet={fleet} entries={skills.data} revision={revision} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment matrix')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
         {screen === 'Fleet' && <Fleet fleet={fleet} key={fleetTarget?.visit} initialMachine={fleetTarget?.id} serverUrl={status.server_url} revision={revision + revisions.fleet} machineId={status.machine_id} localReport={status.report} unmanaged={skills.data?.filter(entry => entry.type === 'unmanaged')} discovery={{ loading: !skills.data && skills.loading, error: skills.error }} navigate={next => { if (navigate(next) && next === 'Library') setSkillsHandoff({ filter: 'unmanaged' }); }} changed={changed} live={serverConnected} />}

@@ -106,6 +106,21 @@ impl Daemon {
         self.reconcile(eng).map(drop)
     }
 
+    pub(crate) fn edit_tags(
+        &self,
+        eng: &mut Engine,
+        req: &crate::local_api::EditTags,
+    ) -> Result<crate::local_api::ItemTags> {
+        self.ensure_managed()?;
+        self.lock_repo(eng)?;
+        let repo = Repo::open(self.repo_root())?;
+        // Tags go by Item ID, so a hand-made item gets its ID first.
+        repo.assign_missing_ids()?;
+        let tags = sk1ll_core::tags::edit(&repo, req)?;
+        self.reconcile(eng)?;
+        Ok(tags)
+    }
+
     pub(crate) fn create_item(&self, eng: &mut Engine, req: crate::local_api::CreateItemRequest) -> Result<()> {
         self.ensure_managed()?;
         self.lock_repo(eng)?;

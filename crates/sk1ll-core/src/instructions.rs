@@ -76,24 +76,29 @@ pub(crate) fn discover_with(root: &Path, ids: &crate::item_id::Claims) -> Result
             let path = root.join(relative);
             let text =
                 read_optional(&path)?.ok_or_else(|| Error::Invalid(format!("{} no longer exists", path.display())))?;
-            let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let harnesses = parse_harnesses(&text, &path)?;
-            // Prepare this while errors can still be returned, before sync writes
-            // any rules. Rendering only uses these validated source slices.
-            let (rule_frontmatter, metadata_source) =
-                split_metadata(split_frontmatter(&text).0.unwrap_or_default(), &path, &METADATA_KEYS)?;
-            Ok(Rule {
-                id: ids[relative].clone(),
-                name,
-                description: frontmatter_field(&text, "description"),
-                harnesses,
-                body: split_frontmatter(&text).1.trim().to_string(),
-                rule_frontmatter,
-                metadata_source,
-                path,
-            })
+            parse_rule(&text, path, ids[relative].clone())
         })
         .collect()
+}
+
+/// The Rule that `text`, from the file at `path`, holds.
+pub(crate) fn parse_rule(text: &str, path: PathBuf, id: Option<ItemId>) -> Result<Rule> {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let harnesses = parse_harnesses(text, &path)?;
+    // Prepare this while errors can still be returned, before sync writes
+    // any rules. Rendering only uses these validated source slices.
+    let (rule_frontmatter, metadata_source) =
+        split_metadata(split_frontmatter(text).0.unwrap_or_default(), &path, &METADATA_KEYS)?;
+    Ok(Rule {
+        id,
+        name,
+        description: frontmatter_field(text, "description"),
+        harnesses,
+        body: split_frontmatter(text).1.trim().to_string(),
+        rule_frontmatter,
+        metadata_source,
+        path,
+    })
 }
 
 pub(crate) fn validate_edit(text: &str, path: &Path) -> Result<()> {
@@ -143,6 +148,43 @@ pub fn render(rules: &[&Rule]) -> Option<String> {
         let content = format!("{NOTE}\n\n{}", bodies.join("\n\n"));
         [BEGIN, END].iter().fold(content, |text, marker| text.replace(&format!("\n{marker}"), &format!("\n {marker}")))
     })
+}
+
+/// Splits `block` (a managed block's content) into the Rules in `known`, each
+/// with whether it is the one asked about, as [`render`] writes them. The
+/// block doesn't record its Rules, so this goes by their text, the longest
+/// first: a Rule's text can be part of another's.
+pub(crate) fn attribute<'a>(block: &str, known: impl Iterator<Item = (&'a Rule, bool)>) -> Attribution {
+    // Whether each text is the asked one's, and whether it is another's.
+    let mut bodies = BTreeMap::<String, (bool, bool)>::new();
+    for (rule, asked) in known {
+        let Some(alone) = render(&[rule]) else { continue };
+        let owners = bodies.entry(format!("{}\n\n", &alone[NOTE.len()..])).or_default();
+        *(if asked { &mut owners.0 } else { &mut owners.1 }) = true;
+    }
+    let mut bodies: Vec<_> = bodies.into_iter().collect();
+    bodies.sort_by_key(|(body, _)| std::cmp::Reverse(body.len()));
+    let mut rest = format!("{}\n\n", block.strip_prefix(NOTE).unwrap_or(block));
+    let mut found = Attribution { asked: false, shared: false, unknown: false };
+    for (body, (asked, other)) in bodies {
+        while rest.contains(&body) {
+            rest = rest.replacen(&body, "\n\n", 1);
+            found.asked |= asked && !other;
+            found.shared |= asked && other;
+        }
+    }
+    found.unknown = !rest.trim().is_empty();
+    found
+}
+
+/// What a block holds.
+pub(crate) struct Attribution {
+    /// The text of the Rule asked about.
+    pub(crate) asked: bool,
+    /// Text that this Rule and another one have in common.
+    pub(crate) shared: bool,
+    /// Text that is no known Rule's.
+    pub(crate) unknown: bool,
 }
 
 /// File name and content of a rule in the `rules` format. Frontmatter is

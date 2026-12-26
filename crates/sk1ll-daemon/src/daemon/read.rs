@@ -293,6 +293,18 @@ impl Daemon {
     }
 
     /// A reader: no engine mutex.
+    pub(crate) fn search_skills(&self, q: &crate::local_api::SearchQuery) -> Result<crate::local_api::SearchResults> {
+        let repo = Repo::open(self.repo_root())?;
+        let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
+        Ok(sk1ll_core::search::search(&repo, &harnesses, q)?)
+    }
+
+    /// A reader: no engine mutex.
+    pub(crate) fn lint(&self) -> Result<crate::local_api::LintReport> {
+        Ok(sk1ll_core::lint::lint(self.repo_root())?)
+    }
+
+    /// A reader: no engine mutex.
     pub(crate) fn conflict_diff(
         &self,
         req: &crate::local_api::ConflictDiffRequest,

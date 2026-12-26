@@ -1,4 +1,9 @@
 {
+  "assignment_state": {
+    "awaiting": "awaiting",
+    "current": "current",
+    "stale": "stale"
+  },
   "content_query": {
     "harness": "claude",
     "hash": "sha256:one",
@@ -17,6 +22,9 @@
       "item": "skill:notes",
       "name": "notes",
       "path": "/home/dev/skills/personal/notes",
+      "tags": [
+        "writing"
+      ],
       "type": "import",
       "variants": []
     },
@@ -32,6 +40,9 @@
       "item": "skill:notes",
       "name": "notes",
       "path": "/home/dev/skills/personal/notes",
+      "tags": [
+        "writing"
+      ],
       "type": "personal",
       "variants": []
     },
@@ -47,6 +58,9 @@
       "item": "skill:notes",
       "name": "notes",
       "path": "/home/dev/skills/personal/notes",
+      "tags": [
+        "writing"
+      ],
       "type": "rule",
       "variants": []
     },
@@ -62,6 +76,7 @@
       "item": null,
       "name": "notes",
       "path": null,
+      "tags": [],
       "type": "unmanaged",
       "variants": [
         {
@@ -86,6 +101,66 @@
   "delete_item_request": {
     "kind": "rule",
     "name": "style"
+  },
+  "edit_tags": {
+    "add": [
+      "writing"
+    ],
+    "item": "skill:notes",
+    "remove": [
+      "old"
+    ]
+  },
+  "explain_query": {
+    "harness": "claude",
+    "item": "skill:notes"
+  },
+  "explanation": {
+    "assignment": "current",
+    "harnesses": [
+      {
+        "harness": "claude",
+        "issues": [
+          {
+            "action": "Adopt it.",
+            "command": "sk1ll adopt claude notes",
+            "message": "edited by hand in the harness"
+          }
+        ],
+        "not_applicable": null,
+        "placement": {
+          "dest": "/home/dev/.claude/skills/notes",
+          "mode": "copy",
+          "state": "conflict"
+        },
+        "setting": {
+          "enabled": true,
+          "source": "explicit"
+        }
+      },
+      {
+        "harness": "codex",
+        "issues": [
+          {
+            "action": null,
+            "command": null,
+            "message": "waiting for the Server"
+          }
+        ],
+        "not_applicable": "codex has no skills directory",
+        "placement": {
+          "dest": null,
+          "mode": null,
+          "state": "unknown"
+        },
+        "setting": {
+          "enabled": null,
+          "source": "unknown"
+        }
+      }
+    ],
+    "id": "01J0NOTES",
+    "item": "skill:notes"
   },
   "file_content": [
     {
@@ -128,6 +203,45 @@
     "item": "unmanaged:notes",
     "path": "SKILL.md"
   },
+  "item_tags": {
+    "item": "skill:notes",
+    "tags": [
+      "writing"
+    ]
+  },
+  "lint_report": {
+    "checked": 3,
+    "findings": [
+      {
+        "action": "Fix the link.",
+        "code": "broken-link",
+        "item": "skill:notes",
+        "line": 7,
+        "message": "links to a missing file",
+        "path": "personal/notes/SKILL.md",
+        "severity": "error",
+        "uncertain": false
+      },
+      {
+        "action": "Fix it.",
+        "code": "manifest",
+        "item": null,
+        "line": null,
+        "message": "does not parse",
+        "path": "sk1ll.toml",
+        "severity": "warning",
+        "uncertain": true
+      }
+    ]
+  },
+  "placement_state": {
+    "conflict": "conflict",
+    "not_placed": "not_placed",
+    "pending": "pending",
+    "pending_removal": "pending_removal",
+    "placed": "placed",
+    "unknown": "unknown"
+  },
   "rename_item_request": {
     "kind": "skill",
     "name": "deploy",
@@ -135,6 +249,38 @@
   },
   "rename_item_response": {
     "item": "skill:ship"
+  },
+  "search_results": {
+    "items": [
+      {
+        "item": "unmanaged:notes",
+        "matches": [
+          {
+            "harness": "claude",
+            "line": 7,
+            "path": "SKILL.md",
+            "text": "Collect notes."
+          },
+          {
+            "line": null,
+            "path": "references/notes.md",
+            "text": "references/notes.md"
+          }
+        ],
+        "more": 2
+      }
+    ],
+    "truncated": true
+  },
+  "setting_source": {
+    "explicit": "explicit",
+    "harness_default": "harness_default",
+    "new_harness_default": "new_harness_default",
+    "unknown": "unknown"
+  },
+  "severity": {
+    "error": "error",
+    "warning": "warning"
   },
   "write_file_request": {
     "content": "# Notes",

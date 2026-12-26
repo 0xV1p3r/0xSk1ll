@@ -48,6 +48,10 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::Skills, skills)
         .at(ep::SkillTree, skill_tree)
         .at(ep::SkillFile, skill_file)
+        .at(ep::SearchSkills, search_skills)
+        .at(ep::Lint, lint)
+        .at(ep::Explain, explain)
+        .at(ep::EditTags, edit_tags)
         .at_with(
             ep::WriteSkillFile,
             handle(ep::WriteSkillFile, write_skill_file).layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
@@ -371,6 +375,31 @@ async fn skill_file(
     Query(q): Query<sk1ll_core::content::FileQuery>,
 ) -> Result<Json<sk1ll_core::content::FileContent>> {
     Ok(Json(d.reading(move |d| d.skill_file(&q)).await?))
+}
+
+async fn search_skills(
+    State(d): St,
+    Query(q): Query<crate::local_api::SearchQuery>,
+) -> Result<Json<crate::local_api::SearchResults>> {
+    Ok(Json(d.reading(move |d| d.search_skills(&q)).await?))
+}
+
+async fn lint(State(d): St) -> Result<Json<crate::local_api::LintReport>> {
+    Ok(Json(d.reading(|d| d.lint()).await?))
+}
+
+async fn explain(
+    State(d): St,
+    Query(q): Query<crate::local_api::ExplainQuery>,
+) -> Result<Json<crate::local_api::Explanation>> {
+    Ok(Json(d.reading(move |d| d.explain(&q)).await?))
+}
+
+async fn edit_tags(
+    State(d): St,
+    Json(req): Json<crate::local_api::EditTags>,
+) -> Result<Json<crate::local_api::ItemTags>> {
+    Ok(Json(d.blocking(move |d, eng| d.edit_tags(eng, &req)).await?))
 }
 
 async fn write_skill_file(State(d): St, Json(req): Json<crate::local_api::WriteFileRequest>) -> Result<StatusCode> {

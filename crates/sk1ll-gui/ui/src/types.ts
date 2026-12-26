@@ -197,7 +197,36 @@ export interface ContentEntry {
   name: string; item: ItemRef | null; id: ItemId | null; type: ContentType; description: string | null;
   draft: DraftEntry['change'] | null; in_baseline: boolean; path: string | null;
   enabled_harnesses: string[]; clashes_with_repo: boolean; variants: ContentVariant[];
+  // The user's own tags, lowercase and sorted; none for Unmanaged skills.
+  tags: string[];
 }
+// Changes, not the whole list, so two clients editing one item don't undo each other. `item`: skill:<name> or rule:<name>.
+export interface EditTags { item: ItemRef; add: string[]; remove: string[] }
+export interface ItemTags { item: ItemRef; tags: string[] }
+// Items whose text files match. `item`: skill:, rule: or unmanaged:<name>. `line` null: the path matches. `more`: further matching
+// lines. `harness`: Unmanaged skills, a Harness that has the variant. `truncated`: it stopped at its limit.
+export interface FileMatch { path: string; line: number | null; text: string; harness?: string }
+export interface ItemMatches { item: string; matches: FileMatch[]; more: number }
+export interface SearchResults { items: ItemMatches[]; truncated: boolean }
+// `uncertain`: the check guesses, so it may be no problem at all. `item` null: about the repo itself. `path`: repo-relative.
+export type Severity = 'error' | 'warning';
+export interface Finding { code: string; severity: Severity; uncertain: boolean; item: ItemRef | null; path: string; line: number | null; message: string; action: string }
+export interface LintReport { findings: Finding[]; checked: number }
+// Why an item is, or isn't, in this Machine's Harnesses (one, or all).
+export interface ExplainQuery { item: string; harness?: string }
+// `stale`: the last Assignment the Server sent, which may have changed since; `awaiting`: none yet.
+export type AssignmentState = 'current' | 'stale' | 'awaiting';
+export type SettingSource = 'explicit' | 'harness_default' | 'new_harness_default' | 'unknown';
+export type PlacementState = 'placed' | 'pending' | 'pending_removal' | 'conflict' | 'not_placed' | 'unknown';
+export interface ExplainIssue { message: string; action: string | null; command: string | null }
+export interface HarnessExplanation {
+  harness: string; setting: { source: SettingSource; enabled: boolean | null };
+  // Why it can't go there whatever its Assignment says; null: it applies.
+  not_applicable: string | null;
+  placement: { state: PlacementState; dest: string | null; mode: 'symlink' | 'copy' | null };
+  issues: ExplainIssue[];
+}
+export interface Explanation { item: ItemRef; id: ItemId | null; assignment: AssignmentState; harnesses: HarnessExplanation[] }
 export interface ContentQuery { item: string; hash?: string; harness?: string }
 export interface FileEntry { path: string; kind: 'file' | 'directory' | 'symlink'; size: number }
 export type WriteFileRequest = ContentQuery & { path: string; content: string; expected: string };

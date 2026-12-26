@@ -651,7 +651,28 @@ fn content_golden() -> Value {
             } else {
                 vec![]
             },
+            tags: if unmanaged { vec![] } else { vec!["writing".into()] },
         }
+    };
+    let _every = |s: Severity| match s {
+        Severity::Error | Severity::Warning => (),
+    };
+    let _every = |s: AssignmentState| match s {
+        AssignmentState::Current | AssignmentState::Stale | AssignmentState::Awaiting => (),
+    };
+    let _every = |s: SettingSource| match s {
+        SettingSource::Explicit
+        | SettingSource::HarnessDefault
+        | SettingSource::NewHarnessDefault
+        | SettingSource::Unknown => (),
+    };
+    let _every = |s: PlacementState| match s {
+        PlacementState::Placed
+        | PlacementState::Pending
+        | PlacementState::PendingRemoval
+        | PlacementState::Conflict
+        | PlacementState::NotPlaced
+        | PlacementState::Unknown => (),
     };
     let query = ContentQuery {
         item: "unmanaged:notes".into(),
@@ -673,6 +694,52 @@ fn content_golden() -> Value {
         "delete_item_request": sample(DeleteItemRequest { kind: "rule".into(), name: "style".into() }),
         "rename_item_request": sample(RenameItemRequest { kind: "skill".into(), name: "deploy".into(), to: "ship".into() }),
         "rename_item_response": sample(RenameItemResponse { item: item("skill:ship") }),
+        "edit_tags": sample(EditTags { item: item("skill:notes"), add: vec!["writing".into()], remove: vec!["old".into()] }),
+        "item_tags": sample(ItemTags { item: item("skill:notes"), tags: vec!["writing".into()] }),
+        "search_results": sample(SearchResults {
+            items: vec![ItemMatches {
+                item: "unmanaged:notes".into(),
+                matches: vec![
+                    FileMatch { path: "SKILL.md".into(), line: Some(7), text: "Collect notes.".into(), harness: Some("claude".into()) },
+                    FileMatch { path: "references/notes.md".into(), line: None, text: "references/notes.md".into(), harness: None },
+                ],
+                more: 2,
+            }],
+            truncated: true,
+        }),
+        "lint_report": sample(LintReport {
+            findings: vec![
+                Finding { code: "broken-link".into(), severity: Severity::Error, uncertain: false, item: Some(item("skill:notes")), path: "personal/notes/SKILL.md".into(), line: Some(7), message: "links to a missing file".into(), action: "Fix the link.".into() },
+                Finding { code: "manifest".into(), severity: Severity::Warning, uncertain: true, item: None, path: "sk1ll.toml".into(), line: None, message: "does not parse".into(), action: "Fix it.".into() },
+            ],
+            checked: 3,
+        }),
+        "severity": by_name([Severity::Error, Severity::Warning]),
+        "explain_query": sample(ExplainQuery { item: "skill:notes".into(), harness: Some("claude".into()) }),
+        "explanation": sample(Explanation {
+            item: item("skill:notes"),
+            id: Some(id("01J0NOTES")),
+            assignment: AssignmentState::Current,
+            harnesses: vec![
+                HarnessExplanation {
+                    harness: "claude".into(),
+                    setting: Setting { source: SettingSource::Explicit, enabled: Some(true) },
+                    not_applicable: None,
+                    placement: Placement { state: PlacementState::Conflict, dest: Some("/home/dev/.claude/skills/notes".into()), mode: Some(LinkMode::Copy) },
+                    issues: vec![Issue { message: "edited by hand in the harness".into(), action: Some("Adopt it.".into()), command: Some("sk1ll adopt claude notes".into()) }],
+                },
+                HarnessExplanation {
+                    harness: "codex".into(),
+                    setting: Setting { source: SettingSource::Unknown, enabled: None },
+                    not_applicable: Some("codex has no skills directory".into()),
+                    placement: Placement { state: PlacementState::Unknown, dest: None, mode: None },
+                    issues: vec![Issue { message: "waiting for the Server".into(), action: None, command: None }],
+                },
+            ],
+        }),
+        "assignment_state": by_name([AssignmentState::Current, AssignmentState::Stale, AssignmentState::Awaiting]),
+        "setting_source": by_name([SettingSource::Explicit, SettingSource::HarnessDefault, SettingSource::NewHarnessDefault, SettingSource::Unknown]),
+        "placement_state": by_name([PlacementState::Placed, PlacementState::Pending, PlacementState::PendingRemoval, PlacementState::Conflict, PlacementState::NotPlaced, PlacementState::Unknown]),
     })
 }
 

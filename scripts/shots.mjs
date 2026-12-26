@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Screenshots of the GUI against the dev mock Daemon (`?mock=<scenario>`, crates/sk1ll-gui/ui/src/dev/mock.ts)
 // in light and dark mode, with headless Chrome. Starts Vite on a free port, so parallel worktrees don't collide.
-// Usage: node scripts/shots.mjs [--out DIR] [scenario ...]
+// Usage: node scripts/shots.mjs [--out DIR] [--width PX] [scenario or state ...]
 import { spawn } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -11,9 +11,22 @@ const args = process.argv.slice(2);
 let out = resolve("target/shots");
 const outIdx = args.indexOf("--out");
 if (outIdx >= 0) { out = resolve(args[outIdx + 1]); args.splice(outIdx, 2); }
+let width = 1440;
+const widthIdx = args.indexOf("--width");
+if (widthIdx >= 0) { width = Number(args[widthIdx + 1]); args.splice(widthIdx, 2); }
+// States a scenario only reaches after some input. Each step focuses an element and types into it, picks its option, or clicks it.
+const states = {
+  "library-search": { scenario: "repo-findings", steps: [
+    { at: "#skill-search", type: "pull request" }, { at: "#skill-harness", pick: "claude" }] },
+  "library-item": { scenario: "default", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] summary", text: "Where it", click: true },
+    { at: "[role=dialog] button", text: "Add tag", click: true }, { at: "#new-tag", type: "w" }] },
+  "library-line": { scenario: "default", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "SKILL.md:12", click: true }] },
+};
 const scenarios = args.length ? args : [
   "default", "empty", "self", "awaiting", "auth", "revoked", "unreachable",
-  "standalone", "standalone-first-run", "standalone-origin",
+  "standalone", "standalone-first-run", "standalone-origin", ...Object.keys(states),
 ];
 const chrome = process.env.CHROME_PATH ?? "google-chrome";
 mkdirSync(out, { recursive: true });
@@ -38,7 +51,7 @@ for (let i = 0; ; i++) {
 
 // Drives Chrome over CDP: `--screenshot --window-size` counts the browser toolbar in the window height,
 // so the page is laid out shorter than the image and leaves a blank band at the bottom.
-async function shoot(url, pref, file) {
+async function shoot(url, pref, file, steps = []) {
   const proc = spawn(chrome, [
     "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-first-run",
     `--user-data-dir=${resolve(out, ".chrome-profile")}`,
@@ -62,7 +75,6 @@ async function shoot(url, pref, file) {
         await new Promise((res, rej) => { ws.onopen = res; ws.onerror = () => rej(new Error("CDP connection failed")); });
         const pending = new Map();
         let id = 0, settled;
-        const idle = new Promise((res) => { settled = res; });
         ws.onmessage = ({ data }) => {
           const msg = JSON.parse(data);
           if (msg.method === "Emulation.virtualTimeBudgetExpired") settled();
@@ -75,11 +87,26 @@ async function shoot(url, pref, file) {
           pending.set(++id, { res, rej });
           ws.send(JSON.stringify({ id, method, params }));
         });
-        await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+        await send("Emulation.setDeviceMetricsOverride", { width, height: 900, deviceScaleFactor: 1, mobile: false });
         const { errorText } = await send("Page.navigate", { url });
         if (errorText) throw new Error(errorText);
-        await send("Emulation.setVirtualTimePolicy", { policy: "pauseIfNetworkFetchesPending", budget: 4000 });
-        await idle;
+        const idle = async () => {
+          const expired = new Promise((res) => { settled = res; });
+          await send("Emulation.setVirtualTimePolicy", { policy: "pauseIfNetworkFetchesPending", budget: 4000 });
+          await expired;
+        };
+        await idle();
+        for (const step of steps) {
+          const { exceptionDetails } = await send("Runtime.evaluate", { expression: `(${(({ at, text, click, pick }) => {
+            const target = [...document.querySelectorAll(at)].find((el) => !text || el.textContent.includes(text));
+            if (!target) throw new Error(`nothing matches ${at} ${text ?? ""}`);
+            if (click) target.click(); else target.focus();
+            if (pick !== undefined) { target.value = pick; target.dispatchEvent(new Event("change", { bubbles: true })); }
+          }).toString()})(${JSON.stringify(step)})` });
+          if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);
+          if (step.type) await send("Input.insertText", { text: step.type });
+          await idle();
+        }
         const { data } = await send("Page.captureScreenshot", { format: "png" });
         writeFileSync(file, Buffer.from(data, "base64"));
       })(),
@@ -97,7 +124,8 @@ for (const scenario of scenarios) {
   for (const [theme, pref] of [["light", 1], ["dark", 0]]) {
     const file = resolve(out, `${scenario}-${theme}.png`);
     try {
-      await shoot(`${base}?mock=${encodeURIComponent(scenario)}`, pref, file);
+      const state = states[scenario];
+      await shoot(`${base}?mock=${encodeURIComponent(state?.scenario ?? scenario)}`, pref, file, state?.steps);
       console.log(`shot  ${file}`);
     } catch (e) {
       console.error(`FAIL  ${scenario} ${theme}: ${e.message}`); failed++;

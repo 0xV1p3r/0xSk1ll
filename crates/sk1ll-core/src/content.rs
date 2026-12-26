@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(not(unix))]
 use walkdir::WalkDir;
 #[cfg(unix)]
-mod pinned;
+pub(crate) mod pinned;
 
 use crate::git::Git;
 use crate::sync::unmanaged::{self, Variant};
@@ -40,6 +40,9 @@ pub struct ContentEntry {
     pub enabled_harnesses: Vec<String>,
     pub clashes_with_repo: bool,
     pub variants: Vec<Variant>,
+    /// The user's own tags ([`crate::tags`]), sorted. Unmanaged skills have none.
+    #[serde(default)]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -112,7 +115,7 @@ pub fn item_ids_at(root: &Path, revision: &str) -> Result<BTreeMap<ItemRef, Opti
     Ok(claims.into_iter().map(|(path, id)| (crate::item_id::item_for_path(&path), id)).collect())
 }
 
-fn tracked(root: &Path, revision: &str) -> Result<Vec<(String, String, String)>> {
+pub(crate) fn tracked(root: &Path, revision: &str) -> Result<Vec<(String, String, String)>> {
     if !git(root)?.args(["rev-parse", "--verify", "--quiet", revision]).succeeds()? {
         return Ok(Vec::new());
     }
@@ -146,6 +149,9 @@ pub fn list(
         baseline.iter().filter(|(p, _, _)| is_item(p)).map(|(p, _, _)| ItemRef::for_path(Path::new(p))).collect();
     let drafts: BTreeMap<_, _> = repo.draft()?.into_iter().map(|d| (d.item, d.change)).collect();
     let (skills, rules) = repo.content()?;
+    // A file that doesn't parse costs only the tags; editing them and
+    // `sk1ll lint` say what is wrong with it.
+    let tags = crate::tags::load(repo.root()).unwrap_or_default();
     let mut head_ids = None;
     let mut entries = BTreeMap::new();
     let mut insert = |name: String, item: ItemRef, id, kind, path: PathBuf, description| {
@@ -163,6 +169,7 @@ pub fn list(
                 enabled_harnesses: Vec::new(),
                 clashes_with_repo: false,
                 variants: Vec::new(),
+                tags: Vec::new(),
             },
         );
     };
@@ -229,11 +236,13 @@ pub fn list(
                 enabled_harnesses: Vec::new(),
                 clashes_with_repo: false,
                 variants: Vec::new(),
+                tags: Vec::new(),
             },
         );
     }
     let mut entries: Vec<_> = entries.into_values().collect();
     for entry in &mut entries {
+        entry.tags = entry.id.as_ref().and_then(|id| tags.get(id)).cloned().unwrap_or_default();
         entry.enabled_harnesses = harnesses
             .iter()
             // An item without an Item ID yet has no toggle: the default applies.
@@ -269,6 +278,7 @@ pub fn list(
             enabled_harnesses: Vec::new(),
             clashes_with_repo: skill.clashes_with_repo,
             variants: skill.variants,
+            tags: Vec::new(),
         });
     }
     Ok(entries)
@@ -347,6 +357,110 @@ fn source(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &ContentQue
     } else {
         Path::new(path).parent().unwrap().to_path_buf()
     }))
+}
+
+/// An item in `HEAD` that the working tree no longer lists, for reading its files.
+#[cfg(unix)]
+pub(crate) struct Absent {
+    pub(crate) item: ItemRef,
+    pub(crate) files: AbsentFiles,
+}
+
+#[cfg(unix)]
+pub(crate) enum AbsentFiles {
+    /// Only its `SKILL.md` is gone; the rest is still in this folder.
+    Disk(PathBuf),
+    /// Deleted: its regular files in `HEAD`, each with its object.
+    Head(Vec<(FileEntry, String)>),
+}
+
+/// The items [`list`] shows from `HEAD`, those not in `present`, with the
+/// files that [`tree`] and [`file`] read for them. However many there are,
+/// git runs a fixed number of times. Deleted ones come first.
+#[cfg(unix)]
+pub(crate) fn absent(repo: &Repo, present: &BTreeSet<ItemRef>) -> Result<Vec<Absent>> {
+    // Each with its folder, or its file for a Rule; a personal Skill stands
+    // in for the Import of the same name.
+    let mut roots = BTreeMap::<ItemRef, PathBuf>::new();
+    for (path, _, _) in tracked(repo.root(), "HEAD")?.iter().filter(|(path, _, _)| is_item(path)) {
+        let item = ItemRef::for_path(Path::new(path));
+        if present.contains(&item) {
+            continue;
+        }
+        let root = match item {
+            ItemRef::Rule(_) => PathBuf::from(path),
+            _ => Path::new(path).parent().unwrap().to_path_buf(),
+        };
+        if path.starts_with("personal/") || !roots.contains_key(&item) {
+            roots.insert(item, root);
+        }
+    }
+    let on_disk = |item: &ItemRef, root: &Path| matches!(item, ItemRef::Skill(_)) && repo.root().join(root).is_dir();
+    // As in `source`: without its SKILL.md alone, a Skill is only modified.
+    let deleted: BTreeSet<ItemRef> = match roots.iter().any(|(item, root)| on_disk(item, root)) {
+        true => repo.draft()?.into_iter().filter(|d| d.change == Change::Deleted).map(|d| d.item).collect(),
+        false => BTreeSet::new(),
+    };
+    let mut modified = Vec::new();
+    let mut files = BTreeMap::<ItemRef, Vec<(FileEntry, String)>>::new();
+    for (item, root) in &roots {
+        if !on_disk(item, root) || deleted.contains(item) {
+            files.insert(item.clone(), Vec::new());
+            continue;
+        }
+        let root = repo.root().join(root);
+        let root = root.canonicalize().at(&root)?;
+        // Linked from elsewhere: not repo content.
+        if root.starts_with(repo.root()) {
+            modified.push(Absent { item: item.clone(), files: AbsentFiles::Disk(root) });
+        }
+    }
+    if !files.is_empty() {
+        let raw = git(repo.root())?.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"]).run()?;
+        for row in raw.split(|b| *b == 0).filter(|row| !row.is_empty()) {
+            // `<mode> <type> <oid> <size>\t<path>`
+            let Some((meta, path)) = std::str::from_utf8(row).ok().and_then(|row| row.split_once('\t')) else {
+                continue;
+            };
+            let item = ItemRef::for_path(Path::new(path));
+            let Some(found) = files.get_mut(&item) else { continue };
+            let root = &roots[&item];
+            let base = if matches!(item, ItemRef::Rule(_)) { root.parent().unwrap() } else { root };
+            let fields: Vec<_> = meta.split_whitespace().collect();
+            let ["100644" | "100755", _, oid, size] = fields[..] else { continue };
+            let (Ok(size), Ok(path)) = (size.parse(), Path::new(path).strip_prefix(base)) else { continue };
+            if path.components().enumerate().any(|(depth, c)| reserved_name(depth + 1, c.as_os_str())) {
+                continue;
+            }
+            let entry = FileEntry { path: path.to_string_lossy().into_owned(), kind: "file".into(), size };
+            found.push((entry, oid.to_string()));
+        }
+    }
+    let deleted = files.into_iter().map(|(item, files)| Absent { item, files: AbsentFiles::Head(files) });
+    Ok(deleted.chain(modified).collect())
+}
+
+/// The text of each blob in `oids`, read by one git process; `None` for one
+/// that isn't text.
+pub(crate) fn blob_texts(repo: &Path, oids: &[&str]) -> Result<Vec<Option<String>>> {
+    if oids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let input = oids.iter().flat_map(|oid| [*oid, "\n"]).collect::<String>().into_bytes();
+    let out = git(repo)?.args(["cat-file", "--batch"]).stdin(input).run()?;
+    let invalid = || Error::Invalid("unexpected output of git cat-file".into());
+    let mut rest = out.as_slice();
+    let mut texts = Vec::new();
+    for _ in oids {
+        // `<oid> blob <size>`, a line end, the content and another line end.
+        let end = rest.iter().position(|b| *b == b'\n').ok_or_else(invalid)?;
+        let header = std::str::from_utf8(&rest[..end]).map_err(|_| invalid())?;
+        let size = header.rsplit(' ').next().and_then(|size| size.parse::<usize>().ok()).ok_or_else(invalid)?;
+        let content = rest.get(end + 1..end + 1 + size).ok_or_else(invalid)?;
+        texts.push(std::str::from_utf8(content).ok().filter(|text| !text.contains('\0')).map(String::from));
+        rest = rest.get(end + size + 2..).ok_or_else(invalid)?;
+    }
+    Ok(texts)
 }
 
 fn is_sidecar(name: &std::ffi::OsStr) -> bool {
@@ -440,6 +554,37 @@ pub fn tree(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &ContentQ
             }
             Ok(files)
         }
+    }
+}
+
+/// The files of one item on disk, for reading many of them: pinned like a
+/// [`tree`] or [`file`] of it, so nothing outside the item is reached.
+#[cfg(unix)]
+pub(crate) struct Files(pinned::Item);
+
+#[cfg(unix)]
+impl Files {
+    /// `root`: the skill's folder or the Rule's file, resolved.
+    pub(crate) fn open(root: &Path, rule: bool) -> Result<Self> {
+        let pinned = pinned::Item::open(root, rule)?;
+        crate::failpoint!(ContentAccess, root);
+        Ok(Self(pinned))
+    }
+
+    pub(crate) fn tree(&self) -> Result<Vec<FileEntry>> {
+        self.0.tree()
+    }
+
+    /// The text of a regular file of at most [`MAX_FILE_BYTES`]; `None` for
+    /// anything else.
+    pub(crate) fn text(&self, path: &str) -> Result<Option<String>> {
+        let Some(file) = self.0.regular_file(relative(path)?)? else { return Ok(None) };
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).at(path)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
     }
 }
 

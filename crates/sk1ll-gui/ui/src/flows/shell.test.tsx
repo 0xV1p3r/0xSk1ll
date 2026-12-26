@@ -104,7 +104,7 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'skill: pdf{Enter}');
   expect(await screen.findByRole('dialog', { name: /pdf/ })).toBeTruthy();
   expect(window.location.hash).toBe('#/library');
-  expect((screen.getByLabelText(/^Search by name/) as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('');
 });
 
 it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
@@ -252,7 +252,7 @@ it('refreshes what each Daemon notification touches and leaves the rest alone', 
   };
   // A Draft change can add an Import, so the Library and Imports reload; the Fleet doesn't.
   daemon.content.push({ name: 'triage', item: 'skill:triage', id: 'id-triage', type: 'personal', description: null, draft: 'added', in_baseline: false,
-    path: `${daemon.status.repo}/personal/triage`, enabled_harnesses: [], clashes_with_repo: false, variants: [] });
+    path: `${daemon.status.repo}/personal/triage`, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [] });
   await refreshed('draft', ['skills', 'imports']);
   expect(await screen.findByRole('row', { name: /^View Personal triage/ })).toBeTruthy();
   // Fleet changes never reload what is open in the Library.

@@ -3155,6 +3155,18 @@ async fn skill_file_writes_require_current_personal_or_rule_text() {
         content: ContentQuery { item: item.into(), hash: None, harness: None },
         path: path.into(),
     };
+    // Tags of a Skill, an Import and a Rule are one Draft change of their own.
+    use sk1ll_daemon::local_api::{EditTags, SearchQuery};
+    m.write_repo("sk1ll.toml", "[import.other]\nsource = 'github:o/r'\n");
+    for item in ["skill:writing", "skill:other", "rule:style"] {
+        let tags = EditTags { item: item.parse().unwrap(), add: vec!["Docs".into()], remove: vec![] };
+        assert_eq!(m.client.call::<ep::EditTags>((), &tags).await.unwrap().tags, ["docs"]);
+    }
+    assert!(m.client.call::<ep::Skills>((), &()).await.unwrap().iter().all(|item| item.tags == ["docs"]));
+    assert!(m.client.draft().await.unwrap().iter().any(|item| item.item.to_string() == "other:tags.toml"));
+    let found = m.client.call::<ep::SearchSkills>(&SearchQuery { q: "import".into() }, &()).await.unwrap();
+    assert_eq!(found.items.iter().map(|item| item.item.as_str()).collect::<Vec<_>>(), ["skill:other"]);
+
     let edit = file("skill:writing", "SKILL.md");
     let expected = m.client.skill_file(&edit).await.unwrap().fingerprint.unwrap();
     let mut request = WriteFileRequest { file: edit, content: "# Saved".into(), expected };

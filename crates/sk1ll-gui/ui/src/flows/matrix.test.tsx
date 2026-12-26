@@ -264,10 +264,10 @@ it('shows the changed local placement after disabling a skill in the matrix', as
   await waitFor(() => expect(checked(cell('skill:code-review', 'workstation / claude', 'explicit'))).toBe(false));
   await user.click(screen.getByRole('button', { name: 'Refresh' }));
   await user.click(nav().getByRole('button', { name: 'Library' }));
-  await user.click(await screen.findByRole('row', { name: 'View Personal code-review' }));
+  await user.click(await screen.findByRole('row', { name: /^View Personal code-review/ }));
   const detail = await dialog('code-review');
   await user.click(detail.getByText('Where it’s used'));
-  expect(detail.getByRole('listitem', { name: 'workstation' }).textContent).not.toContain('claude');
+  expect((await detail.findByRole('listitem', { name: 'claude' })).textContent).toMatch(/Off · set for this item.*Not placed/);
 });
 
 it('queues fast toggles on one Machine, and rolls back a refused one with those behind it', async () => {

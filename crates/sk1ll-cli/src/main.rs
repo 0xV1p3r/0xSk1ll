@@ -38,10 +38,14 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::write_output(std::io::stderr().lock(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+mod explain;
 mod fleet;
 mod harnesses;
+mod lint;
 mod release_check;
+mod search;
 mod setup;
+mod tag;
 
 #[derive(Parser)]
 #[command(
@@ -89,6 +93,14 @@ enum Cmd {
         #[arg(long, conflicts_with = "unmanaged")]
         json: bool,
     },
+    /// Check Skills, Imports and Rules for malformed metadata, broken references and missing files
+    Lint(lint::LintArgs),
+    /// Explain why an item is, or isn't, in this Machine's harnesses
+    Explain(explain::ExplainArgs),
+    /// Search names, descriptions, tags and file contents of the repo's items and Unmanaged skills
+    Search(search::SearchArgs),
+    /// List, add or remove the tags of a Skill, Import or Rule, in the Draft
+    Tag(tag::TagArgs),
     /// Open a personal Skill or Rule in $VISUAL or $EDITOR
     Edit { name: String },
     /// Import a skill from a link (GitHub repo, folder or file), github:owner/repo, git URL or local path
@@ -387,18 +399,30 @@ impl Cmd {
                 | Self::Render { .. }
                 | Self::Sync { dry_run: true, .. }
                 | Self::List { .. }
+                | Self::Lint(_)
+                | Self::Explain(_)
+                | Self::Search(_)
                 | Self::Diff { .. }
                 | Self::Edit { .. }
                 | Self::Harnesses { command: None, .. }
                 | Self::Draft
                 | Self::Conflicts
                 | Self::Recover { command: RecoverCmd::List { .. } }
-        )
+        ) || matches!(self, Self::Tag(args) if args.only_lists())
     }
 
-    /// Works on a repo whose configuration is damaged: it needs only git.
+    /// Works on a repo whose configuration is damaged: it needs only git
+    /// (`lint` not even that).
     fn git_only(&self) -> bool {
-        matches!(self, Self::Draft | Self::Diff { .. } | Self::Restore { .. } | Self::Commit { .. } | Self::Pull { .. })
+        matches!(
+            self,
+            Self::Lint(_)
+                | Self::Draft
+                | Self::Diff { .. }
+                | Self::Restore { .. }
+                | Self::Commit { .. }
+                | Self::Pull { .. }
+        )
     }
 }
 
@@ -580,6 +604,10 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
 fn command(s: &Session, cmd: Cmd) -> Result<()> {
     let c = &s.client;
     match cmd {
+        Cmd::Lint(args) => lint::run(s, args)?,
+        Cmd::Explain(args) => explain::run(s, args)?,
+        Cmd::Search(args) => search::run(s, args)?,
+        Cmd::Tag(args) => tag::run(s, args)?,
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
             let conflicts = s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;
@@ -1639,6 +1667,15 @@ fn terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
     escaped.into()
 }
 
+/// The answer to a request, its error safe to print: it can quote names and
+/// text from disk. Line ends stay, as in a parse error that shows its place.
+fn answer<T>(result: std::result::Result<T, impl std::fmt::Display>) -> Result<T> {
+    result.map_err(|e| {
+        let text = e.to_string();
+        anyhow::anyhow!("{}", text.split('\n').map(terminal_text).collect::<Vec<_>>().join("\n"))
+    })
+}
+
 fn print_update(name: &str, old: Option<&str>, new: &str, changed: bool) {
     match (old, changed) {
         (_, false) => println!("{name:<24} up to date"),
@@ -1844,6 +1881,8 @@ mod tests {
             (&["delete"], &["yes"]),
             (&["list"], &["json", "unmanaged"]),
             (&["repair-ids"], &[]),
+            (&["lint"], &["json", "strict"]),
+            (&["explain"], &["harness", "json"]),
             (&["status"], &[]),
             (&["sync"], &["dry-run", "force"]),
             (&["render"], &[]),

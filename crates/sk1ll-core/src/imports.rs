@@ -313,12 +313,11 @@ impl Repo {
     fn import_state(&self, name: &str) -> Result<ImportState> {
         validate_name(name)?;
         let dir = self.imported_dir().join(name);
-        let Some(meta) = metadata(&dir)? else { return Ok(ImportState::Missing) };
-        if !meta.is_dir() {
-            return Ok(ImportState::Modified);
-        }
-        if fs::read_dir(&dir).at(&dir)?.next().transpose().at(&dir)?.is_none() {
+        if is_missing(&dir)? {
             return Ok(ImportState::Missing);
+        }
+        if metadata(&dir)?.is_none_or(|meta| !meta.is_dir()) {
+            return Ok(ImportState::Modified);
         }
         match self.lock.skills.get(name) {
             Some(entry) if vendor_hash(&dir)? == entry.hash => Ok(ImportState::Clean),
@@ -486,6 +485,15 @@ fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
         Ok(meta) => Ok(Some(meta)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).at(path),
+    }
+}
+
+/// Whether an Import's vendored folder `dir` is absent or empty.
+pub(crate) fn is_missing(dir: &Path) -> Result<bool> {
+    match metadata(dir)? {
+        None => Ok(true),
+        Some(meta) if meta.is_dir() => Ok(fs::read_dir(dir).at(dir)?.next().transpose().at(dir)?.is_none()),
+        Some(_) => Ok(false),
     }
 }
 

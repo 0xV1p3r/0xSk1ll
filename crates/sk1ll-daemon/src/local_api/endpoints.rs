@@ -60,6 +60,13 @@ endpoints! {
     Skills: GET "/skills", (), () => Vec<ContentEntry>;
     SkillTree: GET "/skills/tree", &'a ContentQuery, () => Vec<FileEntry>;
     SkillFile: GET "/skills/file", &'a FileQuery, () => FileContent;
+    /// The Library's items whose text files match.
+    SearchSkills: GET "/skills/search", &'a SearchQuery, () => SearchResults;
+    /// Problems in the repo's Skills, Imports and Rules, even in a repo too
+    /// damaged to open.
+    Lint: GET "/lint", (), () => LintReport;
+    /// Why an item is, or isn't, in this Machine's Harnesses.
+    Explain: GET "/explain", &'a ExplainQuery, () => Explanation;
     /// 409 if the file changed.
     WriteSkillFile: POST "/skills/file", (), WriteFileRequest => ();
     /// Unmanaged Adopt; needs a Server connection when joined.
@@ -70,6 +77,8 @@ endpoints! {
     /// How many items got a fresh Item ID in the Draft (shared or missing).
     RepairIds: POST "/items/repair-ids", (), () => usize;
     RenameItem: POST "/items/rename", (), RenameItemRequest => RenameItemResponse;
+    /// Adds and removes an item's tags, a Draft change of `tags.toml`.
+    EditTags: POST "/items/tags", (), super::EditTags => ItemTags;
     /// The Draft; without `fresh`, from the daemon's last Snapshot: never
     /// waits, so it may lag behind an edit made a moment ago while an engine
     /// operation runs.

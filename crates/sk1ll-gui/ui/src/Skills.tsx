@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, Code, File, Folder, SquareTerminal } from 'lucide-react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { ArrowDown, ArrowUp, ChevronDown, Code, File, Folder, LoaderCircle, SquareTerminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
@@ -13,12 +13,15 @@ import { toast } from './toast';
 import { api, errorMessage } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { ChangeBadge, Confirm, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending } from './shared';
-import { searchScore, shortSha, splitItem, terms } from './model';
-import { SkillFile, canLeaveFile, type FileEditState, type FileLinks } from './SkillFile';
+import { plural, searchScore } from './model';
+import { FilterBar, MatchRow, harnessesOf, isFiltered, noFilters, typeLabels, useContentSearch, type LibraryFilters } from './LibrarySearch';
+import { FindingsBadge, ItemFindings, RepoFindings, findingsLabel } from './Diagnostics';
+import { RowTags, TagEditor } from './Tags';
+import { Usage } from './Usage';
+import { SkillFile, canLeaveFile, type FileEditState, type FileLinks, type FileTarget } from './SkillFile';
 import { unifiedDiff } from './textDiff';
-import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, FleetView, MachineReport, StatusView } from './types';
+import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, FleetView, StatusView } from './types';
 
-const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
 const loadEditors = () => api.editors(true);
 const keyFor = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
 // Bundled brand icons for the known editors; anything else gets a generic icon for its kind.
@@ -39,8 +42,8 @@ const nameTaken = (entries: ContentEntry[], kind: 'skill' | 'rule', name: string
   entries.some(entry => (entry.type === 'rule') === (kind === 'rule') && entry.name.toLowerCase() === name.toLowerCase());
 const kindLabel = (kind?: 'skill' | 'rule') => kind === 'rule' ? 'Rule' : 'Skill';
 const draftLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted' };
-const rowLabel = (entry: ContentEntry) => [`View ${typeLabels[entry.type]} ${entry.name}`, entry.draft && draftLabels[entry.draft],
-  entry.variants.length > 1 && 'Differs', entry.clashes_with_repo && 'Clashes with repo'].filter(Boolean).join(', ');
+const rowLabel = (entry: ContentEntry, findings: Finding[]) => [`View ${typeLabels[entry.type]} ${entry.name}`, entry.draft && draftLabels[entry.draft],
+  entry.variants.length > 1 && 'Differs', entry.clashes_with_repo && 'Clashes with repo', findingsLabel(findings)].filter(Boolean).join(', ');
 function DraftBadge({ entry }: { entry: ContentEntry }) {
   return entry.draft ? <ChangeBadge change={entry.draft} /> : <span className="text-muted-foreground">—</span>;
 }
@@ -49,14 +52,15 @@ function DraftBadge({ entry }: { entry: ContentEntry }) {
 // `open` is an item key (`entry.item ?? 'unmanaged:' + name`) whose dialog to open.
 export type SkillsHandoff = { search?: string; filter?: ContentType; create?: 'skill' | 'rule'; open?: string };
 export type LibrarySort = { column: 'name' | 'type'; descending: boolean };
-// What the Library returns to after another screen; the App holds it. `filter` is 'all' or a ContentType.
-export type LibrarySession = { search: string; filter: string; sort: LibrarySort; scroll: number };
+// What the Library returns to after another screen; the App holds it.
+export type LibrarySession = { search: string; filters: LibraryFilters; sort: LibrarySort; scroll: number };
+export const newLibrarySession: LibrarySession = { search: '', filters: noFilters, sort: { column: 'name', descending: false }, scroll: 0 };
 const noHandoff: SkillsHandoff = {};
 // How long to wait for a write to show up in a fresh list of the Library.
 const settleMs = 10000;
 // The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
 // come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
-type Selection = { key: string; visit: number; harness?: string; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
+type Selection = { key: string; visit: number; harness?: string; path?: string; line?: number | null; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
 export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff, session, checklist = false, disconnected }: {
   fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
   /** The getting-started checklist shows, with its own buttons for an empty Library. */
@@ -64,12 +68,13 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   /** Why nothing can be saved right now. */
   disconnected?: string;
 }) {
-  const localSession = useRef<LibrarySession>({ search: '', filter: 'all', sort: { column: 'name', descending: false }, scroll: 0 });
+  const localSession = useRef(newLibrarySession);
   const memory = session ?? localSession;
-  const [filter, setFilter] = useState<string>(memory.current.filter);
+  const [filters, setFilters] = useState(memory.current.filters);
+  const changeFilters = useCallback((change: Partial<LibraryFilters>) => setFilters(previous => ({ ...previous, ...change })), []);
   const [search, setSearch] = useState(memory.current.search);
   const [sort, setSort] = useState<LibrarySort>(memory.current.sort);
-  useEffect(() => { memory.current = { ...memory.current, search, filter, sort }; }, [memory, search, filter, sort]);
+  useEffect(() => { memory.current = { ...memory.current, search, filters, sort }; }, [memory, search, filters, sort]);
   const returnTo = useRef(handoff.search === undefined && handoff.filter === undefined ? memory.current.scroll : 0);
   useLayoutEffect(() => {
     const save = () => { memory.current = { ...memory.current, scroll: window.scrollY }; };
@@ -93,7 +98,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
 
   const [selected, setSelected] = useState<Selection>();
   const visits = useRef(0);
-  const open = useCallback((key: string, harness?: string) => setSelected({ key, harness, visit: ++visits.current }), []);
+  const open = useCallback((key: string, harness?: string, path?: string, line?: number | null) => setSelected({ key, harness, path, line, visit: ++visits.current }), []);
   const localEditState = useRef<FileEditState>('clean');
   const editState = fileEditState ?? localEditState;
   const [edit, setEdit] = useState<FileEditState>('clean');
@@ -108,7 +113,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     // The palette opens over an item that is being edited, and the App leaves asking about its edits to the Library.
     const replaces = !!handoff.open || !!handoff.create;
     if (replaces && !canLeaveFile(editState.current)) return;
-    if (handoff.search !== undefined || handoff.filter !== undefined) { setSearch(handoff.search ?? ''); setFilter(handoff.filter ?? 'all'); }
+    if (handoff.search !== undefined || handoff.filter !== undefined) { setSearch(handoff.search ?? ''); setFilters({ ...noFilters, type: handoff.filter ?? 'all' }); }
     if (replaces) {
       guard('clean');
       if (handoff.open) open(handoff.open); else setSelected(undefined);
@@ -138,7 +143,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   useEffect(() => {
     if (!created) return;
     const finish = () => {
-      setCreated(undefined); setCreating(undefined); setSearch(''); setFilter('all');
+      setCreated(undefined); setCreating(undefined); setSearch(''); setFilters(noFilters);
       open(created.key);
       toast({ title: `${kindLabel(created.kind)} created` });
     };
@@ -147,25 +152,54 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     return () => clearTimeout(timer);
   }, [created, createdArrived, open]);
 
-  const visible = entries.filter(value => (filter === 'all' || value.type === filter) && searchScore(search, value.name, value.description) > 0)
+  const lint = useResource(api.lint, revision);
+  const findings = useMemo(() => {
+    const byItem = new Map<string | null, Finding[]>();
+    for (const finding of lint.data?.findings ?? []) byItem.set(finding.item, [...byItem.get(finding.item) ?? [], finding]);
+    return byItem;
+  }, [lint.data]);
+  const findingsOf = (value: ContentEntry) => value.item && findings.get(value.item) || noFindings;
+  // An item too broken to be listed has no row, so its findings show with the repo's.
+  const unlisted = (lint.data?.findings ?? noFindings).filter(finding => !finding.item || !entries.some(value => value.item === finding.item));
+  // Unmanaged skills change without a new revision; the list, which is read again now and then, tells.
+  const unmanaged = JSON.stringify(entries.flatMap(value => value.variants.map(variant => [value.name, variant.hash, variant.locations])));
+  const contents = useContentSearch(search, `${revision} ${unmanaged}`);
+  const matches = new Map(contents.results?.items.map(value => [value.item, value]));
+  const tags = [...new Set(entries.flatMap(value => value.tags))].sort((a, b) => a.localeCompare(b));
+  const harnesses = [...new Set([...status.report.harnesses.map(harness => harness.name), ...entries.flatMap(harnessesOf)])].sort((a, b) => a.localeCompare(b));
+  // A tag or Harness that is gone can't be chosen any more, so it stops filtering too.
+  const goneTag = !!filters.tag && !tags.includes(filters.tag), goneHarness = !!filters.harness && !harnesses.includes(filters.harness);
+  useEffect(() => { if (goneTag || goneHarness) changeFilters({ ...goneTag && { tag: '' }, ...goneHarness && { harness: '' } }); }, [goneTag, goneHarness, changeFilters]);
+  const visible = entries.filter(value => (filters.type === 'all' || value.type === filters.type)
+      && (!filters.tag || goneTag || value.tags.includes(filters.tag)) && (!filters.harness || goneHarness || harnessesOf(value).includes(filters.harness))
+      // Until the diagnostics are there, there is nothing to filter by.
+      && (!filters.diagnostics || !lint.data || findingsOf(value).length > 0)
+      && (searchScore(search, value.name, value.description, ...value.tags) > 0 || matches.has(keyFor(value))))
     .sort((a, b) => ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending ? -1 : 1));
+  const searchInput = useRef<HTMLInputElement>(null);
+  // The button that was pressed goes away, so the focus moves to the search.
+  const clear = (all: boolean) => { setFilters(noFilters); if (all) setSearch(''); searchInput.current?.focus(); };
+  const filterTag = (tag: string) => changeFilters({ tag });
   const sortBy = (column: 'name' | 'type') => setSort(previous => ({ column, descending: previous.column === column && !previous.descending }));
   return <div className="flex min-w-0 flex-col gap-4">
+    <RepoFindings findings={unlisted} />
     <Panel label="Library contents"><PanelToolbar>
-      <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search by name or description</FieldLabel>
-        <Input id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder={terms.search}
+      <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search names, descriptions, tags and file contents</FieldLabel>
+        <Input ref={searchInput} id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, tags and contents"
           onKeyDown={event => {
             if (event.key !== 'ArrowDown') return;
             const row = event.currentTarget.closest('section')?.querySelector<HTMLElement>('tbody tr');
             if (row) { event.preventDefault(); row.focus(); }
           }} />
-        {!search && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 w-auto! -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground peer-focus:hidden">/</kbd>}</Field>
-      <Field className="w-36"><FieldLabel className="sr-only" htmlFor="skill-type">Type</FieldLabel><NativeSelect id="skill-type" value={filter} onChange={event => setFilter(event.target.value)}>
-        <NativeSelectOption value="all">All Types</NativeSelectOption>
-        {Object.entries(typeLabels).map(([type, label]) => <NativeSelectOption key={type} value={type}>{label}</NativeSelectOption>)}
-      </NativeSelect></Field>
+        {!search && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 w-auto! -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground peer-focus:hidden">/</kbd>}
+        {contents.searching && <LoaderCircle aria-hidden className="pointer-events-none absolute top-1/2 right-7 size-3.5 w-3.5! -translate-y-1/2 animate-spin text-muted-foreground" />}
+        <span role="status" className="sr-only">{contents.searching ? 'Searching file contents' : search.trim() ? `${plural(visible.length, 'item')} found` : ''}</span></Field>
+      <FilterBar filters={filters} change={changeFilters} tags={tags} harnesses={harnesses} withDiagnostics={entries.filter(value => findingsOf(value).length > 0).length} clear={() => clear(false)} />
       <DropdownMenu><DropdownMenuTrigger render={<Button className="ml-auto" />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
     </PanelToolbar>
+    {contents.error && <LibraryNote retry={contents.retry}>Could not search file contents: {contents.error} Names, descriptions and tags are still searched.</LibraryNote>}
+    {contents.results?.truncated && <LibraryNote>The search stopped at its limit, so some file contents may be missing. Search for something more specific.</LibraryNote>}
+    {lint.error && !disconnected && <LibraryNote retry={lint.refresh}>Diagnostics are {lint.data ? 'out of date' : 'unavailable'}: {lint.error}</LibraryNote>}
     {visible.length ? <Table aria-label="Skills" stickyFirstColumn>
       <TableHeader><TableRow>{(['name', 'type'] as const).map(column => <TableHead key={column}
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
@@ -173,28 +207,33 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
           {sort.column === column && (sort.descending ? <ArrowDown data-icon="inline-end" /> : <ArrowUp data-icon="inline-end" />)}</Button>
       </TableHead>)}<TableHead className="w-32">Draft state</TableHead><TableHead title="Harnesses this item is assigned to on this Machine. Where it was actually placed is in its details.">Enabled in</TableHead></TableRow></TableHeader>
       <TableBody>{visible.map(value => {
-        const harnesses = value.type === 'unmanaged' ? [...new Set(value.variants.flatMap(variant => variant.locations.map(location => location.harness)))] : value.enabled_harnesses;
-        return <TableRow key={keyFor(value)} tabIndex={0} aria-label={rowLabel(value)} className="cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2"
+        const key = keyFor(value), found = matches.get(key), issues = findingsOf(value);
+        return <Fragment key={key}><TableRow tabIndex={0} aria-label={rowLabel(value, issues)} className={`${found ? 'border-b-0 ' : ''}cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2`}
           onMouseDown={event => { pressed.current = { x: event.clientX, y: event.clientY }; }} onClick={event => {
             // Dragging over the text selects it; only a plain click opens the item.
             const selection = window.getSelection();
             const dragged = Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 3;
             if (dragged && !selection?.isCollapsed && selection?.containsNode(event.currentTarget, true)) return;
-            open(keyFor(value));
-          }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(keyFor(value)); } }}>
-          <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><span className="font-medium" title={value.name}>{value.name}</span>
+            open(key);
+          }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(key); } }}>
+          <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium" title={value.name}>{value.name}</span>
+              <FindingsBadge findings={issues} /><RowTags tags={value.tags} filter={filterTag} /></div>
             {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</TableCell>
           <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
           <TableCell><div className="flex max-w-sm flex-wrap gap-1">
-            {harnesses.map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
-              onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') open(keyFor(value), name); else if (value.item) assignment(value.item, name); }} />}>{name}</Badge>)}
+            {harnessesOf(value).map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
+              onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') open(key, name); else if (value.item) assignment(value.item, name); }} />}>{name}</Badge>)}
             {value.variants.length > 1 && <DiffersBadge count={value.variants.length} />}
             {value.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
             {value.variants.some(variant => variant.resumable) && <Badge variant="info">Adoption interrupted</Badge>}
           </div></TableCell>
-        </TableRow>;
+        </TableRow>
+          {found && <MatchRow name={value.name} found={found} search={search} columns={4} open={match => open(key, match.harness, match.path, match.line)} />}</Fragment>;
       })}</TableBody>
-    </Table> : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={!entries.length && !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{entries.length ? 'Choose another Type or search.' : 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'}</Nothing>}</Panel>
+    </Table> : contents.searching && entries.length ? <p className="px-3.5 py-10 text-center text-sm text-muted-foreground">No names match. Searching file contents…</p>
+      : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={entries.length ? <Button variant="outline" onClick={() => clear(true)}>{!isFiltered(filters) ? 'Clear search' : search ? 'Clear search and filters' : 'Clear all filters'}</Button>
+        : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'
+        : isFiltered(filters) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
     <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
       <DialogDescription>Added to this Machine's Draft.{status.mode !== 'standalone' && ' Other Machines get it after you Commit.'}</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
@@ -205,23 +244,28 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
+        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
           assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
   </div>;
 }
 
-type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
-function SkillFilePreview({ query, path, revision, editor, links }: { query: () => ContentQuery; path: string; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
-  const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
-  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
+const noFindings: Finding[] = [];
+function LibraryNote({ children, retry }: { children: ReactNode; retry?: () => Promise<void> }) {
+  return <div role="status" className="flex flex-wrap items-center gap-x-3 border-b px-3.5 py-2 text-xs text-muted-foreground"><span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
+    {retry && <Button variant="link" className="h-auto p-0 text-xs" onClick={() => void retry()}>Retry</Button>}</div>;
 }
 
-function SkillBrowser({ query, revision, editor, canLeave }: { query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
+type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
+function SkillFilePreview({ query, path, target, revision, editor, links }: { query: () => ContentQuery; path: string; target?: FileTarget; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
+  const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
+  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} target={target} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
+}
+
+function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, editor, canLeave }: { selectedPath: string; /** In the file at `selectedPath`. */ target?: FileTarget; setSelectedPath: (path: string) => void; query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
   const [editing, setEditing] = useState(false);
   const tree = useResource(useCallback(() => api.skillTree(query()), [query]), revision, undefined, !editing);
-  const [selectedPath, setSelectedPath] = useState('');
   const path = tree.data?.some(file => file.path === selectedPath && file.kind !== 'directory') ? selectedPath
     : tree.data?.find(file => file.path === 'SKILL.md')?.path ?? tree.data?.find(file => file.kind !== 'directory')?.path;
   const select = (next: string) => { if (next !== path && canLeave()) setSelectedPath(next); };
@@ -237,7 +281,7 @@ function SkillBrowser({ query, revision, editor, canLeave }: { query: () => Cont
             : <Button key={value.path} variant={path === value.path ? 'secondary' : 'ghost'} size="default" className="justify-start" aria-current={path === value.path ? 'page' : undefined}
               style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }} title={value.path} onClick={() => select(value.path)}><File data-icon="inline-start" /><span className="truncate">{value.path.split('/').pop()}</span></Button>)}
         </nav>}
-        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} revision={revision} />}</div>
+        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} target={path === selectedPath ? target : undefined} revision={revision} />}</div>
       </div>
   </>;
 }
@@ -287,7 +331,8 @@ function ServerRequired({ needed, children }: { needed: boolean; children: React
     <TooltipContent>Needs a connection to the Server</TooltipContent></Tooltip> : children;
 }
 
-function SkillDetail({ entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+  findings: Finding[]; tags: string[]; filterTag: (tag: string) => void; initialPath?: string; initialLine?: number | null;
   missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
   guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
@@ -308,6 +353,20 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
   const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
   const [comparing, setComparing] = useState(false);
+  const [selectedPath, setPath] = useState(initialPath);
+  const [target, setTarget] = useState<FileTarget | undefined>(initialLine ? { line: initialLine } : undefined);
+  const setSelectedPath = (path: string, line?: number | null) => { setPath(path); setTarget(line ? { line } : undefined); };
+  const files = useRef<HTMLDivElement>(null);
+  const openFile = (path: string, line: number | null) => {
+    // Staying in the open file keeps its edits.
+    if (path !== (selectedPath || (entry.type === 'rule' ? `${entry.name}.md` : 'SKILL.md')) && !canLeave()) return;
+    setComparing(false); setSelectedPath(path, line);
+    requestAnimationFrame(() => {
+      // The editor has put its cursor on the line.
+      if (!files.current?.contains(document.activeElement)) files.current?.focus({ preventScroll: true });
+      if (!line) files.current?.scrollIntoView?.({ block: 'start' });
+    });
+  };
   const [renaming, setRenaming] = useState(false), [renameTo, setRenameTo] = useState(entry.name), [renameTouched, setRenameTouched] = useState(false);
   const rename = useMutation(undefined, `Could not rename ${entry.name}`);
   const kind = entry.type === 'rule' ? 'rule' : 'skill';
@@ -390,7 +449,8 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
         <DialogDescription>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
-          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
+          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {status.awaiting_assignment ? 'Unknown' : entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
+        {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} standalone={status.mode === 'standalone'} disconnected={disconnected} changed={changed} filter={filterTag} />}
       </DialogHeader>
       {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
@@ -426,7 +486,8 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
     {/* Outside the scrolled content, so a failure shows wherever the text is scrolled to. */}
     {mutation.error && !confirmation && <div className="shrink-0 px-5 pt-4"><ErrorNotice error={mutation.error} /></div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
-      {entry.type !== 'unmanaged' && <Usage entry={entry} status={status} fleet={fleet} />}
+      <ItemFindings entry={entry} findings={findings} open={openFile} />
+      {entry.item && entry.type !== 'unmanaged' && <Usage entry={entry} item={entry.item} missing={missing} status={status} fleet={fleet} revision={revision} />}
       <ErrorNotice error={editors.error} />
       {entry.draft === 'deleted' && <Notice title="Deleted in Draft">Browse the read-only Baseline files below.</Notice>}
       {entry.clashes_with_repo && <Notice title="Clashes with repo">A repo Skill already has this name. Adopt is unavailable.</Notice>}
@@ -441,7 +502,7 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
         <Button size="default" variant={comparing ? 'secondary' : 'ghost'} aria-pressed={comparing} onClick={() => setComparing(true)}>Compare variants</Button>
       </div>}
       {comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
-        : <SkillBrowser canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} />}
+        : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
     </div>
     <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent busy={rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>Rename this item in Draft.</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!renameError && !rename.pending && canLeave()) submitRename(); }}>
@@ -459,64 +520,4 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
       </DialogFooter></DialogContent>
     </Dialog>
   </>;
-}
-
-// An assignment is a request. Only the machine that ran sync can report the result.
-// Reports match by item ID, so a renamed item still matches and a reused name does not.
-const usageColumns = 'grid grid-cols-[minmax(9rem,0.9fr)_minmax(0,1fr)_minmax(0,1.3fr)] gap-4';
-type UsageRow = { machine: string; report: MachineReport | null; state: string; stateTitle?: string };
-function Usage({ entry, status, fleet }: { entry: ContentEntry; status: StatusView; fleet: Resource<FleetView> }) {
-  const joined = status.mode === 'joined';
-  const stale = joined && (!!fleet.error || status.connection !== 'connected');
-  const rows: UsageRow[] = [
-    { machine: status.machine_id, report: status.report, state: 'This machine' },
-    ...(joined ? fleet.data?.machines ?? [] : []).filter(m => m.id !== status.machine_id).sort((a, b) => a.id.localeCompare(b.id))
-      .map(m => !m.connected || m.status === 'offline'
-        ? { machine: m.id, report: m.report, state: 'Offline', stateTitle: 'Showing the last report this Machine sent' }
-        : { machine: m.id, report: m.report, state: stale ? 'Last report' : '', stateTitle: stale ? 'The Server is unreachable, so this may be out of date' : undefined }),
-  ];
-  const usage = rows.map(row => {
-    const known = !!entry.id && row.report?.inventory_complete === true;
-    const match = known ? row.report?.items.find(i => i.id === entry.id) : undefined;
-    return { ...row, known, match };
-  });
-  const placed = usage.filter(({ match }) => match?.placed_in?.length).length;
-  const unknown = usage.filter(({ known, match }) => !known || (match && !match.placed_in)).length;
-  const row = ({ machine, report, state, stateTitle, known, match }: typeof usage[number]) => {
-    const item = match?.item;
-    const conflicts = item ? report?.conflicts.filter(c => c.item === item) ?? [] : [];
-    const tools = match?.placed_in;
-    const empty = !report ? 'No report yet'
-      : report.inventory_complete !== true ? 'Report incomplete'
-      : !known ? 'Unknown' : !match ? 'Not in repo' : tools ? 'None' : 'Unknown';
-    return <li key={machine} aria-label={machine} className={`${usageColumns} items-start px-3 py-2 [overflow-wrap:anywhere]`}>
-      <div className="min-w-0"><span className="font-medium">{machine}</span>
-        {state && <span className="ml-1.5 text-muted-foreground" title={stateTitle}>{state}</span>}</div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {item && item !== entry.item && <span title={`Named ${splitItem(item).name} there`}>as {splitItem(item).name}</span>}
-        {report?.baseline ? <code title={report.baseline} className="text-muted-foreground">{shortSha(report.baseline)}</code> : <span className="text-muted-foreground">—</span>}
-        {item && report?.drafts.includes(item) && <Badge variant="drafting">Draft</Badge>}
-        {item && report?.unpushed.includes(item) && <Badge variant="info">Unpushed</Badge>}
-        {item && report?.clashes.includes(item) && <Badge variant="warning">Blocked</Badge>}
-      </div>
-      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        {tools?.map(tool => <Badge key={tool} variant="outline">{tool}</Badge>)}
-        {!tools?.length && !conflicts.length && <span className="text-muted-foreground" title={report?.inventory_error}>{empty}</span>}
-        {conflicts.map(c => <Badge key={c.harness} variant="warning">Conflict · {c.harness}</Badge>)}
-      </div>
-    </li>;
-  };
-  return <details className="group/usage shrink-0 rounded-lg border text-xs">
-    <summary className="flex cursor-pointer list-none items-center gap-2 px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-      <ChevronDown className="size-4 shrink-0 -rotate-90 text-muted-foreground transition-transform group-open/usage:rotate-0" />
-      <span className="font-medium">Where it’s used</span>
-      <span className="ml-auto text-muted-foreground">{unknown ? `${placed} confirmed · ${unknown} unknown at last sync` : `Placed on ${placed} of ${rows.length} ${rows.length === 1 ? 'Machine' : 'Machines'} at last sync`}{stale ? ' · saved reports' : ''}</span>
-    </summary>
-    {joined && fleet.error && <p className="border-t px-3 py-2 text-warning-foreground">Fleet unavailable. Showing saved reports only.</p>}
-    {joined && fleet.loading && !fleet.data && <p className="border-t px-3 py-2" role="status">Loading machines…</p>}
-    <div className={`${usageColumns} border-t bg-muted px-3 py-1.5 text-muted-foreground`} aria-hidden>
-      <span>Machine</span><span>Baseline and changes</span><span title="Enabled is what this Machine assigns; placed is what each Machine reported after its last sync">Placed at last sync</span>
-    </div>
-    <ul className="divide-y border-t">{usage.map(row)}</ul>
-  </details>;
 }

@@ -10,8 +10,14 @@ use serde::{Deserialize, Serialize};
 pub use sk1ll_core::content::{
     ContentEntry, ContentQuery, ContentType, FileContent, FileEntry, FileQuery, WriteFileRequest,
 };
+pub use sk1ll_core::explain::{
+    AssignmentState, Explanation, HarnessExplanation, Issue, Placement, PlacementState, Setting, SettingSource,
+};
 pub use sk1ll_core::harness_rename::RenameRequest as HarnessRenameRequest;
 pub use sk1ll_core::imports::ImportChanges;
+pub use sk1ll_core::lint::{Finding, LintReport, Severity};
+pub use sk1ll_core::search::{FileMatch, ItemMatches, SearchQuery, SearchResults};
+pub use sk1ll_core::tags::{EditTags, ItemTags};
 pub use sk1ll_core::{HarnessCandidate, HarnessChange, HarnessChoice, InstanceSuggestion};
 pub use sk1ll_proto::{
     Assignment, AssignmentChanges, AssignmentCopyPreview, AssignmentSnapshot, AssignmentUpdate, ErrorBody, FleetView,
@@ -910,6 +916,15 @@ pub struct Fresh {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemQuery {
     pub item: String,
+}
+
+/// `?item=&harness=`: one item, in one Harness of this Machine or in all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainQuery {
+    /// `skill:<name>`, `rule:<name>` or a bare name.
+    pub item: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 /// `?items=a,b`: items, comma-separated.

@@ -123,6 +123,18 @@ impl Url for &ItemQuery {
     }
 }
 
+impl Url for &ExplainQuery {
+    fn url(&self, route: &str) -> String {
+        query(route, &[("item", Some(&self.item)), ("harness", self.harness.as_deref())])
+    }
+}
+
+impl Url for &SearchQuery {
+    fn url(&self, route: &str) -> String {
+        query(route, &[("q", Some(&self.q))])
+    }
+}
+
 impl Url for &ItemsQuery {
     fn url(&self, route: &str) -> String {
         query(route, &[("items", Some(&self.items))])
