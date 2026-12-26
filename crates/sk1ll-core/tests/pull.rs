@@ -958,6 +958,11 @@ fn an_index_lock_is_an_error_not_a_clash() {
     let b = f.b();
     let remote = half_way_setup(&f);
     let old = git(&f.b, &["rev-parse", "HEAD"]);
+    // An index newer than every file in it leaves git nothing to refresh, so
+    // git wouldn't mention the lock on its own. Otherwise that depends on
+    // whether the setup crossed a second.
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(f.b.join(".git/index")).unwrap().set_modified(later).unwrap();
     let lock = f.b.join(".git/index.lock");
     write(&lock, "");
     let before = snapshot(&f.b);

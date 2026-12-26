@@ -71,6 +71,8 @@ break compatibility.
 - The daemon refuses to start, instead of deleting the file, when something
   other than a socket is at its socket path.
 - A push the server refused for good is no longer sent again after each pull.
+- A Pull while another Git process holds the index lock always stops before it
+  changes anything. It could update the files first and stop half-way.
 - Repeating an unfinished join with a different code no longer reuses the
   earlier registration.
 - An interrupted `sk1ll fork` is finished with its Item ID and edits, instead of

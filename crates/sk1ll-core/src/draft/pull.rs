@@ -502,9 +502,10 @@ impl Pull<'_> {
             return Err(Error::Invalid("the index has unresolved conflicts; resolve them before pulling".into()));
         }
         // Takes the index lock, as updating the index will: a lock another
-        // Git process holds is an error now, not half-way. Exit status 1
-        // only says some files have changes.
-        let refresh = self.git().args(["update-index", "--refresh"]).output()?;
+        // Git process holds is an error now, not half-way. Forced, because
+        // git ignores a failed lock when the refresh finds nothing to write.
+        // Exit status 1 only says some files have changes.
+        let refresh = self.git().args(["update-index", "--force-write-index", "--refresh"]).output()?;
         if !matches!(refresh.status.code(), Some(0 | 1)) {
             return Err(git_error("update-index --refresh", &refresh.stderr));
         }
