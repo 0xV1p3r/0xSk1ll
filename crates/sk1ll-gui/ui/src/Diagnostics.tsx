@@ -40,7 +40,7 @@ function FindingText({ finding }: { finding: Finding }) {
       {finding.action && <p className="mt-0.5 text-muted-foreground">{finding.action}</p>}</div></>;
 }
 
-export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; findings: Finding[]; open: (path: string) => void }) {
+export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; findings: Finding[]; open: (path: string, line: number | null) => void }) {
   if (!findings.length) return null;
   return <details open className="group/findings shrink-0 rounded-lg border text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
@@ -50,7 +50,7 @@ export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; f
     <ul aria-label="Diagnostics" className="max-h-64 divide-y overflow-y-auto border-t">{findings.map((finding, i) => {
       const file = fileIn(entry, finding.path);
       return <li key={i} className="flex flex-wrap items-start gap-x-2 gap-y-1 px-3 py-2"><FindingText finding={finding} />
-        {file ? <Button variant="link" className="h-auto max-w-full p-0 font-mono text-xs whitespace-normal [overflow-wrap:anywhere]" aria-label={`Open ${placeOf(file, finding)}`} onClick={() => open(file)}>{placeOf(file, finding)}</Button>
+        {file ? <Button variant="link" className="h-auto max-w-full p-0 font-mono text-xs whitespace-normal [overflow-wrap:anywhere]" aria-label={`Open ${placeOf(file, finding)}`} onClick={() => open(file, finding.line)}>{placeOf(file, finding)}</Button>
           : <code className="font-mono text-muted-foreground [overflow-wrap:anywhere]">{placeOf(finding.path, finding)}</code>}</li>;
     })}</ul>
   </details>;

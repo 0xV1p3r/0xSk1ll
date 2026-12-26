@@ -18,7 +18,7 @@ import { FilterBar, MatchRow, harnessesOf, isFiltered, noFilters, typeLabels, us
 import { FindingsBadge, ItemFindings, RepoFindings, findingsLabel } from './Diagnostics';
 import { RowTags, TagEditor } from './Tags';
 import { Usage } from './Usage';
-import { SkillFile, canLeaveFile, type FileEditState, type FileLinks } from './SkillFile';
+import { SkillFile, canLeaveFile, type FileEditState, type FileLinks, type FileTarget } from './SkillFile';
 import { unifiedDiff } from './textDiff';
 import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, FleetView, StatusView } from './types';
 
@@ -60,7 +60,7 @@ const noHandoff: SkillsHandoff = {};
 const settleMs = 10000;
 // The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
 // come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
-type Selection = { key: string; visit: number; harness?: string; path?: string; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
+type Selection = { key: string; visit: number; harness?: string; path?: string; line?: number | null; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
 export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff, session, checklist = false, disconnected }: {
   fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
   /** The getting-started checklist shows, with its own buttons for an empty Library. */
@@ -98,7 +98,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
 
   const [selected, setSelected] = useState<Selection>();
   const visits = useRef(0);
-  const open = useCallback((key: string, harness?: string, path?: string) => setSelected({ key, harness, path, visit: ++visits.current }), []);
+  const open = useCallback((key: string, harness?: string, path?: string, line?: number | null) => setSelected({ key, harness, path, line, visit: ++visits.current }), []);
   const localEditState = useRef<FileEditState>('clean');
   const editState = fileEditState ?? localEditState;
   const [edit, setEdit] = useState<FileEditState>('clean');
@@ -226,7 +226,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
             {value.variants.some(variant => variant.resumable) && <Badge variant="info">Adoption interrupted</Badge>}
           </div></TableCell>
         </TableRow>
-          {found && <MatchRow name={value.name} found={found} search={search} columns={4} open={match => open(key, match.harness, match.path)} />}</Fragment>;
+          {found && <MatchRow name={value.name} found={found} search={search} columns={4} open={match => open(key, match.harness, match.path, match.line)} />}</Fragment>;
       })}</TableBody>
     </Table> : contents.searching && entries.length ? <p className="px-3.5 py-10 text-center text-sm text-muted-foreground">No names match. Searching file contents…</p>
       : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={entries.length ? <Button variant="outline" onClick={() => clear(true)}>{!isFiltered(filters) ? 'Clear search' : search ? 'Clear search and filters' : 'Clear all filters'}</Button>
@@ -242,7 +242,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
+        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
           assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
@@ -256,12 +256,12 @@ function LibraryNote({ children, retry }: { children: ReactNode; retry?: () => P
 }
 
 type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
-function SkillFilePreview({ query, path, revision, editor, links }: { query: () => ContentQuery; path: string; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
+function SkillFilePreview({ query, path, target, revision, editor, links }: { query: () => ContentQuery; path: string; target?: FileTarget; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
   const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
-  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
+  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} target={target} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
 }
 
-function SkillBrowser({ selectedPath, setSelectedPath, query, revision, editor, canLeave }: { selectedPath: string; setSelectedPath: (path: string) => void; query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
+function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, editor, canLeave }: { selectedPath: string; /** In the file at `selectedPath`. */ target?: FileTarget; setSelectedPath: (path: string) => void; query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
   const [editing, setEditing] = useState(false);
   const tree = useResource(useCallback(() => api.skillTree(query()), [query]), revision, undefined, !editing);
   const path = tree.data?.some(file => file.path === selectedPath && file.kind !== 'directory') ? selectedPath
@@ -279,7 +279,7 @@ function SkillBrowser({ selectedPath, setSelectedPath, query, revision, editor, 
             : <Button key={value.path} variant={path === value.path ? 'secondary' : 'ghost'} size="default" className="justify-start" aria-current={path === value.path ? 'page' : undefined}
               style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }} title={value.path} onClick={() => select(value.path)}><File data-icon="inline-start" /><span className="truncate">{value.path.split('/').pop()}</span></Button>)}
         </nav>}
-        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} revision={revision} />}</div>
+        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} target={path === selectedPath ? target : undefined} revision={revision} />}</div>
       </div>
   </>;
 }
@@ -329,8 +329,8 @@ function ServerRequired({ needed, children }: { needed: boolean; children: React
     <TooltipContent>Needs a connection to the Server</TooltipContent></Tooltip> : children;
 }
 
-function SkillDetail({ findings, tags, filterTag, initialPath = '', entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
-  findings: Finding[]; tags: string[]; filterTag: (tag: string) => void; initialPath?: string;
+function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+  findings: Finding[]; tags: string[]; filterTag: (tag: string) => void; initialPath?: string; initialLine?: number | null;
   missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
   guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
@@ -351,13 +351,19 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', entry, entri
   const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
   const [comparing, setComparing] = useState(false);
-  const [selectedPath, setSelectedPath] = useState(initialPath);
+  const [selectedPath, setPath] = useState(initialPath);
+  const [target, setTarget] = useState<FileTarget | undefined>(initialLine ? { line: initialLine } : undefined);
+  const setSelectedPath = (path: string, line?: number | null) => { setPath(path); setTarget(line ? { line } : undefined); };
   const files = useRef<HTMLDivElement>(null);
-  const openFile = (path: string) => {
+  const openFile = (path: string, line: number | null) => {
     // Staying in the open file keeps its edits.
     if (path !== (selectedPath || (entry.type === 'rule' ? `${entry.name}.md` : 'SKILL.md')) && !canLeave()) return;
-    setComparing(false); setSelectedPath(path);
-    requestAnimationFrame(() => { files.current?.focus({ preventScroll: true }); files.current?.scrollIntoView?.({ block: 'start' }); });
+    setComparing(false); setSelectedPath(path, line);
+    requestAnimationFrame(() => {
+      // The editor has put its cursor on the line.
+      if (!files.current?.contains(document.activeElement)) files.current?.focus({ preventScroll: true });
+      if (!line) files.current?.scrollIntoView?.({ block: 'start' });
+    });
   };
   const [renaming, setRenaming] = useState(false), [renameTo, setRenameTo] = useState(entry.name), [renameTouched, setRenameTouched] = useState(false);
   const rename = useMutation(undefined, `Could not rename ${entry.name}`);
@@ -494,7 +500,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', entry, entri
         <Button size="default" variant={comparing ? 'secondary' : 'ghost'} aria-pressed={comparing} onClick={() => setComparing(true)}>Compare variants</Button>
       </div>}
       {comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
-        : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
+        : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
     </div>
     <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent busy={rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>Rename this item in Draft.</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!renameError && !rename.pending && canLeave()) submitRename(); }}>

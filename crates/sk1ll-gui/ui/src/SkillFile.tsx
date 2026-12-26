@@ -24,6 +24,43 @@ function frontmatter(text: string) {
   } catch { return { body: text, rows: [] as [string, string][] }; }
 }
 
+/** A line of the file (1-based) to show. Each new object scrolls to it again. */
+export type FileTarget = { line: number };
+const linesIn = (text: string) => text.split('\n').length - 1;
+
+type HastNode = { type: string; tagName?: string; value?: string; properties?: Record<string, unknown>; children?: HastNode[]; position?: { start: { line: number }; end: { line: number } } };
+const lineBlocks = new Set(['p', 'li', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'pre', 'tr', 'blockquote', 'hr']);
+/** Marks what `line` of the Markdown was rendered to: its line of a code block, else the innermost block it is in. */
+function markLine(line: number) {
+  return (tree: HastNode) => {
+    let block: HastNode | undefined;
+    const visit = (node: HastNode) => {
+      // In document order, so the last to start by then is the innermost, or the one above a blank line.
+      if (node.position && lineBlocks.has(node.tagName ?? '') && (!block || node.position.start.line <= line)) block = node;
+      node.children?.forEach(visit);
+    };
+    visit(tree);
+    if (!block) return;
+    const code = block.tagName === 'pre' ? block.children?.[0] : undefined, text = code?.children?.[0]?.value;
+    if (code && text !== undefined) {
+      const { start, end } = block.position!, lines = text.replace(/\n$/, '').split('\n');
+      // An indented code block has no fence above its first line.
+      const at = line - start.line - (end.line - start.line + 1 > lines.length ? 1 : 0);
+      if (at >= 0 && at < lines.length) {
+        const mark: HastNode = { type: 'element', tagName: 'span', properties: { dataTargetLine: '' }, children: [{ type: 'text', value: lines[at] }] };
+        code.children = [{ type: 'text', value: lines.slice(0, at).map(value => `${value}\n`).join('') }, mark, { type: 'text', value: lines.slice(at + 1).map(value => `\n${value}`).join('') }];
+        return;
+      }
+    }
+    block.properties = { ...block.properties, dataTargetLine: '' };
+  };
+}
+function RawText({ text, line }: { text: string; line?: number }) {
+  const lines = text.split('\n');
+  if (!line || line > lines.length) return text;
+  return <>{lines.slice(0, line - 1).map(value => `${value}\n`).join('')}<span data-target-line="">{lines[line - 1]}</span>{lines.slice(line).map(value => `\n${value}`).join('')}</>;
+}
+
 export type FileEditState = 'clean' | 'dirty' | 'saving';
 
 export function canLeaveFile(state: FileEditState) {
@@ -46,7 +83,17 @@ type FileEditorProps = {
   reload: (file: FileContent) => void;
 };
 
-function FileEditor({ file, query, missing, disconnected, changed, guard, reload, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; exit: () => void }) {
+function FileEditor({ file, target, query, missing, disconnected, changed, guard, reload, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; target?: FileTarget; exit: () => void }) {
+  const input = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    const element = input.current;
+    if (!target || !element) return;
+    const at = element.value.split('\n').slice(0, target.line - 1).reduce((sum, line) => sum + line.length + 1, 0);
+    // Taking the focus is what scrolls to the cursor.
+    element.blur();
+    element.setSelectionRange(at, at);
+    element.focus();
+  }, [target]);
   const [base, setBase] = useState(file);
   const [text, setText] = useState(file.text ?? '');
   const [disk, setDisk] = useState<FileContent>();
@@ -122,7 +169,7 @@ function FileEditor({ file, query, missing, disconnected, changed, guard, reload
       }
     }}>
     <Field className="flex-1"><FieldLabel htmlFor="skill-file-content">{file.path}</FieldLabel>
-      <Textarea id="skill-file-content" autoFocus className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono" value={text} readOnly={mutation.pending}
+      <Textarea ref={input} id="skill-file-content" autoFocus className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono" value={text} readOnly={mutation.pending}
         onChange={event => setText(event.target.value)} />
     </Field>
     {conflict && !missing && <Notice tone="warning" title="File changed on disk">
@@ -173,7 +220,7 @@ function MarkdownLink({ href = '', title, from, links, children }: { href?: stri
   }}>{children}</a>;
 }
 
-export function SkillFile({ file, editor, links }: { file: FileContent; editor?: FileEditorProps; links?: FileLinks }) {
+export function SkillFile({ file, target, editor, links }: { file: FileContent; target?: FileTarget; editor?: FileEditorProps; links?: FileLinks }) {
   const [editing, setEditing] = useState(false);
   const [raw, setRaw] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -184,22 +231,27 @@ export function SkillFile({ file, editor, links }: { file: FileContent; editor?:
       (heading.current ?? document.getElementById('main'))?.focus();
     }
   }, [editing]);
-  if (editing && editor) return <FileEditor file={file} {...editor} exit={() => { restoreFocus.current = true; setEditing(false); }} />;
+  const content = useRef<HTMLDivElement>(null);
+  useEffect(() => { if (target) content.current?.querySelector('[data-target-line]')?.scrollIntoView?.({ block: 'center' }); }, [target, raw]);
+  if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setEditing(false); }} />;
   if (file.too_large) return <Notice title="File too large">This file exceeds the 1 MiB preview limit.</Notice>;
   if (file.binary || file.text === null) return <Notice title="Binary file">This file has no text preview.</Notice>;
   const markdown = /\.md$/i.test(file.path);
   const { body, rows } = markdown ? frontmatter(file.text) : { body: file.text, rows: [] };
-  return <div className="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-4">
+  // The frontmatter is shown apart, so the body's lines are counted from its own start.
+  const above = linesIn(file.text.slice(0, file.text.length - body.length));
+  const line = target && target.line > above ? target.line - above : undefined;
+  return <div ref={content} className="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-card p-4">
     <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3"><h3 ref={heading} tabIndex={-1} className="break-all font-mono text-xs">{file.path}</h3>
       <div className="flex flex-wrap items-center gap-4">
         {markdown && <Segmented label="Markdown view" value={raw ? 'raw' : 'rendered'} onChange={value => setRaw(value === 'raw')} options={[{ value: 'rendered', label: 'Rendered' }, { value: 'raw', label: 'Raw' }]} />}
         {editor?.writable && file.fingerprint && <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
       </div>
     </div>
-    {!!rows.length && <section aria-label="Frontmatter" className="rounded-md border bg-muted/30 p-3"><Details rows={rows} /></section>}
-    {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} skipHtml
+    {!!rows.length && <section aria-label="Frontmatter" data-target-line={target && !line ? '' : undefined} className="rounded-md border bg-muted/30 p-3"><Details rows={rows} /></section>}
+    {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={line ? [[() => markLine(line)]] : []} skipHtml
       components={{ a: ({ children, href, title }) => <MarkdownLink href={href} title={title} from={file.path} links={links}>{children}</MarkdownLink>,
         img: ({ alt }) => <span>[Image: {alt || 'No description'}]</span> }}>{body}</Markdown></article>
-      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words">{body}</pre>}
+      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words"><RawText text={body} line={line} /></pre>}
   </div>;
 }

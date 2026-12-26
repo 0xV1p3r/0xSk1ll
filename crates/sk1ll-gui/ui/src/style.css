@@ -175,6 +175,7 @@
 .diff mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
 
 .skill-markdown { overflow-wrap: anywhere; line-height: 1.7; }
+[data-target-line] { background: color-mix(in srgb, var(--warning) 20%, transparent); border-radius: var(--radius-sm); }
 .skill-markdown > * + * { margin-top: 0.75rem; }
 .skill-markdown :is(h1,h2,h3,h4) { font-weight: 600; line-height: 1.3; margin-top: 1.25rem; }
 .skill-markdown h1 { font-size: 1.5rem; }

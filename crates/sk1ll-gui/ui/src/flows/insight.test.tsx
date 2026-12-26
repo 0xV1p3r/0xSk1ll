@@ -50,6 +50,53 @@ it('finds text inside files, highlights it and opens the file it is in', async (
   expect(await detail.findByRole('heading', { name: 'references/example.md' })).toBeTruthy();
 });
 
+it('goes to the line of a match or finding, rendered, raw and while editing', async () => {
+  const text = ['---', 'name: deploy', 'description: Ship it', '---', '# Deploy', '', 'First', 'second needle', '', '- one', '- two needle', '', '```sh', 'a', 'b needle', '```', '', '    indented', '    needle'].join('\n');
+  const scrolled: (string | null)[] = [];
+  Element.prototype.scrollIntoView = function () { scrolled.push(this.textContent); };
+  try {
+    const { daemon, user } = await library();
+    daemon.override('skill_file', args => ({ path: (args.query as { path: string }).path, text, fingerprint: 'f', binary: false, too_large: false, size: text.length }));
+    daemon.override('search_skills', () => ({ truncated: false, items: [{ item: 'skill:deploy', more: 0, matches: [{ path: 'SKILL.md', line: 15, text: 'b needle' }] }] }));
+    const finding = (line: number) => ({ code: 'x', severity: 'error', uncertain: false, item: 'skill:deploy', path: 'personal/deploy/SKILL.md', line, message: `At ${line}.`, action: 'Fix.' });
+    daemon.override('lint', () => ({ checked: 1, findings: [3, 5, 8, 9, 11, 13, 19].map(finding) }));
+    await notify('draft');
+    await user.type(searchBox(), 'needle');
+    await user.click(await screen.findByRole('button', { name: 'SKILL.md:15 b needle' }));
+    const detail = await dialog('deploy');
+    const marked = () => [...document.querySelectorAll('[data-target-line]')].map(element => element.textContent);
+    await waitFor(() => expect(marked()).toEqual(['b needle']));
+    expect(scrolled).toEqual(['b needle']);
+    const findings = within(await detail.findByRole('list', { name: 'Diagnostics' }));
+    const go = (line: number) => user.click(findings.getByRole('button', { name: `Open SKILL.md:${line}` }));
+    // Line 9 is blank, and 13 is a fence.
+    for (const [line, shown] of [[3, /Ship it/], [5, /^Deploy$/], [8, /^First\s+second needle$/], [9, /^First/], [11, /^two needle$/], [13, /^a\s+b needle\s*$/], [19, /^needle$/]] as const) {
+      scrolled.length = 0;
+      await go(line);
+      expect(marked()).toEqual([expect.stringMatching(shown)]);
+      expect(scrolled).toEqual(marked());
+    }
+    // The same one again scrolls back to it, and the raw text has the exact line.
+    await go(19);
+    expect(scrolled).toHaveLength(2);
+    await go(8);
+    await user.click(detail.getByRole('button', { name: 'Raw' }));
+    expect(marked()).toEqual(['second needle']);
+    expect(scrolled.at(-1)).toBe('second needle');
+    await user.click(detail.getByRole('button', { name: 'Edit' }));
+    const input = detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement;
+    expect(input.selectionStart).toBe(text.indexOf('second'));
+    await go(11);
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect([input.selectionStart, input.selectionEnd]).toEqual([text.indexOf('- two'), text.indexOf('- two')]);
+    await user.click(detail.getByRole('button', { name: 'Cancel' }));
+    // Another file has no such line.
+    await user.click(detail.getByRole('button', { name: 'example.md' }));
+    await detail.findByRole('heading', { name: 'references/example.md' });
+    expect(marked()).toEqual([]);
+  } finally { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); }
+});
+
 it('never shows matches of another query, however late they arrive, and keeps name matches when the search fails', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const { daemon, user } = await library();

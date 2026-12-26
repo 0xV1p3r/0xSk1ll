@@ -21,6 +21,8 @@ const states = {
   "library-item": { scenario: "default", steps: [
     { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] summary", text: "Where it", click: true },
     { at: "[role=dialog] button", text: "Add tag", click: true }, { at: "#new-tag", type: "w" }] },
+  "library-line": { scenario: "default", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "SKILL.md:12", click: true }] },
 };
 const scenarios = args.length ? args : [
   "default", "empty", "self", "awaiting", "auth", "revoked", "unreachable",
