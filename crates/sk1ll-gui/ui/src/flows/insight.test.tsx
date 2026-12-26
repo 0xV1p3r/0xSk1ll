@@ -186,6 +186,13 @@ it('marks items with diagnostics, opens the file each is about and drops it once
   expect(within(screen.getByRole('row', { name: 'View Rule security, 1 possible issue' })).getByText('Possible issue')).toBeTruthy();
   expect(screen.getByText('1 issue in the skills repo')).toBeTruthy();
   expect(screen.getByText('sk1ll.toml:4')).toBeTruthy();
+  // An item too broken to be listed has no row to show its findings.
+  daemon.override('lint', () => Promise.resolve({ checked: 1, findings: [{ code: 'invalid-frontmatter', severity: 'error', uncertain: false, item: 'skill:broken', path: 'personal/broken/SKILL.md', line: null, message: 'Broken.', action: null }] }));
+  await notify('draft');
+  expect(await screen.findByText('personal/broken/SKILL.md')).toBeTruthy();
+  daemon.restore('lint');
+  await notify('draft');
+  await screen.findByText('sk1ll.toml:4');
 
   const detail = await openItem(user, 'code-review');
   await user.click(await detail.findByRole('button', { name: 'example.md' }));

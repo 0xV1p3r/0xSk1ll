@@ -159,6 +159,8 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     return byItem;
   }, [lint.data]);
   const findingsOf = (value: ContentEntry) => value.item && findings.get(value.item) || noFindings;
+  // An item too broken to be listed has no row, so its findings show with the repo's.
+  const unlisted = (lint.data?.findings ?? noFindings).filter(finding => !finding.item || !entries.some(value => value.item === finding.item));
   const contents = useContentSearch(search, revision);
   const matches = new Map(contents.results?.items.map(value => [value.item, value]));
   const tags = [...new Set(entries.flatMap(value => value.tags))].sort((a, b) => a.localeCompare(b));
@@ -178,7 +180,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const filterTag = (tag: string) => changeFilters({ tag });
   const sortBy = (column: 'name' | 'type') => setSort(previous => ({ column, descending: previous.column === column && !previous.descending }));
   return <div className="flex min-w-0 flex-col gap-4">
-    <RepoFindings findings={findings.get(null) ?? noFindings} />
+    <RepoFindings findings={unlisted} />
     <Panel label="Library contents"><PanelToolbar>
       <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search names, descriptions, tags and file contents</FieldLabel>
         <Input ref={searchInput} id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, tags and contents"
