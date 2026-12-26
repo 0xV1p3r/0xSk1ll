@@ -32,10 +32,18 @@ pub struct UnmanagedSkill {
     pub variants: Vec<Variant>,
 }
 
-/// Read-only discovery. Rules and global instructions are deliberately absent.
-pub fn discover(repo: &Repo, harnesses: &BTreeMap<String, Harness>) -> Result<Vec<UnmanagedSkill>> {
-    let skills = repo.skills()?;
-    let mut found = BTreeMap::<String, BTreeMap<String, Variant>>::new();
+/// Where an Unmanaged skill is: its name, the Harness, its path there and
+/// that path resolved.
+pub(crate) struct Found {
+    pub(crate) name: String,
+    pub(crate) harness: String,
+    pub(crate) path: PathBuf,
+    pub(crate) canonical: PathBuf,
+}
+
+/// Every copy of an Unmanaged skill, without reading its content.
+pub(crate) fn locate(repo: &Repo, harnesses: &BTreeMap<String, Harness>) -> Result<Vec<Found>> {
+    let mut found = Vec::new();
     for (harness, config) in harnesses {
         let Some(dir) = config.skills_dir() else {
             continue;
@@ -63,17 +71,27 @@ pub fn discover(repo: &Repo, harnesses: &BTreeMap<String, Harness>) -> Result<Ve
                 Err(Error::Invalid(_)) => continue,
                 Err(e) => return Err(e),
             }
-            let hash = hash_dir(&canonical)?;
-            let variant = found.entry(name).or_default().entry(hash.clone()).or_insert_with(|| Variant {
-                hash,
-                description: fs::read_to_string(canonical.join("SKILL.md"))
-                    .ok()
-                    .and_then(|t| crate::skill::frontmatter_field(&t, "description")),
-                locations: Vec::new(),
-                resumable: false,
-            });
-            variant.locations.push(Location { harness: harness.clone(), path });
+            found.push(Found { name, harness: harness.clone(), path, canonical });
         }
+    }
+    Ok(found)
+}
+
+/// Read-only discovery. Rules and global instructions are deliberately absent.
+pub fn discover(repo: &Repo, harnesses: &BTreeMap<String, Harness>) -> Result<Vec<UnmanagedSkill>> {
+    let skills = repo.skills()?;
+    let mut found = BTreeMap::<String, BTreeMap<String, Variant>>::new();
+    for Found { name, harness, path, canonical } in locate(repo, harnesses)? {
+        let hash = hash_dir(&canonical)?;
+        let variant = found.entry(name).or_default().entry(hash.clone()).or_insert_with(|| Variant {
+            hash,
+            description: fs::read_to_string(canonical.join("SKILL.md"))
+                .ok()
+                .and_then(|t| crate::skill::frontmatter_field(&t, "description")),
+            locations: Vec::new(),
+            resumable: false,
+        });
+        variant.locations.push(Location { harness, path });
     }
     Ok(found
         .into_iter()

@@ -1,0 +1,96 @@
+//! `tags.toml`: editing an item's tags, and tags following their item.
+
+mod common;
+
+use common::{Scratch, commit_all, write};
+use sk1ll_core::tags::{EditTags, TAGS_FILE, edit};
+use sk1ll_core::{Assignment, Error, ItemRef, Repo, content};
+use std::{collections::BTreeMap, fs};
+
+fn change(item: ItemRef, add: &[&str], remove: &[&str]) -> EditTags {
+    let owned = |tags: &[&str]| tags.iter().map(|tag| tag.to_string()).collect();
+    EditTags { item, add: owned(add), remove: owned(remove) }
+}
+
+fn skill(name: &str) -> ItemRef {
+    ItemRef::Skill(name.into())
+}
+
+/// The tags the Library shows for `name`.
+fn shown(repo: &Repo, name: &str) -> Vec<String> {
+    let items = content::list(repo, &BTreeMap::new(), &Assignment::default(), Some("HEAD")).unwrap();
+    items.into_iter().find(|item| item.name == name).unwrap().tags
+}
+
+#[test]
+fn tags_follow_an_item_and_never_touch_its_files() {
+    let tmp = Scratch::new();
+    let mut repo = tmp.init();
+    repo.create_item("skill", "pdf", "PDF").unwrap();
+    repo.create_item("rule", "style", "").unwrap();
+    write(&repo.imported_dir().join("web/SKILL.md"), "---\nname: web\n---\nVendored.");
+    write(&repo.root().join("sk1ll.toml"), "[import.web]\nid = \"web-id\"\nsource = 'github:o/r'\n");
+    repo = Repo::open(repo.root()).unwrap();
+    commit_all(repo.root(), "baseline");
+    let files = |repo: &Repo| common::git(repo.root(), &["status", "--porcelain", "-uall"]);
+
+    let saved = edit(&repo, &change(skill("web"), &[" Web ", "web", "Front End"], &[])).unwrap();
+    assert_eq!(saved.tags, ["front end", "web"]);
+    edit(&repo, &change(skill("pdf"), &["docs"], &[])).unwrap();
+    edit(&repo, &change(ItemRef::Rule("style".into()), &["docs", "tone"], &[])).unwrap();
+    assert_eq!(files(&repo).trim(), format!("?? {TAGS_FILE}"));
+    assert_eq!(shown(&repo, "web"), ["front end", "web"]);
+    assert_eq!(shown(&repo, "style"), ["docs", "tone"]);
+
+    repo.rename_item("skill", "pdf", "documents").unwrap();
+    assert_eq!(shown(&repo, "documents"), ["docs"]);
+    repo.fork("web").unwrap();
+    assert_eq!(shown(&repo, "web"), ["front end", "web"]);
+
+    // A deleted item's tags wait for its Restore.
+    commit_all(repo.root(), "tagged");
+    fs::remove_dir_all(repo.personal_dir().join("documents")).unwrap();
+    edit(&repo, &change(skill("web"), &[], &["WEB", "not there"])).unwrap();
+    common::git(repo.root(), &["checkout", "--", "personal/documents"]);
+    assert_eq!(shown(&repo, "documents"), ["docs"]);
+    assert_eq!(shown(&repo, "web"), ["front end"]);
+}
+
+#[test]
+fn an_edit_keeps_the_rest_of_the_file_and_refuses_what_it_cannot_save() {
+    let tmp = Scratch::new();
+    let repo = tmp.init();
+    repo.create_item("skill", "pdf", "PDF").unwrap();
+    write(&repo.personal_dir().join("bare/SKILL.md"), "no id");
+    let path = repo.root().join(TAGS_FILE);
+    let kept = "# Mine.\n[tags]\nelsewhere = [\"Kept\"] # as is\n";
+    write(&path, kept);
+    edit(&repo, &change(skill("pdf"), &["docs"], &[])).unwrap();
+    assert!(common::read(&path).starts_with(kept));
+    edit(&repo, &change(skill("pdf"), &[], &["docs"])).unwrap();
+    assert_eq!(common::read(&path), kept);
+
+    let long = "x".repeat(41);
+    let many: Vec<String> = (0..21).map(|i| format!("t{i}")).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+    for (item, add, message) in [
+        ("pdf", vec![" "], "invalid tag"),
+        ("pdf", vec!["a,b"], "invalid tag"),
+        ("pdf", vec!["a\nb"], "invalid tag"),
+        ("pdf", vec![long.as_str()], "invalid tag"),
+        ("pdf", many, "at most 20 tags"),
+        ("missing", vec!["docs"], "no Skill or Rule"),
+        ("bare", vec!["docs"], "no Item ID"),
+    ] {
+        let error = edit(&repo, &change(skill(item), &add, &[])).unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        assert_eq!(common::read(&path), kept);
+    }
+
+    for broken in ["<<<<<<< HEAD\n", "[tags]\nx = \"docs\"\n", "[tags]\nx = [\"a,b\"]\n", "[tag]\n"] {
+        write(&path, broken);
+        assert!(matches!(edit(&repo, &change(skill("pdf"), &["docs"], &[])), Err(Error::Parse { .. })), "{broken}");
+        assert_eq!(common::read(&path), broken);
+        assert!(shown(&repo, "pdf").is_empty(), "the Library still lists the item");
+    }
+}

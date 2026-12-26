@@ -149,6 +149,9 @@ pub fn list(
         baseline.iter().filter(|(p, _, _)| is_item(p)).map(|(p, _, _)| ItemRef::for_path(Path::new(p))).collect();
     let drafts: BTreeMap<_, _> = repo.draft()?.into_iter().map(|d| (d.item, d.change)).collect();
     let (skills, rules) = repo.content()?;
+    // A file that doesn't parse costs only the tags; editing them and
+    // `sk1ll lint` say what is wrong with it.
+    let mut tags = crate::tags::load(repo.root()).unwrap_or_default();
     let mut head_ids = None;
     let mut entries = BTreeMap::new();
     let mut insert = |name: String, item: ItemRef, id, kind, path: PathBuf, description| {
@@ -239,6 +242,7 @@ pub fn list(
     }
     let mut entries: Vec<_> = entries.into_values().collect();
     for entry in &mut entries {
+        entry.tags = entry.id.as_ref().and_then(|id| tags.remove(id)).unwrap_or_default();
         entry.enabled_harnesses = harnesses
             .iter()
             // An item without an Item ID yet has no toggle: the default applies.
@@ -446,6 +450,41 @@ pub fn tree(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &ContentQ
             }
             Ok(files)
         }
+    }
+}
+
+/// The files of one item on disk, for reading many of them: pinned like a
+/// [`tree`] or [`file`] of it, so nothing outside the item is reached.
+#[cfg(unix)]
+pub(crate) struct Files(pinned::Item);
+
+#[cfg(unix)]
+impl Files {
+    /// `root`: the skill's folder or the Rule's file, resolved.
+    pub(crate) fn open(root: &Path, rule: bool) -> Result<Self> {
+        let pinned = pinned::Item::open(root, rule)?;
+        crate::failpoint!(ContentAccess, root);
+        Ok(Self(pinned))
+    }
+
+    pub(crate) fn tree(&self) -> Result<Vec<FileEntry>> {
+        self.0.tree()
+    }
+
+    /// The text of a regular file of at most [`MAX_FILE_BYTES`]; `None` for
+    /// anything else.
+    pub(crate) fn text(&self, path: &str) -> Result<Option<String>> {
+        let file = self.0.file(relative(path)?)?;
+        let meta = file.metadata().at(path)?;
+        if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
+            return Ok(None);
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes).at(path)?;
+        if bytes.len() as u64 > MAX_FILE_BYTES || bytes.contains(&0) {
+            return Ok(None);
+        }
+        Ok(String::from_utf8(bytes).ok())
     }
 }
 
