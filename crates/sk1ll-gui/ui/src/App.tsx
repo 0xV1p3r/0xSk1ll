@@ -21,7 +21,7 @@ import { Draft, type DraftSession, type DraftTarget } from './Draft';
 import { Conflicts } from './Conflicts';
 import { Imports } from './Imports';
 import { Log } from './Log';
-import { Skills, type LibrarySession, type SkillsHandoff } from './Skills';
+import { Skills, newLibrarySession, type SkillsHandoff } from './Skills';
 import { canLeaveFile, type FileEditState } from './SkillFile';
 import { dialogBusy, useResource } from './hooks';
 import { allTopics, eventTopics, type Topic } from './invalidation';
@@ -132,7 +132,7 @@ export function App() {
     try { localStorage.setItem(sidebarKey, String(open)); } catch { return; }
   }, []);
   const [skillsHandoff, setSkillsHandoff] = useState<SkillsHandoff>({});
-  const librarySession = useRef<LibrarySession>({ search: '', filter: 'all', sort: { column: 'name', descending: false }, scroll: 0 });
+  const librarySession = useRef(newLibrarySession);
   const [draftTarget, setDraftTarget] = useState<DraftTarget>();
   const draftSession = useRef<DraftSession>({ excluded: [], expanded: [] });
   // Each request increments, so the dialog opens again even when Imports is already shown.
@@ -260,8 +260,8 @@ export function App() {
         if (input) { event.preventDefault(); input.focus(); }
       }
     };
-    // The palette's query is nothing to lose, and the file editor has its own guard.
-    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
+    // The palette's query and a tag half typed are nothing to lose, and the file editor has its own guard.
+    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content, #new-tag') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
     window.addEventListener('resize', resize); window.addEventListener('keydown', keydown); window.addEventListener('input', input);
     return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); window.removeEventListener('input', input); };
   }, []);

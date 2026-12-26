@@ -104,7 +104,7 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'skill: pdf{Enter}');
   expect(await screen.findByRole('dialog', { name: /pdf/ })).toBeTruthy();
   expect(window.location.hash).toBe('#/library');
-  expect((screen.getByLabelText(/^Search by name/) as HTMLInputElement).value).toBe('');
+  expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('');
 });
 
 it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
