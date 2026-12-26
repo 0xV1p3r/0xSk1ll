@@ -39,7 +39,7 @@ pub(crate) enum Keep {
     /// replaced, what a copy into the repo left out): kept, changed, until
     /// adopted or discarded.
     Unique,
-    /// A hand edit the user chose to overwrite (a forced sync): kept until
+    /// An edit the user chose to overwrite (a forced sync, a Restore): kept until
     /// adopted or discarded, but no Conflict (see [`super::State::Overwritten`]).
     Overwritten,
 }

@@ -101,8 +101,8 @@ pub enum Source {
     /// A sync or an Adopt, from a harness (or, for Adopt, from the repo
     /// item it replaced): the entry's `harness` names where.
     Harness,
-    /// A pull, a Restore that kept the version a pull is Blocked on, or
-    /// Recover Adopt of such an entry, from the skills repo's working tree.
+    /// A pull, a Restore, or Recover Adopt of such an entry, from the skills
+    /// repo's working tree.
     Pull,
 }
 
@@ -114,11 +114,12 @@ pub enum State {
     /// a routine copy is pruned on its own after [`GRACE`].
     Unchanged,
     /// It holds a change no other copy may have (a save during the swap, a
-    /// Draft edit Adopt replaced, someone's version a Restore kept): never
-    /// pruned, and it needs the user, who adopts or discards it.
+    /// Draft edit Adopt replaced, the version a pull is Blocked on that a
+    /// Restore kept): never pruned, and it needs the user, who adopts or
+    /// discards it.
     Changed,
-    /// The hand edit the user chose to overwrite (a forced sync), just as
-    /// it was: kept until adopted or discarded, but it needs no one, so it
+    /// The edit the user chose to overwrite (a forced sync, a Restore), just
+    /// as it was: kept until adopted or discarded, but it needs no one, so it
     /// is no Conflict. A write to it since makes it [`State::Changed`].
     Overwritten,
 }
@@ -156,7 +157,7 @@ pub struct Entry {
     /// It differs from what was expected to be set aside, or is kept as
     /// such: never pruned. See [`State`] for what that means to the user.
     pub changed: bool,
-    /// It is the hand edit the user chose to overwrite, unchanged since.
+    /// It is the edit the user chose to overwrite, unchanged since.
     pub overwritten: bool,
     /// Where [`adopt`] puts the content, if it can tell (`None` for a skill
     /// link, which holds no content of its own, content of another repo,
@@ -310,7 +311,20 @@ pub fn adopt(repo: &Repo, id: &str, lock: &crate::EngineLock) -> Result<PathBuf>
 /// Refused for an entry of another repo, and for a pull's entry while
 /// that pull is pending.
 pub fn discard(repo: &Repo, id: &str) -> Result<()> {
-    adopt::discard(repo, id)
+    adopt::discard(&Resolver::new(repo), id)
+}
+
+/// [`discard`]s each of `ids`, carrying on past one it refuses: returns
+/// those, with why. One that is gone already (pruned since it was listed)
+/// is done.
+pub fn discard_each(repo: &Repo, ids: &[String]) -> Vec<(String, Error)> {
+    let resolver = Resolver::new(repo);
+    let discard = |id: &String| match find(id) {
+        Ok(None) => None,
+        Ok(Some(_)) => adopt::discard(&resolver, id).err(),
+        Err(e) => Some(e),
+    };
+    ids.iter().filter_map(|id| discard(id).map(|e| (id.clone(), e))).collect()
 }
 
 /// Removes the entries that still match what was expected and were set

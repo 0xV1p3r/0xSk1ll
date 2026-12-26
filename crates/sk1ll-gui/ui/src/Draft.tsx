@@ -9,11 +9,11 @@ import { Textarea } from '@/components/ui/textarea';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { toast } from './toast';
-import { api, errorMessage } from './api';
+import { api, errorMessage, errorStatus } from './api';
 import { useMutation, useResource } from './hooks';
 import { plural, pullToast, pushToast, splitItem } from './model';
 import { Action, ChangeBadge, DiffView, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, diffCounts } from './shared';
-import { captureReview, confirmReview, itemLabel, itemLabels, loadDraft, reconcileReview, type DraftReview } from './draftReview';
+import { captureReview, confirmReview, itemLabel, itemLabels, loadDraft, reconcileReview, reviewedItems, type DraftReview } from './draftReview';
 import type { DraftEntry, CommitResponse, PullKeepResult, PullResult, StatusView } from './types';
 
 function Diff({ item, diff, className }: { item: string; diff: string; className?: string }) {
@@ -27,8 +27,8 @@ function Counts({ diff }: { diff: string }) {
 function Inset({ children, focusRef }: { children: ReactNode; focusRef?: RefObject<HTMLDivElement | null> }) {
   return <div ref={focusRef} tabIndex={focusRef && -1} className="border-b px-3.5 py-3 outline-none">{children}</div>;
 }
-function DraftItem({ item, change, paths, diff, checked, toggle, disabled, open, onOpenChange, unpushed }: {
-  item: string; change: DraftEntry['change']; paths: string[]; diff: string; checked: boolean; toggle: () => void; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void; unpushed: boolean;
+function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disabled, open, onOpenChange, unpushed }: {
+  item: string; change: DraftEntry['change']; paths: string[]; diff: string; diffError?: string; checked: boolean; toggle: () => void; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void; unpushed: boolean;
 }) {
   const { kind, name } = splitItem(item);
   return <Collapsible open={open} onOpenChange={onOpenChange} data-item={item} className="min-w-0 max-w-full scroll-mt-14 px-3.5 py-3">
@@ -41,7 +41,7 @@ function DraftItem({ item, change, paths, diff, checked, toggle, disabled, open,
       <CollapsibleTrigger render={<Button variant="ghost" size="default" className="group/diff" data-diff aria-label={`Diff for ${item}`} />}>
         <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />Diff</CollapsibleTrigger>
     </div>
-    <CollapsibleContent className="min-w-0 max-w-full"><Diff item={item} diff={diff} className="mt-3 ml-7" /></CollapsibleContent>
+    <CollapsibleContent className="min-w-0 max-w-full">{diffError ? <ErrorNotice error={diffError} title="Could not read the diff" /> : <Diff item={item} diff={diff} className="mt-3 ml-7" />}</CollapsibleContent>
   </Collapsible>;
 }
 function ReviewNotice({ review, disabled, accept }: { review: DraftReview; disabled: boolean; accept: () => void }) {
@@ -55,7 +55,7 @@ function ReviewNotice({ review, disabled, accept }: { review: DraftReview; disab
   </Notice>}{entries.map(entry =>
     <Collapsible key={entry.item} open={expanded.includes(entry.item)} onOpenChange={open => setExpanded(previous => open ? [...previous, entry.item] : previous.filter(item => item !== entry.item))} className="min-w-0 max-w-full"><CollapsibleTrigger render={<Button variant="ghost" size="default" className="group/diff -ml-2 h-auto min-h-8 max-w-full shrink flex-wrap justify-start py-1 text-left whitespace-normal" />}>
       <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" /><span className="max-w-[calc(100%-2rem)] min-w-0 text-foreground [overflow-wrap:anywhere]">{splitItem(entry.item).name}</span><KindBadge kind={splitItem(entry.item).kind} /><ChangeBadge change={entry.change} /><Counts diff={entry.diff} />
-    </CollapsibleTrigger><CollapsibleContent className="min-w-0 max-w-full"><Diff item={entry.item} diff={entry.diff} className="mt-1 mb-2" /></CollapsibleContent></Collapsible>)}</>;
+    </CollapsibleTrigger><CollapsibleContent className="min-w-0 max-w-full">{entry.diffError ? <ErrorNotice error={entry.diffError} title="Could not read the diff" /> : <Diff item={entry.item} diff={entry.diff} className="mt-1 mb-2" />}</CollapsibleContent></Collapsible>)}</>;
 }
 // What Draft returns to after another screen; the App holds it. `message` is the unsent commit message for `items`,
 // kept only once it was edited.
@@ -80,7 +80,7 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
     const sent = ++clock.current, entries = await loadDraft(), done = gone.current;
     return done && sent < done.at ? entries.filter(entry => !done.items.includes(entry.item)) : entries;
   }, []);
-  const { data, setData, error, loading } = useResource(load, revision);
+  const { data, setData, error, loading, refresh } = useResource(load, revision);
   const ownSession = useRef<DraftSession>({ excluded: [], expanded: [] });
   const memory = session ?? ownSession;
   const [excluded, setExcluded] = useState(() => memory.current.excluded);
@@ -159,14 +159,29 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
     if (next.changes.length) latch(next);
     return !next.changes.length;
   };
+  const saveReviewed = async <T,>(review: DraftReview, latch: (review: DraftReview) => void, save: () => Promise<T>) => {
+    if (!await stillReviewed(review, latch)) return;
+    try { return await save(); }
+    catch (error) {
+      const message = errorMessage(error);
+      if (errorStatus(error) !== 409 || !message.startsWith('Draft changed since review:')) throw error;
+      try {
+        const entries = await load();
+        const next = reconcileReview(review, entries);
+        setData(entries);
+        latch(next.changes.length ? next : { ...next, changes: [message] });
+      } catch {
+        latch({ ...review, changes: [message] });
+        await refresh();
+      }
+    }
+  };
   // What a finished commit or Restore took out of the Draft leaves the list at once.
   const leave = (items: string[]) => { gone.current = { at: ++clock.current, items }; setData(previous => previous?.filter(entry => !items.includes(entry.item))); };
   const items = data?.map(entry => entry.item).filter(item => !excluded.includes(item)) ?? [];
   const all = !!data?.length && items.length === data.length;
   const blocked = status.report.blocked || status.report.clashes.length > 0;
   const clashes = status.report.clashes;
-  // The Daemon keeps the machine's version of a clashing item in recovery when it is restored.
-  const restoreKept = restoreReview?.items.filter(item => clashes.includes(item)) ?? [];
   const keepItems = keep?.all ? clashes : keep?.items ?? [];
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
   const pullAction = (size: 'sm' | 'default') => !noOrigin && <Action label="Pull Baseline" failure="Pull failed" size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
@@ -206,8 +221,10 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
   const submitCommit = () => {
     if (!canCommit || !commit || !commitReview) return;
     void committing.run(async (): Promise<Result | undefined> => {
-      if (!await stillReviewed(commitReview, review => setCommit(value => value && { ...value, review }))) return;
-      const value: Result = { ...await api.commit({ items: commitReview.items, message: commit.message }), offline: false };
+      const committed = await saveReviewed(commitReview, review => setCommit(value => value && { ...value, review }),
+        () => api.commit({ items: commitReview.items, message: commit.message, reviewed: reviewedItems(commitReview) }));
+      if (!committed) return;
+      const value: Result = { ...committed, offline: false };
       if (standalone && status.has_origin && pushAfterCommit) {
         try { await api.push(); return { ...value, pushed: true, push_error: null }; } catch (e) {
           const failed = { ...value, push_error: errorMessage(e) }, after = await api.status().catch(() => undefined);
@@ -228,12 +245,11 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
   const submitRestore = () => {
     if (!restoreReview || restoreReview.changes.length || !restoreCount || reviewDisabled) return;
     void restoring.run(async () => {
-      if (!await stillReviewed(restoreReview, review => setRestore(value => value && { review }))) return false;
-      await api.restore({ items: restoreReview.items, all: false });
-      return true;
+      return saveReviewed(restoreReview, review => setRestore(value => value && { review }),
+        () => api.restore({ items: restoreReview.items, all: false, reviewed: reviewedItems(restoreReview) }));
     }, done => {
       if (!done) return;
-      toast({ title: 'Restore complete' }); leave(restoreReview.items); setRestore(undefined);
+      toast({ title: 'Restore complete', description: done.kept?.length || done.overwritten?.length ? 'What you discarded is kept in Recovered content.' : undefined }); leave(restoreReview.items); setRestore(undefined);
       setResult(previous => previous?.uncommitted ? undefined : previous);
     });
   };
@@ -298,7 +314,7 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
       <DialogContent className="sm:max-w-2xl" finalFocus={() => { if (!completion.current) return commitTrigger.current; completion.current.focus(); return false; }} busy={committing.pending}
         onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>{standalone ? 'Commit to local repository' : 'Commit to Baseline'}</DialogTitle>
         <DialogDescription>{commitReview?.items.length ? `${plural(commitReview.items.length, 'Draft item')} selected. Expand an item to review its diff.${standalone ? '' : disconnected ? ' Server disconnected: this commit stays on this Machine until it reconnects.' : ' Commit also pushes to the Server, so other Machines pick it up.'}` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
-        {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled} accept={acceptCommit} />}
+        {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled || loading} accept={acceptCommit} />}
         <ErrorNotice error={error} title="Could not read the Draft" />
         <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message"
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
@@ -327,11 +343,9 @@ export function Draft({ revision, status, statusAt, changed, target, session }: 
     <Dialog open={!!restore} onOpenChange={open => { if (!open && !restoring.pending) setRestore(undefined); }}>
       <DialogContent className="sm:max-w-2xl" finalFocus={restoreTrigger} busy={restoring.pending}><DialogHeader>
         <DialogTitle>Restore {plural(restoreCount, 'Draft item')}?</DialogTitle>
-        <DialogDescription className="[overflow-wrap:anywhere]">Return {restoreReview && restoreCount ? itemLabels(restoreReview.items) : 'no items'} to Baseline. {!restoreKept.length ? `Draft changes to ${restoreCount === 1 ? 'this item' : 'these items'} will be lost.`
-          : restoreKept.length === restoreCount ? `Your ${restoreCount === 1 ? 'version is' : 'versions are'} kept in Recovery, where you can still Adopt ${restoreCount === 1 ? 'it' : 'them'}.`
-          : `Draft changes will be lost, except to ${restoreKept.map(item => itemLabel(item, restoreReview?.items ?? [])).join(', ')}, which ${restoreKept.length === 1 ? 'is' : 'are'} kept in Recovery.`}</DialogDescription>
+        <DialogDescription className="[overflow-wrap:anywhere]">Return {restoreReview && restoreCount ? itemLabels(restoreReview.items) : 'no items'} to Baseline. Your {restoreCount === 1 ? 'version is' : 'versions are'} kept in Recovery, where you can still Adopt {restoreCount === 1 ? 'it' : 'them'}.</DialogDescription>
       </DialogHeader>
-        {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled}
+        {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled || loading}
           accept={() => setRestore({ review: confirmReview(restoreReview) })} />}
         <ErrorNotice error={error} title="Could not read the Draft" /><ErrorNotice error={restoring.error} title="Restore failed" /><DialogFooter>
           <Button variant="outline" disabled={restoring.pending} onClick={() => setRestore(undefined)}>Cancel</Button>

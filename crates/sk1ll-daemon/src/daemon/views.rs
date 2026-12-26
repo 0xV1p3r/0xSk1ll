@@ -4,7 +4,7 @@ use sk1ll_core::ItemRef;
 use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, Action, ActionKind, Item};
 
-use crate::local_api::{ConflictTarget, ConflictView, PlacementView};
+use crate::local_api::{ConflictKind, ConflictTarget, ConflictView, PlacementView};
 
 /// The items a conflict action is about.
 pub(super) fn conflict_items(a: &Action) -> Vec<ItemRef> {
@@ -27,6 +27,7 @@ pub(super) fn recovered_view(entry: recovery::Entry) -> ConflictView {
         name: entry.dest.file_name().unwrap_or_default().to_string_lossy().into_owned(),
         items: vec![entry.item],
         harness: entry.harness,
+        conflict_kind: None,
         dest: entry.dest,
         path: Some(entry.path),
         displaced_at: Some(entry.displaced_at),
@@ -63,11 +64,7 @@ pub(super) fn placement_view(a: &Action) -> PlacementView {
 }
 
 pub(super) fn conflict_view(a: &Action) -> ConflictView {
-    let (name, adoptable) = match &a.item {
-        Item::Skill { name, .. } => (name.clone(), true),
-        Item::Rule { file, .. } => (file.strip_suffix(".md").unwrap_or(file).to_string(), true),
-        Item::Instructions { .. } => (BLOCK_NAME.to_string(), false),
-    };
+    let (kind, name) = conflict_identity(&a.item);
     ConflictView {
         kind: None,
         id: None,
@@ -76,11 +73,12 @@ pub(super) fn conflict_view(a: &Action) -> ConflictView {
         displaced_at: None,
         detected_at: modified_at(&a.dest),
         harness: a.harness.clone(),
-        name,
+        conflict_kind: Some(kind),
+        name: name.into(),
         items: conflict_items(a),
         dest: a.dest.clone(),
         reason: a.reason.clone(),
-        adoptable,
+        adoptable: kind != ConflictKind::Instructions,
         changed: false,
         overwritten: false,
         source: None,
@@ -116,10 +114,13 @@ pub(super) fn modified_at(path: &Path) -> Option<u64> {
 }
 
 pub(super) fn matches_target(a: &Action, t: &ConflictTarget) -> bool {
-    a.harness == t.harness
-        && match &a.item {
-            Item::Skill { name, .. } => *name == t.name,
-            Item::Rule { file, .. } => *file == t.name || *file == format!("{}.md", t.name),
-            Item::Instructions { rules, .. } => t.name == BLOCK_NAME || rules.contains(&t.name),
-        }
+    a.harness == t.harness && conflict_identity(&a.item) == (t.kind, t.name.as_str())
+}
+
+fn conflict_identity(item: &Item) -> (ConflictKind, &str) {
+    match item {
+        Item::Skill { name, .. } => (ConflictKind::Skill, name),
+        Item::Rule { file, .. } => (ConflictKind::Rule, file.strip_suffix(".md").unwrap_or(file)),
+        Item::Instructions { .. } => (ConflictKind::Instructions, BLOCK_NAME),
+    }
 }

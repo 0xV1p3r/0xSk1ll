@@ -62,7 +62,13 @@ impl Daemon {
         };
         let result = match result {
             Ok((r, kept)) if self.remote.pushes_commits() && !matches!(r, PullResult::Blocked { .. }) => {
-                self.push_pending().await.map(|_| (r, kept))
+                // What the server refused for good waits for a new commit or
+                // an explicit push.
+                match self.blocking(|d, _| d.head_refused()).await {
+                    Ok(true) => Ok((r, kept)),
+                    Ok(false) => self.push_pending().await.map(|_| (r, kept)),
+                    Err(e) => Err(e),
+                }
             }
             result => result,
         };
@@ -236,6 +242,7 @@ impl Daemon {
             let pushed = self
                 .network(move |d| {
                     let root = d.repo_root();
+                    d.remote.check_push(root)?;
                     let pushed = Repo::open_git_only(root).and_then(|repo| repo.push_commit(&sent));
                     if pushed.is_ok() {
                         let remote = plumbing::remote_head(root)?;
@@ -348,9 +355,14 @@ impl Daemon {
         let root = self.repo_root();
         let moved = !plumbing::is_ancestor(root, sha, "HEAD")?;
         let uncommitted = moved && Repo::open_git_only(root)?.draft()?.iter().any(|d| items.contains(&d.item));
-        let head = plumbing::rev(root, "HEAD")?;
-        let refused = self.lifecycle().push_refused().is_some_and(|r| Some(&r.commit) == head.as_ref());
-        Ok((refused && !uncommitted, uncommitted))
+        Ok((self.head_refused()? && !uncommitted, uncommitted))
+    }
+
+    /// Whether the server refused to take the current `HEAD` for good.
+    fn head_refused(&self) -> Result<bool> {
+        let lifecycle = self.lifecycle();
+        let Some(refused) = lifecycle.push_refused() else { return Ok(false) };
+        Ok(plumbing::rev(self.repo_root(), "HEAD")?.as_ref() == Some(&refused.commit))
     }
 
     pub(super) fn commit_locally(&self, eng: &mut Engine, req: CommitRequest) -> Result<CommitResponse> {
@@ -358,7 +370,7 @@ impl Daemon {
         self.lock_repo(eng)?;
         let repo = Repo::open_git_only(self.repo_root())?;
         let draft = repo.draft()?;
-        let items = req.items.iter().map(|i| ItemRef::resolve(i, &draft)).collect::<Result<Vec<_>, _>>()?;
+        let items = super::content::check_draft_review(&repo, &draft, req.reviewed.as_deref(), &req.items, false)?;
         if items.is_empty() {
             return Err(Error::BadRequest("name the draft items to commit".into()));
         }
@@ -370,7 +382,9 @@ impl Daemon {
             None if !repo.has_git_identity()? => Some(machine_author(&id)),
             None => None,
         };
-        let sha = repo.commit(&items, &message, author.as_deref())?;
+        let reviewed: Vec<_> =
+            req.reviewed.into_iter().flatten().map(|entry| (entry.item, entry.fingerprint)).collect();
+        let sha = repo.commit_reviewed(&items, &message, author.as_deref(), &reviewed)?;
         if self.is_standalone() {
             self.note(|lc| lc.mark_draft_commit_complete());
         }

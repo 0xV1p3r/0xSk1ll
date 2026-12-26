@@ -11,9 +11,9 @@ use sk1ll_daemon::DaemonState;
 use sk1ll_daemon::client::Client;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddImportRequest, CommitRequest, CommitResponse, Connection, Event, Fresh, ImportChangesQuery, ImportName,
-    ItemQuery, ItemsQuery, JoinCodeRequest, PullKeepRequest, PullResult, ResolveImportRequest, RestoreRequest,
-    SetHarnessAssignment, SetHarnessEnabled, SyncPreviewQuery, UpdateImportQuery,
+    AddImportRequest, CommitRequest, CommitResponse, ConflictDiffRequest, ConflictKind, ConflictTarget, Connection,
+    Event, Fresh, ImportChangesQuery, ItemQuery, ItemsQuery, JoinCodeRequest, PullKeepRequest, PullResult,
+    ResolveImportRequest, RestoreRequest, SetHarnessAssignment, SetHarnessEnabled, SyncPreviewQuery, UpdateImportQuery,
 };
 use sk1ll_daemon::state::PullState;
 use sk1ll_proto::{
@@ -469,8 +469,12 @@ async fn blocked_pull_reports_clashes_and_keeps_files() {
     eventually(|| async { (b.status().await.connection == Connection::Connected).then_some(()) }).await;
 
     // Restoring the clashing item is a draft change: the pull is retried.
-    let kept =
-        b.client.call::<ep::Restore>((), &RestoreRequest { items: vec!["x".into()], all: false }).await.unwrap().kept;
+    let kept = b
+        .client
+        .call::<ep::Restore>((), &RestoreRequest { items: vec!["x".into()], ..Default::default() })
+        .await
+        .unwrap()
+        .kept;
     eventually(|| async {
         let s = b.status().await;
         (!s.report.blocked && s.report.baseline.as_deref() == Some(p.sha.as_str())).then_some(())
@@ -1047,14 +1051,233 @@ async fn joining_with_an_independent_clone_is_refused() {
     assert!(!ok && err.contains("branch `master`") && err.contains("`main`"), "{err}");
     assert!(server.row("gamma").await.is_none());
 
-    // On `main` but with a history of its own: refused once the server can be fetched.
+    // On `main`, its commits are local ones: refused before the code is spent too.
     git(&repo, &["branch", "-m", "master", "main"]);
+    let (ok, err) = try_join(&m, &server, &code).await;
+    assert!(!ok && err.contains("draft or local commits"), "{err}");
+    assert!(server.row("gamma").await.is_none());
+
+    // As far as the clone knows they were pushed, but its history is its
+    // own: refused once the server can be fetched.
+    git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     let (ok, err) = try_join(&m, &server, &code).await;
     assert!(!ok && err.contains("shares no history"), "{err}");
     assert_eq!(server.head(), baseline, "nothing was pushed");
     let bare = server.data().join("repo.git");
     let branches = git(&bare, &["for-each-ref", "--format=%(refname)", "refs/heads/"]);
     assert_eq!(branches, "refs/heads/main");
+}
+
+/// Without a daemon, too, a first join refuses a Draft and local commits
+/// before it spends the code.
+#[tokio::test]
+async fn a_first_join_without_a_daemon_refuses_a_draft_before_spending_the_code() {
+    let server = Server::start().await;
+    let (_a, _b, baseline) = fleet_of_two(&server).await;
+    let m = machine("gamma");
+    let repo = m.repo();
+    std::fs::create_dir_all(repo.parent().unwrap()).unwrap();
+    git(m.home.path(), &["clone", "--quiet", server.data().join("repo.git").to_str().unwrap(), repo.to_str().unwrap()]);
+    git(&repo, &["remote", "set-url", "origin", &format!("{}{}", server.url(), sk1ll_proto::REPO_PATH)]);
+    let code = server.join_code().await;
+    m.write_repo("personal/x/SKILL.md", "my draft\n");
+    for state in ["draft", "local commit"] {
+        if state == "local commit" {
+            git(&repo, &["commit", "--quiet", "-am", "mine"]);
+        }
+        let (ok, err) = try_join(&m, &server, &code).await;
+        assert!(!ok && err.contains("draft or local commits"), "{state}: {err}");
+        assert!(server.row("gamma").await.is_none() && !m.state_path().exists(), "{state}");
+        assert_eq!(sk1ll_testkit::read(&repo.join("personal/x/SKILL.md")), "my draft\n");
+    }
+    git(&repo, &["reset", "--quiet", "--hard", &baseline]);
+    let (ok, err) = try_join(&m, &server, &code).await;
+    assert!(ok, "the code was not spent: {err}");
+}
+
+/// A joined Machine's commits go to the server or are not reported as pushed.
+#[tokio::test]
+async fn a_push_url_of_its_own_never_takes_a_joined_machines_commits() {
+    let server = Server::start().await;
+    let (mut a, _b, baseline) = fleet_of_two(&server).await;
+    let elsewhere = a.home.path().join("elsewhere.git");
+    sk1ll_testkit::git::init_bare(&elsewhere);
+    git(&a.repo(), &["config", "remote.origin.pushurl", elsewhere.to_str().unwrap()]);
+    a.write_repo("personal/y/SKILL.md", "y\n");
+    let committed = a.commit(&["y"]).await;
+    assert!(!committed.pushed, "{committed:?}");
+    assert!(committed.push_error.as_deref().unwrap_or_default().contains("elsewhere.git"), "{committed:?}");
+    let error = a.client.push().await.unwrap_err();
+    assert_eq!(error.status, Some(409), "{error}");
+    assert_eq!(server.head(), Some(baseline));
+    assert!(git(&elsewhere, &["for-each-ref"]).is_empty());
+
+    // A start drops the push URL, so the queued commit reaches the server.
+    a.stop();
+    a.start().await;
+    eventually(|| async { (server.head() == Some(committed.sha.clone())).then_some(()) }).await;
+    assert!(git(&elsewhere, &["for-each-ref"]).is_empty());
+}
+
+/// A daemon that waited for a join to end works with that join's
+/// credentials, though it prepared git's environment before.
+#[tokio::test]
+async fn a_daemon_started_during_a_join_uses_the_new_credentials() {
+    let server = Server::start().await;
+    let mut m = machine("alpha");
+    m.join(&server).await;
+    let key = m.state().registration_key();
+    let cfg = sk1ll_daemon::Config {
+        state: m.state_path(),
+        machine_config: m.machine_toml(),
+        assignment: m.assignment_path(),
+        state_dir: m.home.state_dir(),
+        cache_dir: m.home.cache_dir(),
+        socket: m.home.socket(),
+        ..sk1ll_daemon::Config::new().unwrap()
+    };
+    let aside = m.home.path().join("daemon.json");
+    // `joining` holds the machine lock and has yet to store the credentials.
+    let joining = |m: &DaemonMachine| {
+        std::fs::rename(m.state_path(), &aside).unwrap();
+        sk1ll_daemon::MachineLock::acquire(&cfg).unwrap()
+    };
+    let waiting = |m: &DaemonMachine| m.log().matches("waiting for another sk1ll process").count();
+
+    let lock = joining(&m);
+    m.spawn();
+    eventually(|| async { (waiting(&m) == 1).then_some(()) }).await;
+    std::fs::rename(&aside, m.state_path()).unwrap();
+    drop(lock);
+    eventually(|| async { (m.client.status().await.ok()?.connection == Connection::Connected).then_some(()) }).await;
+    m.write_repo("personal/x/SKILL.md", "x\n");
+    let committed = m.commit_all().await;
+    assert!(committed.pushed, "{committed:?}");
+    assert_eq!(m.log().matches("restarting to use the new credentials").count(), 1);
+    m.stop();
+
+    // One already restarted for this registration doesn't do so again.
+    let lock = joining(&m);
+    let mut child =
+        m.command().env("SK1LL_DAEMON_RESTARTED_FOR", key).stderr(std::process::Stdio::piped()).spawn().unwrap();
+    // It prepares its environment before it logs; the lock holds it after.
+    let mut lines = std::io::BufRead::lines(std::io::BufReader::new(child.stderr.take().unwrap()));
+    assert!(lines.any(|line| line.unwrap().contains("waiting for another sk1ll process")));
+    std::fs::rename(&aside, m.state_path()).unwrap();
+    drop(lock);
+    let rest: Vec<String> = lines.map(Result::unwrap).collect();
+    assert!(!child.wait().unwrap().success());
+    assert!(rest.iter().any(|line| line.contains("still changes")), "{rest:?}");
+}
+
+/// Sends `route` with `body` to the daemon's socket, and disconnects without
+/// reading the response once `reached` is done.
+async fn request_and_leave(m: &DaemonMachine, route: &str, body: &str, reached: impl Future<Output = ()>) {
+    use tokio::io::AsyncWriteExt;
+    let mut stream = tokio::net::UnixStream::connect(m.client.socket()).await.unwrap();
+    let request = format!(
+        "{route} HTTP/1.1\r\nHost: localhost\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    tokio::time::timeout(Duration::from_secs(20), reached).await.expect("the request got that far");
+    drop(stream);
+    // Long enough for the daemon to notice.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+/// A rejoin whose client leaves after the daemon stored the new credentials
+/// and halted still ends in the restart that brings them into effect.
+#[tokio::test]
+async fn a_rejoin_whose_client_disconnects_still_restarts_the_daemon() {
+    use axum::routing::{get, post};
+    use sk1ll_daemon::local_api::JoinApiRequest;
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let (fetching, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let app = axum::Router::new()
+        .route(
+            "/api/join",
+            post(|| async {
+                axum::Json(sk1ll_proto::JoinResponse {
+                    machine_id: "candidate".into(),
+                    token: "candidate-token".into(),
+                    repo_path: sk1ll_proto::REPO_PATH.into(),
+                    assignment: snapshot(9, &["z"]).assignment,
+                    revision: 9,
+                })
+            }),
+        )
+        .route(
+            "/git/repo.git/info/refs",
+            get({
+                let (fetching, release) = (fetching.clone(), release.clone());
+                move || async move {
+                    fetching.notify_one();
+                    release.notified().await;
+                    axum::http::StatusCode::INTERNAL_SERVER_ERROR
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let serving = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let mut m = solo("solo", "http://127.0.0.1:1", Some(snapshot(1, &["x"])));
+    DaemonState { revoked: true, ..m.state() }.save(&m.state_path()).unwrap();
+    git(&m.repo(), &["remote", "set-url", "origin", &format!("{url}{}", sk1ll_proto::REPO_PATH)]);
+    m.start().await;
+    assert!(m.status().await.revoked);
+    let req = JoinApiRequest {
+        server_url: url,
+        code: "once".into(),
+        admin_token: None,
+        machine_id: None,
+        copy_from: None,
+        repo: None,
+    };
+    request_and_leave(&m, "POST /join", &serde_json::to_string(&req).unwrap(), fetching.notified()).await;
+    release.notify_one();
+    eventually(|| async {
+        let status = m.client.status().await.ok()?;
+        (status.machine_id == "candidate" && !status.revoked).then_some(())
+    })
+    .await;
+    m.client.sync(&Default::default()).await.expect("the daemon manages the Machine again");
+    serving.abort();
+}
+
+/// A pull whose client leaves while git fetches keeps the next git network
+/// operation waiting until that git has ended.
+#[tokio::test]
+async fn a_disconnected_clients_fetch_still_holds_up_the_next_one() {
+    // Never accepted: the daemon stays offline and pulls only when asked.
+    let server = FakeServer::new().await;
+    let probe = tempfile::tempdir().unwrap();
+    let (runs, release) = (probe.path().join("runs"), probe.path().join("release"));
+    let ssh = format!(
+        "echo start >> '{runs}'; until test -f '{release}'; do sleep 0.04; done; echo end >> '{runs}'; exit 7; :",
+        runs = runs.display(),
+        release = release.display()
+    );
+    let mut m = solo("solo", &server.url(), Some(snapshot(1, &["x"])))
+        .with_env("GIT_SSH_COMMAND", &ssh)
+        .with_env("GIT_SSH_VARIANT", "simple")
+        .with_env("SK1LL_GIT_TIMEOUT", "20s");
+    m.start().await;
+    git(&m.repo(), &["remote", "set-url", "origin", "ssh://sk1ll.invalid/slow.git"]);
+    let log = || std::fs::read_to_string(&runs).unwrap_or_default();
+    let started = async { eventually(|| async { (!log().is_empty()).then_some(()) }).await };
+    request_and_leave(&m, "POST /pull", "", started).await;
+
+    let client = m.client.clone();
+    let next = tokio::spawn(async move { client.pull().await });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(log(), "start\n", "the next fetch started beside the first");
+    sk1ll_testkit::write(&release, "");
+    assert!(next.await.unwrap().unwrap_err().message.contains("Could not read from remote repository"));
+    assert_eq!(log(), "start\nend\nstart\nend\n");
 }
 
 /// Processes whose command line mentions `needle`.
@@ -1332,7 +1555,7 @@ async fn a_hanging_fetch_blocks_no_other_call() {
 /// answering.
 #[tokio::test]
 async fn reads_and_syncs_answer_while_a_pull_fetches() {
-    use sk1ll_daemon::local_api::{ConflictDiffRequest, ContentQuery, FileQuery};
+    use sk1ll_daemon::local_api::{ContentQuery, FileQuery};
     // Never accepted: the daemon stays offline and pulls only when asked.
     let server = FakeServer::new().await;
     let probe = tempfile::tempdir().unwrap();
@@ -1383,7 +1606,11 @@ async fn reads_and_syncs_answer_while_a_pull_fetches() {
     let conflicts = m.client.conflicts().await.unwrap();
     assert_eq!(conflicts.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["x"]);
     m.client.recovered().await.unwrap();
-    let request = ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("x".into()), id: None };
+    let request = ConflictDiffRequest::Target(ConflictTarget {
+        harness: HARNESS.into(),
+        name: "x".into(),
+        kind: ConflictKind::Skill,
+    });
     assert!(m.client.call::<ep::ConflictDiff>((), &request).await.unwrap().diff.contains("edited in the harness"));
     assert_eq!(m.client.harnesses().await.unwrap().len(), 1);
     assert!(!m.client.items().await.unwrap().is_empty());
@@ -1402,7 +1629,7 @@ async fn reads_and_syncs_answer_while_a_pull_fetches() {
 
 #[tokio::test]
 async fn skills_api_browses_content_and_adopts_only_while_connected() {
-    use sk1ll_daemon::local_api::{ConflictTarget, ContentQuery, ContentType, FileQuery};
+    use sk1ll_daemon::local_api::{ContentQuery, ContentType, FileQuery};
     let mut server = Server::start().await;
     let mut m = machine("skills");
     // Identical copies in two Harnesses, a differing third, and an empty
@@ -1462,7 +1689,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     assert!(m.client.call::<ep::SkillTree>(&q("unmanaged:pdf"), &()).await.is_err());
     server.stop();
     eventually(|| async { (m.status().await.connection == Connection::Offline).then_some(()) }).await;
-    let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into() };
+    let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into(), kind: ConflictKind::Skill };
     for result in
         [m.client.call::<ep::AdoptUnmanaged>((), &target).await, m.client.call::<ep::Adopt>((), &target).await]
     {
@@ -1505,7 +1732,7 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     let personal = m.repo().canonicalize().unwrap().join("personal/pdf");
     for entry in &originals {
         assert!(entry.adoptable && !entry.changed, "{entry:?}");
-        let request = sk1ll_daemon::local_api::ConflictDiffRequest { id: entry.id.clone(), harness: None, name: None };
+        let request = ConflictDiffRequest::Recovery { id: entry.id.clone().unwrap() };
         let diff = m.client.call::<ep::ConflictDiff>((), &request).await.unwrap();
         assert_eq!(diff.target.as_ref().and_then(|t| t.canonicalize().ok()), Some(personal.clone()));
     }
@@ -1522,7 +1749,10 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
     assert!(unmanaged.clashes_with_repo);
     assert!(
         m.client
-            .call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: "different".into(), name: "pdf".into() })
+            .call::<ep::AdoptUnmanaged>(
+                (),
+                &ConflictTarget { harness: "different".into(), name: "pdf".into(), kind: ConflictKind::Skill }
+            )
             .await
             .unwrap_err()
             .message
@@ -1536,7 +1766,6 @@ async fn skills_api_browses_content_and_adopts_only_while_connected() {
 
 #[tokio::test]
 async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignment() {
-    use sk1ll_daemon::local_api::ConflictTarget;
     let server = Server::start().await;
     let mut m = machine("adopt-retry");
     m.join(&server).await;
@@ -1550,7 +1779,7 @@ async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignme
     sk1ll_core::sync::unmanaged::prepare(&repo, &hs, HARNESS, "pdf").unwrap();
     m.start_connected().await;
     assert!(!m.skills().join(sk1ll_core::sync::INDEX_PATH).exists());
-    let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into() };
+    let target = ConflictTarget { harness: HARNESS.into(), name: "pdf".into(), kind: ConflictKind::Skill };
     m.client.call::<ep::Adopt>((), &target).await.unwrap();
     let snap: AssignmentSnapshot = server.get(&format!("/machines/{}/assignment", m.id)).await;
     let pdf = sk1ll_core::Repo::open(m.repo()).unwrap().skills().unwrap().into_iter().find(|s| s.name == "pdf");
@@ -1562,7 +1791,8 @@ async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignme
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn gui_creation_import_inventory_check_and_conflict_diff() {
-    use sk1ll_daemon::local_api::{ConflictDiffRequest, CreateItemRequest};
+    use sk1ll_core::ImportState;
+    use sk1ll_daemon::local_api::{CreateItemRequest, RemoveImportRequest};
     let mut snap = snapshot(1, &["x"]);
     snap.assignment.set_rule(HARNESS, &"diff-rule-id".parse().unwrap(), true);
     // The Import added below gets its Item ID then: the default enables it.
@@ -1619,6 +1849,7 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
     assert_eq!(inventory.imports.len(), 1);
     assert_eq!(inventory.imports[0].name, "external");
     assert!(inventory.imports[0].locked.is_some());
+    assert_eq!(inventory.imports[0].state, ImportState::Clean);
     write(upstream.path(), "SKILL.md", "upstream v2\n");
     git(upstream.path(), &["commit", "-qam", "second"]);
     let checked = m.client.call::<ep::CheckImports>((), &()).await.unwrap();
@@ -1644,7 +1875,11 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
         .client
         .call::<ep::ConflictDiff>(
             (),
-            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("x".into()), id: None },
+            &ConflictDiffRequest::Target(ConflictTarget {
+                harness: HARNESS.into(),
+                name: "x".into(),
+                kind: ConflictKind::Skill,
+            }),
         )
         .await
         .unwrap();
@@ -1662,7 +1897,11 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
         .client
         .call::<ep::ConflictDiff>(
             (),
-            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("diff-rule".into()), id: None },
+            &ConflictDiffRequest::Target(ConflictTarget {
+                harness: HARNESS.into(),
+                name: "diff-rule".into(),
+                kind: ConflictKind::Rule,
+            }),
         )
         .await
         .unwrap()
@@ -1678,14 +1917,27 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
         .client
         .call::<ep::ConflictDiff>(
             (),
-            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("external".into()), id: None },
+            &ConflictDiffRequest::Target(ConflictTarget {
+                harness: HARNESS.into(),
+                name: "external".into(),
+                kind: ConflictKind::Skill,
+            }),
         )
         .await
         .unwrap();
     assert!(diff.diff.contains("-changed sidecar") && diff.diff.contains("+vendored content"), "{}", diff.diff);
     assert!(diff.diff.contains("120000") && diff.diff.contains("alias"), "{}", diff.diff);
     assert_eq!(diff.target, Some(m.repo().join("imported/external")));
-    m.client.call::<ep::RemoveImport>((), &ImportName { name: "external".into() }).await.unwrap();
+    // The local API was last read while the import was clean.
+    m.write_repo("imported/external/SKILL.md", "saved after review\n");
+    let mut remove = RemoveImportRequest { name: "external".into(), force: false };
+    let error = m.client.call::<ep::RemoveImport>((), &remove).await.unwrap_err();
+    assert!(error.message.contains("sk1ll fork external") && error.message.contains("--force"), "{error}");
+    assert_eq!(std::fs::read_to_string(m.repo().join("imported/external/SKILL.md")).unwrap(), "saved after review\n");
+    let inventory = m.client.call::<ep::Imports>((), &()).await.unwrap();
+    assert_eq!(inventory.imports[0].state, ImportState::Modified);
+    remove.force = true;
+    m.client.call::<ep::RemoveImport>((), &remove).await.unwrap();
     assert!(m.client.call::<ep::Imports>((), &()).await.unwrap().imports.is_empty());
     assert!(!m.repo().join("imported/external").exists());
 }
@@ -1716,7 +1968,6 @@ async fn daemon_repairs_duplicate_ids_and_persists_handmade_ids_in_the_draft() {
 
 #[tokio::test]
 async fn block_conflict_diff_preserves_surrounding_notes() {
-    use sk1ll_daemon::local_api::ConflictDiffRequest;
     let mut snap = snapshot(1, &[]);
     snap.assignment.harnesses.get_mut(HARNESS).unwrap().new_rules_default = true;
     let mut m = solo("block-diff", "http://127.0.0.1:1", Some(snap));
@@ -1748,7 +1999,11 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
         .client
         .call::<ep::ConflictDiff>(
             (),
-            &ConflictDiffRequest { harness: Some(HARNESS.into()), name: Some("instructions".into()), id: None },
+            &ConflictDiffRequest::Target(ConflictTarget {
+                harness: HARNESS.into(),
+                name: "instructions".into(),
+                kind: ConflictKind::Instructions,
+            }),
         )
         .await
         .unwrap();
@@ -1760,7 +2015,11 @@ async fn block_conflict_diff_preserves_surrounding_notes() {
     // Overwrite resolves the conflict, Conflict status included: the edit
     // stays as recovered content, changed and adoptable, but the user chose
     // to overwrite it, so it needs no one.
-    let target = sk1ll_daemon::local_api::ConflictTarget { harness: HARNESS.into(), name: "instructions".into() };
+    let target =
+        ConflictTarget { harness: HARNESS.into(), name: "instructions".into(), kind: ConflictKind::Instructions };
+    let error = m.client.call::<ep::Adopt>((), &target).await.unwrap_err();
+    assert_eq!(error.status, Some(400));
+    assert!(std::fs::read_to_string(&path).unwrap().contains("Edited rule"));
     m.client.call::<ep::Overwrite>((), &target).await.unwrap();
     assert_eq!(m.client.call::<ep::Conflicts>(Fresh { fresh: true }, &()).await.unwrap(), []);
     let kept: Vec<_> = m.client.recovered().await.unwrap().into_iter().filter(|e| e.changed).collect();
@@ -2103,7 +2362,7 @@ async fn a_push_the_server_refuses_for_good_is_reported_until_fixed() {
     git(&a.repo(), &["commit", "--quiet", "-m", "by hand"]);
     // As the server binary's check does (this embedded one runs none).
     let hook = server.data().join("repo.git/hooks/pre-receive");
-    let refuse = "#!/bin/sh\nread -r old new ref\nif git cat-file -e \"$new:.gitattributes\" 2>/dev/null; then\n  \
+    let refuse = "#!/bin/sh\necho push >> attempts\nread -r old new ref\nif git cat-file -e \"$new:.gitattributes\" 2>/dev/null; then\n  \
                   echo \"sk1ll-server: refusing $new: the skills repo uses a git filter driver\" >&2\n  exit 1\nfi\n";
     std::fs::write(&hook, refuse).unwrap();
     let error = a.client.push().await.unwrap_err().to_string();
@@ -2112,6 +2371,15 @@ async fn a_push_the_server_refuses_for_good_is_reported_until_fixed() {
     let status = a.status().await;
     assert!(status.report.push_refused.as_deref().unwrap_or_default().contains("filter driver"), "{status:?}");
     eventually(|| async { server.row("alpha").await?.report?.push_refused.map(drop) }).await;
+
+    // A pull (the periodic one is the same) doesn't send it again; asking for a push does.
+    let attempts = || std::fs::read_to_string(server.data().join("repo.git/attempts")).unwrap().lines().count();
+    assert_eq!(attempts(), 1);
+    a.client.pull().await.unwrap();
+    assert_eq!(attempts(), 1);
+    assert!(a.status().await.report.push_refused.is_some());
+    a.client.push().await.unwrap_err();
+    assert_eq!(attempts(), 2);
 
     std::fs::remove_file(a.repo().join(".gitattributes")).unwrap();
     let fixed = a.commit(&["other:.gitattributes"]).await;
@@ -2742,9 +3010,31 @@ async fn standalone_join_snapshot_failure_rolls_back_and_retries_pending_registr
     assert!(sk1ll_core::EngineLock::try_acquire(&m.repo()).unwrap().is_none());
     m.client.set_assignment("solo", &AssignmentChanges { changes: vec![], ..Default::default() }).await.unwrap();
     assert!(error.message.contains("pending"), "{}", error.message);
+    let pending = || {
+        let files = std::fs::read_dir(m.state_path().parent().unwrap()).unwrap().map(|entry| entry.unwrap().path());
+        let pending = files.filter(|p| p.file_name().unwrap().to_string_lossy().starts_with("daemon-pending-join-"));
+        pending.map(|p| std::fs::read_to_string(p).unwrap()).collect::<Vec<_>>()
+    };
+    let first = pending();
+    assert_eq!(first.len(), 1);
+    assert!(!first[0].contains(&req.code), "the code itself is not kept");
+
+    // Another code is a new join: refused while the id is reserved, and
+    // with a registration of its own once it is free.
+    let req = JoinApiRequest { code: server.join_code().await, ..req };
+    let error = m.client.join(&req).await.unwrap_err();
+    assert!(error.message.contains("already joined") && error.message.contains("another code"), "{}", error.message);
+    assert_eq!(pending(), first);
+    let removed = server.http().delete(format!("{}/api/machines/solo", server.url())).bearer_auth(ADMIN);
+    removed.send().await.unwrap().error_for_status().unwrap();
+    m.client.join(&req).await.unwrap_err();
+    let second = pending();
+    assert!(second.len() == 1 && second != first, "the outdated registration is gone");
+
     std::fs::remove_dir(m.snapshot_path()).unwrap();
     // The code was consumed. Repeating the request must reuse the pending token.
     m.client.join(&req).await.unwrap();
+    assert!(second[0].contains(&m.state().token));
     eventually(|| async { m.client.status().await.ok().filter(|s| s.mode == DaemonMode::Joined).map(drop) }).await;
     assert!(sk1ll_core::EngineLock::try_acquire(&m.repo()).unwrap().is_none());
 }
@@ -2808,6 +3098,28 @@ async fn the_socket_requires_a_private_directory_and_refuses_overlong_paths() {
         assert!(!socket.exists());
     }
     assert!(!deep.exists());
+
+    // What is at the path is only ever replaced if it is a socket.
+    let private = m.home.path().join("private");
+    std::fs::create_dir(&private).unwrap();
+    std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = private.join("notes");
+    std::fs::write(&file, "the user's").unwrap();
+    let link = private.join("link");
+    symlink(&file, &link).unwrap();
+    for socket in [&file, &link] {
+        let output = m.command().env("SK1LL_DAEMON_SOCKET", socket).output().unwrap();
+        assert!(!output.status.success());
+        assert!(sk1ll_testkit::text(&output).contains("not a socket"), "{}", sk1ll_testkit::text(&output));
+        assert_eq!(std::fs::read_to_string(socket).unwrap(), "the user's");
+        assert!(link.is_symlink());
+    }
+    let stale = private.join("stale");
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    let mut m = m.with_env("SK1LL_DAEMON_SOCKET", stale.to_str().unwrap());
+    m.client = Client::new(&stale);
+    m.start().await;
+    m.stop();
 
     let fresh = m.home.path().join("fresh");
     let socket = fresh.join("daemon.sock");
@@ -3236,7 +3548,6 @@ async fn a_slow_assignment_reply_leaves_the_engine_free_and_cannot_replace_a_new
 
 #[tokio::test]
 async fn adoption_preserves_every_copy_it_no_longer_owns_when_confirmation_arrives() {
-    use sk1ll_daemon::local_api::ConflictTarget;
     use sk1ll_proto::{AssignmentOutcome, AssignmentUpdate, AssignmentWrite};
     let server = FakeServer::new().await;
     let mut m = solo("solo", &server.url(), Some(snapshot(1, &[])))
@@ -3254,7 +3565,10 @@ async fn adoption_preserves_every_copy_it_no_longer_owns_when_confirmation_arriv
             let client = m.client.clone();
             tokio::spawn(async move {
                 client
-                    .call::<ep::AdoptUnmanaged>((), &ConflictTarget { harness: HARNESS.into(), name: name.into() })
+                    .call::<ep::AdoptUnmanaged>(
+                        (),
+                        &ConflictTarget { harness: HARNESS.into(), name: name.into(), kind: ConflictKind::Skill },
+                    )
                     .await
             })
         };

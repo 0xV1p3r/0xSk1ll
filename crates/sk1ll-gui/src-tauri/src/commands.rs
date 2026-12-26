@@ -1,11 +1,9 @@
 //! Commands use the Daemon's response types and never retry writes.
-//! Draft entries also include byte fingerprints for confirmation review.
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use sk1ll_daemon::client::{Client, ClientError};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use tauri::State;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -85,6 +83,7 @@ command!(adopt(target: ConflictTarget) => Adopt((), &target));
 command!(overwrite(target: ConflictTarget) => Overwrite((), &target));
 command!(adopt_displaced(id: String) => AdoptDisplaced(&id, &()));
 command!(discard_displaced(id: String) => DiscardDisplaced(&id, &()));
+command!(discard_recovered(request: DiscardRecoveredRequest) => DiscardRecovered((), &request));
 command!(dismiss_keep_notes() => DismissKeepNotes((), &()));
 command!(harnesses() => Harnesses((), &()));
 command!(setup_harnesses() => SetupHarnesses((), &()));
@@ -141,72 +140,8 @@ command!(create_item(request: CreateItemRequest) => CreateItem((), &request));
 command!(delete_item(request: DeleteItemRequest) => DeleteItem((), &request));
 command!(rename_item(request: RenameItemRequest) => RenameItem((), &request));
 command!(check_imports() => CheckImports((), &()));
-command!(remove_import(name: String) => RemoveImport((), &ImportName { name }));
+command!(remove_import(request: RemoveImportRequest) => RemoveImport((), &request));
 command!(conflict_diff(request: ConflictDiffRequest) => ConflictDiff((), &request));
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ReviewDraftEntry {
-    #[serde(flatten)]
-    pub entry: DraftEntry,
-    pub fingerprint: String,
-}
-
-/// Textual diffs do not distinguish successive edits to binary files or symlinks.
-fn draft_fingerprint(repo: &Path, paths: &[PathBuf]) -> std::io::Result<String> {
-    let mut hash = Sha256::new();
-    let mut paths = paths.to_vec();
-    paths.sort();
-    for relative in paths {
-        let path = repo.join(&relative);
-        let bytes = relative.as_os_str().as_encoded_bytes();
-        hash.update(bytes.len().to_le_bytes());
-        hash.update(bytes);
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.is_symlink() => {
-                hash.update(b"symlink");
-                let target = std::fs::read_link(&path)?;
-                let bytes = target.as_os_str().as_encoded_bytes();
-                hash.update(bytes.len().to_le_bytes());
-                hash.update(bytes);
-            }
-            Ok(_) => {
-                hash.update(b"file");
-                let bytes = std::fs::read(&path)?;
-                hash.update(bytes.len().to_le_bytes());
-                hash.update(bytes);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => hash.update(b"missing"),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(hash.finalize().iter().map(|b| format!("{b:02x}")).collect())
-}
-
-impl Bridge {
-    pub async fn draft(&self) -> Result<Vec<ReviewDraftEntry>> {
-        let repo = self.client.status().await?.repo;
-        let entries = self.client.draft().await?;
-        tokio::task::spawn_blocking(move || {
-            entries
-                .into_iter()
-                .map(|entry| {
-                    let fingerprint = draft_fingerprint(&repo, &entry.paths).map_err(|error| CommandError {
-                        message: format!("cannot review {}: {error}", entry.item),
-                        status: None,
-                        unreachable: false,
-                    })?;
-                    Ok(ReviewDraftEntry { entry, fingerprint })
-                })
-                .collect()
-        })
-        .await
-        .map_err(|error| CommandError {
-            message: format!("cannot review Draft: {error}"),
-            status: None,
-            unreachable: false,
-        })?
-    }
-}
 
 impl Bridge {
     /// The config directories this app's environment points at: the Daemon
@@ -243,8 +178,8 @@ pub async fn adopt_harness_candidates(
 }
 
 #[tauri::command]
-pub async fn draft(bridge: State<'_, Bridge>) -> Result<Vec<ReviewDraftEntry>> {
-    bridge.draft().await
+pub async fn draft(bridge: State<'_, Bridge>) -> Result<Vec<DraftEntry>> {
+    Ok(bridge.client.draft().await?)
 }
 
 /// Local connection metadata only; it contains no credential.

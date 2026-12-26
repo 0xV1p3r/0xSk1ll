@@ -200,10 +200,10 @@ fn adopt_entry(
 }
 
 /// See [`super::discard`].
-pub(super) fn discard(repo: &Repo, id: &str) -> Result<()> {
+pub(super) fn discard(resolver: &Resolver, id: &str) -> Result<()> {
     let root = store::root()?;
     let entry = store::get(id)?;
-    Resolver::new(repo).check_repo(&entry)?;
+    resolver.check_repo(&entry)?;
     if entry.kind == Kind::Draft
         && let Some(git_dir) = entry.path.ancestors().nth(4)
         && crate::draft::pull_journal_exists(git_dir)?

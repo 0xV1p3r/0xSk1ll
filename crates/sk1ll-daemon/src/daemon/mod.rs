@@ -176,7 +176,7 @@ pub(crate) struct Daemon {
     /// One git network operation on the repo at a time (clone, fetch, push):
     /// they run without the engine mutex, and git refuses concurrent ref
     /// updates.
-    net: tokio::sync::Mutex<()>,
+    net: Arc<tokio::sync::Mutex<()>>,
     /// One Assignment write at a time, from its checks to applying the
     /// server's confirmation, as when the engine mutex covered all of it.
     assignment_writes: tokio::sync::Mutex<()>,
@@ -338,7 +338,7 @@ impl Daemon {
             snapshot: watch::channel(Snapshot::initial()).0,
             lifecycle: Mutex::new(lifecycle),
             sync_error: Mutex::default(),
-            net: tokio::sync::Mutex::new(()),
+            net: Arc::default(),
             assignment_writes: tokio::sync::Mutex::new(()),
             harness_changes: tokio::sync::Mutex::new(()),
             engine: Mutex::new(Engine { lock: None, reconciled: None, full_at: None, racy }),
@@ -425,17 +425,22 @@ impl Daemon {
     }
 
     /// Runs `f`, a git network operation on the repo (clone, fetch, push), on
-    /// a blocking thread without the engine mutex, one at a time.
+    /// a blocking thread without the engine mutex, one at a time: `f` itself
+    /// holds the lock, so a caller that stops waiting doesn't let the next
+    /// one in while git still runs.
     async fn network<T, F>(self: &Arc<Self>, f: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Daemon) -> Result<T> + Send + 'static,
     {
-        let _net = self.net.lock().await;
+        let net = self.net.clone().lock_owned().await;
         let d = self.clone();
-        tokio::task::spawn_blocking(move || f(&d))
-            .await
-            .map_err(|e| Error::Internal(anyhow::anyhow!("daemon network task failed: {e}")))?
+        tokio::task::spawn_blocking(move || {
+            let _net = net;
+            f(&d)
+        })
+        .await
+        .map_err(|e| Error::Internal(anyhow::anyhow!("daemon network task failed: {e}")))?
     }
 
     /// Fails for a read-only engine ([`Access::ReadOnly`]): it holds no

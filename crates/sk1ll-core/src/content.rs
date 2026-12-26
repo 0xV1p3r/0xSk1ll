@@ -599,9 +599,10 @@ pub fn editable_path(repo: &Repo, harnesses: &BTreeMap<String, Harness>, input: 
             matches.push((skill.path.join("SKILL.md"), Some((skill.name, skill.origin))));
         }
     }
-    for rule in repo.rules()? {
+    let rules = repo.rules()?;
+    for rule in &rules {
         if requested.as_ref().map_or(rule.name == input, |r| *r == ItemRef::Rule(rule.name.clone())) {
-            matches.push((rule.path, None));
+            matches.push((rule.path.clone(), None));
         }
     }
     if matches.len() > 1 {
@@ -622,8 +623,11 @@ pub fn editable_path(repo: &Repo, harnesses: &BTreeMap<String, Harness>, input: 
         && let Some(skill) = unmanaged::discover(repo, harnesses)?.into_iter().find(|s| s.name == name)
     {
         let harness = &skill.variants[0].locations[0].harness;
+        let selector = if rules.iter().any(|rule| rule.name == name) { format!("skill:{name}") } else { name.into() };
+        let harness = crate::draft::shell_quote(harness);
+        let selector = crate::draft::shell_quote(&selector);
         return Err(Error::Invalid(format!(
-            "`{name}` is an unmanaged skill; run `sk1ll adopt {harness} {name}` before editing"
+            "`{name}` is an unmanaged skill; run `sk1ll adopt {harness} {selector}` before editing"
         )));
     }
     Err(Error::Invalid(format!("no Skill or Rule `{input}`")))

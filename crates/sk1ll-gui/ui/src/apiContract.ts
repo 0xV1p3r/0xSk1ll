@@ -82,6 +82,9 @@ export const contract = [
 
   value<{ harness: T.ConflictView; displaced: T.ConflictView; kept: T.ConflictView; pulled: T.ConflictView }>()(harness.conflict_view),
   value<T.ConflictTarget>()(harness.conflict_target),
+  value<T.ConflictDiffRequest[]>()(harness.conflict_diff_request),
+  value<T.DiscardRecoveredRequest>()(harness.discard_recovered_request),
+  value<T.DiscardRecoveredResult>()(harness.discard_recovered_result),
   value<T.HarnessView>()(harness.harness_view),
   tagged<T.HarnessView['harness'], 'instructions_format'>()(harness.instructions_format),
   tagged<T.HarnessView['harness'], 'mode'>()(harness.link_mode),
@@ -115,6 +118,8 @@ export const contract = [
   value<T.RenameItemResponse>()(content.rename_item_response),
 
   value<T.ImportsView>()(imports.imports_view),
+  names<T.ImportState>()(imports.import_state),
+  value<T.RemoveImportRequest>()(imports.remove_import_request),
   value<T.ImportUpdated>()(imports.import_updated),
   value<T.ResolveRequest>()(imports.resolve_request),
   value<T.ResolvedSource>()(imports.resolved_source),

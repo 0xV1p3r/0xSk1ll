@@ -33,6 +33,7 @@ pub mod state;
 mod store;
 mod watch;
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, bail};
@@ -43,6 +44,15 @@ pub use machine_lock::MachineLock;
 pub use state::DaemonState;
 
 static PREPARED: AtomicBool = AtomicBool::new(false);
+
+/// The registration ([`DaemonState::registration_key`]) whose credentials
+/// [`prepare_process`] gave git, and the one this process replaced itself for
+/// ([`RESTARTED_FOR`]).
+static CREDENTIALS: Mutex<(Option<String>, Option<String>)> = Mutex::new((None, None));
+
+/// Tells a process started by [`replace_process`] which registration it was
+/// started for, so that it never replaces itself for the same one again.
+const RESTARTED_FOR: &str = "SK1LL_DAEMON_RESTARTED_FOR";
 
 /// Sets up the process environment for a daemon: git must never prompt, never
 /// writes the index for a command that only reads (the local API's readers
@@ -60,7 +70,12 @@ pub unsafe fn prepare_process(cfg: &Config) -> anyhow::Result<()> {
         // SAFETY: as above.
         unsafe { std::env::set_var(k, v) };
     }
-    if let Some(state) = DaemonState::load(&cfg.state)? {
+    let restarted_for = std::env::var(RESTARTED_FOR).ok();
+    // SAFETY: as above.
+    unsafe { std::env::remove_var(RESTARTED_FOR) };
+    let state = DaemonState::load(&cfg.state)?;
+    *daemon::lock(&CREDENTIALS) = (state.as_ref().map(DaemonState::registration_key), restarted_for);
+    if let Some(state) = state {
         for (k, v) in auth::git_credentials_env(&state) {
             // SAFETY: as above.
             unsafe { std::env::set_var(k, v) };
@@ -69,6 +84,53 @@ pub unsafe fn prepare_process(cfg: &Config) -> anyhow::Result<()> {
     // Core's recovery area and import cache follow the configuration too.
     sk1ll_core::paths::use_dirs(sk1ll_core::paths::Dirs { state: cfg.state_dir.clone(), cache: cfg.cache_dir.clone() });
     PREPARED.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Replaces this process with a fresh copy of itself (same PID, same
+/// arguments), for `registration` if that is why. Returns only if it fails.
+fn replace_process(registration: Option<&str>) -> std::io::Error {
+    use std::os::unix::process::CommandExt;
+    match std::env::current_exe() {
+        Ok(exe) => std::process::Command::new(exe)
+            .args(std::env::args_os().skip(1))
+            .envs(registration.map(|key| (RESTARTED_FOR, key)))
+            .exec(),
+        Err(e) => e,
+    }
+}
+
+/// A join that ended while the daemon waited for the machine lock stored
+/// another registration than [`prepare_process`] read: git's credentials are
+/// the old one's (or none), and only a new process can get others. Replaces
+/// this one then, before it has bound its socket or changed the repo.
+fn check_credentials(d: &Daemon) -> anyhow::Result<()> {
+    let Ok(state) = d.ident.joined() else { return Ok(()) };
+    let loaded = state.registration_key();
+    let (prepared, restarted_for) = daemon::lock(&CREDENTIALS).clone();
+    if prepared.as_ref() == Some(&loaded) {
+        return Ok(());
+    }
+    if restarted_for.as_ref() == Some(&loaded) {
+        bail!("{} still changes while the daemon starts; not starting", d.cfg.state.display());
+    }
+    tracing::info!("this Machine joined while the daemon was starting; restarting to use the new credentials");
+    Err(replace_process(Some(&loaded))).context("restarting to use the new credentials")
+}
+
+/// `setup` goes on with an engine after a join of its own: that one knows
+/// about the new registration (and its steps need no git credentials).
+fn joined_here(state: &DaemonState) {
+    daemon::lock(&CREDENTIALS).0 = Some(state.registration_key());
+}
+
+/// As [`check_credentials`], for a command's engine: a command can't start
+/// over by itself, so it stops before it has done anything.
+fn check_command_credentials(state: Option<&DaemonState>) -> anyhow::Result<()> {
+    let loaded = state.map(DaemonState::registration_key);
+    if loaded.is_some() && loaded != daemon::lock(&CREDENTIALS).0 {
+        bail!("this Machine joined a fleet while the command was starting; run the command again");
+    }
     Ok(())
 }
 
@@ -87,6 +149,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     }
     sk1ll_core::git::require_git(sk1ll_core::git::MIN_VERSION)?;
     let d = Daemon::start(cfg, MACHINE_LOCK_PATIENCE).await?;
+    check_credentials(&d)?;
     let listener = api::bind(&d.cfg.socket).await?;
     tracing::info!("sk1ll daemon {}: local API on {}", sk1ll_core::VERSION, d.cfg.socket.display());
     let socket = d.cfg.socket.clone();

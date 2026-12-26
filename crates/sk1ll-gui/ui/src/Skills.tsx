@@ -334,7 +334,7 @@ function SkillDetail({ entry, entries, missing, converting, disconnected, editor
     if (entry.type === 'unmanaged') {
       if (needsServer) throw new Error('Adopt needs a connection to the Server');
       if (!choice || clash) throw new Error('Choose a Harness variant with an available name before Adopt.');
-      await api.adoptUnmanaged({ name: entry.name, harness: choice.harness }); destination = `skill:${entry.name}`;
+      await api.adoptUnmanaged({ name: entry.name, harness: choice.harness, kind: 'skill' }); destination = `skill:${entry.name}`;
     }
     if (needsConversion) {
       // Keep the new Personal Skill selectable even before the next SSE event.

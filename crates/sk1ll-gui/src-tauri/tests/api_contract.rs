@@ -18,14 +18,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sk1ll_core::draft::Unkept;
 use sk1ll_core::git::plumbing::Setup;
-use sk1ll_core::imports::{FileWarning, ImportCommit, WarningKind};
+use sk1ll_core::imports::{FileWarning, ImportCommit, ImportState, WarningKind};
 use sk1ll_core::recovery::{Source as RecoverySource, State as RecoveryState};
 use sk1ll_core::sync::unmanaged::{Location, Variant};
 use sk1ll_core::{Change, Harness, HarnessAssignment, InstructionsFormat, ItemId, LinkMode};
 use sk1ll_daemon::Joined;
 use sk1ll_daemon::local_api::*;
 use sk1ll_daemon::service::{Manager, Started};
-use sk1ll_gui::commands::{CommandError, ReviewDraftEntry};
+use sk1ll_gui::commands::CommandError;
 use sk1ll_gui::editors::{EditorKind, EditorView, EditorsView};
 use sk1ll_gui::events::ConnectionEvent;
 use sk1ll_gui::service::ServiceInfo;
@@ -172,6 +172,7 @@ fn conflict() -> ConflictView {
         displaced_at: None,
         detected_at: Some(1_760_000_000),
         harness: "codex".into(),
+        conflict_kind: Some(ConflictKind::Skill),
         name: "code-review".into(),
         items: vec![item("skill:code-review")],
         dest: "/home/dev/.codex/skills/code-review".into(),
@@ -385,14 +386,13 @@ fn draft_golden() -> Value {
     let _every = |p: &PullResult| match p {
         PullResult::UpToDate | PullResult::Updated { .. } | PullResult::Blocked { .. } => (),
     };
-    let entry = |change| ReviewDraftEntry {
-        entry: DraftEntry {
-            item: item("skill:release-notes"),
-            change,
-            paths: vec!["personal/release-notes/SKILL.md".into()],
-        },
+    let entry = |change| DraftEntry {
+        item: item("skill:release-notes"),
+        change,
+        paths: vec!["personal/release-notes/SKILL.md".into()],
         fingerprint: "a1b2c3".into(),
     };
+    let reviewed = || Some(vec![ReviewedDraftItem { item: item("skill:deploy"), fingerprint: "a1b2c3".into() }]);
     let view = |draft| ItemView {
         item: item("skill:deploy"),
         id: Some(id("01J0DEPLOY")),
@@ -409,7 +409,7 @@ fn draft_golden() -> Value {
             sample(DiffView { item: item("skill:deploy"), target: None, diff: String::new() }),
         ],
         "commit_message": sample(CommitMessage { items: vec![item("skill:deploy")], message: "commit skill:deploy from workstation".into() }),
-        "commit_request": sample(CommitRequest { items: vec!["skill:deploy".into()], message: Some("Ship faster".into()), author: Some("Dev <dev@example.com>".into()) }),
+        "commit_request": sample(CommitRequest { items: vec!["skill:deploy".into()], message: Some("Ship faster".into()), author: Some("Dev <dev@example.com>".into()), reviewed: reviewed() }),
         "commit_response": sample(CommitResponse {
             sha: "7d1e9a0b3c5f8e2d".into(),
             items: vec![item("skill:deploy")],
@@ -419,8 +419,12 @@ fn draft_golden() -> Value {
             push_refused: false,
             uncommitted: false,
         }),
-        "restore_request": sample(RestoreRequest { items: vec!["skill:deploy".into()], all: false }),
-        "restore_response": sample(RestoreResponse { discarded: vec![item("skill:deploy")], kept: vec!["k-1".into()] }),
+        "restore_request": sample(RestoreRequest { items: vec!["skill:deploy".into()], all: false, reviewed: reviewed() }),
+        "restore_response": sample(RestoreResponse {
+            discarded: vec![item("skill:deploy")],
+            kept: vec!["k-1".into()],
+            overwritten: vec!["o-1".into()],
+        }),
         "pull_result": by_tag("state", pulls.clone()),
         "pull_keep_request": sample(PullKeepRequest { items: vec![], all: true }),
         "pull_keep_result": sample(PullKeepResult { pull: pulls[1].clone(), kept: vec![item("skill:deploy")] }),
@@ -494,6 +498,7 @@ fn harness_golden() -> Value {
         displaced_at: Some(1_760_000_000),
         detected_at: None,
         harness: "claude".into(),
+        conflict_kind: None,
         name: "notes".into(),
         items: vec![],
         dest: "/home/dev/.claude/skills/notes".into(),
@@ -528,9 +533,16 @@ fn harness_golden() -> Value {
         state: Some(RecoveryState::Changed),
         ..displaced.clone()
     };
+    let target = ConflictTarget { harness: "codex".into(), name: "code-review".into(), kind: ConflictKind::Skill };
     json!({
         "conflict_view": { "harness": sample(conflict()), "displaced": sample(displaced), "kept": sample(kept.clone()), "pulled": sample(pulled) },
-        "conflict_target": sample(ConflictTarget { harness: "codex".into(), name: "code-review".into() }),
+        "conflict_target": sample(target.clone()),
+        "conflict_diff_request": [
+            sample(ConflictDiffRequest::Target(target)),
+            sample(ConflictDiffRequest::Recovery { id: "d-1".into() }),
+        ],
+        "discard_recovered_request": sample(DiscardRecoveredRequest { ids: vec!["d-1".into()] }),
+        "discard_recovered_result": sample(DiscardRecoveredResult { left: vec![Undiscarded { id: "d-1".into(), error: "belongs to another repo".into() }] }),
         "harness_view": sample(HarnessView { name: "claude".into(), harness: claude(), origin: "detected".into() }),
         "instructions_format": by_tag("instructions_format", [InstructionsFormat::Block, InstructionsFormat::Rules].map(|instructions_format| Harness { instructions_format, ..claude() })),
         "link_mode": by_tag("mode", [LinkMode::Symlink, LinkMode::Copy].map(|mode| Harness { mode, ..claude() })),
@@ -683,8 +695,10 @@ fn imports_golden() -> Value {
             updates: vec![import_update()],
             errors: vec![ImportError { name: "internal-skills".into(), message: "git fetch failed".into() }],
             skipped: vec![sk1ll_proto::ImportSkipped { name: "private".into(), reason: "not allowed by the Server".into() }],
-            imports: vec![ImportEntry { name: "pdf".into(), source: "github:example/skills".into(), git_ref: "main".into(), path: "skills/pdf".into(), locked: Some("4e5f6a7b8c9d".into()) }],
+            imports: vec![ImportEntry { name: "pdf".into(), source: "github:example/skills".into(), git_ref: "main".into(), path: "skills/pdf".into(), locked: Some("4e5f6a7b8c9d".into()), state: ImportState::Modified }],
         }),
+        "import_state": by_name([ImportState::Clean, ImportState::Modified, ImportState::Missing]),
+        "remove_import_request": sample(RemoveImportRequest { name: "pdf".into(), force: true }),
         "import_updated": sample(ImportUpdated { name: "pdf".into(), old_commit: Some("4e5f6a7b8c9d".into()), new_commit: "c0ffee123456".into(), changed: true }),
         "resolve_request": sample(ResolveImportRequest { link: "https://github.com/example/skills".into(), path: "skills/pdf".into(), git_ref: "v2".into() }),
         "resolved_source": sample(ResolvedSource { source: "github:example/skills".into(), git_ref: "main".into(), commit: "c0ffee1234567890".into(), candidates: vec![candidate] }),

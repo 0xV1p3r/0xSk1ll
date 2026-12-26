@@ -41,7 +41,7 @@ check:
     [[ -d {{ui}}/dist ]] || pnpm -C {{ui}} build
     cargo fmt --all --check
     cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-    ! cargo tree --locked --workspace -e features,normal -i sk1ll-core | grep failpoints
+    tree=$(cargo tree --locked --workspace -e features,normal -i sk1ll-core) && ! grep failpoints <<< "$tree"
 
 # UI flow tests + Rust tests, failing if any test writes under HOME
 test:

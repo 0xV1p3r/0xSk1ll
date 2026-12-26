@@ -141,8 +141,15 @@ pub struct RepoContent {
 pub struct DraftEntry {
     pub item: ItemRef,
     pub change: ChangeKind,
-    /// Repo-relative paths.
-    pub paths: Vec<PathBuf>,
+    /// Repo-relative display paths. Non-UTF-8 paths use Git-style quoting.
+    pub paths: Vec<String>,
+    pub fingerprint: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewedDraftItem {
+    pub item: ItemRef,
+    pub fingerprint: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,6 +177,8 @@ pub struct CommitRequest {
     /// `"Name <email>"`. Default: git's identity, else the machine id.
     #[serde(default)]
     pub author: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<Vec<ReviewedDraftItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -189,6 +198,25 @@ pub struct CommitResponse {
     pub uncommitted: bool,
 }
 
+/// `POST /conflicts/displaced/discard`: the entries the user was shown, by
+/// id, so one set aside since stays.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardRecoveredRequest {
+    pub ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscardRecoveredResult {
+    /// Entries that couldn't be discarded (another repo's, or a pull is pending).
+    pub left: Vec<Undiscarded>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Undiscarded {
+    pub id: String,
+    pub error: String,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestoreRequest {
     #[serde(default)]
@@ -196,6 +224,8 @@ pub struct RestoreRequest {
     /// Restore the whole draft (`items` must be empty).
     #[serde(default)]
     pub all: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<Vec<ReviewedDraftItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,6 +236,10 @@ pub struct RestoreResponse {
     /// Blocked on, to adopt (`sk1ll recover adopt`) once the pull is done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kept: Vec<String>,
+    /// Recovery entries with the restored version of the other items: they
+    /// stay until adopted or discarded, but are no Conflict.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub overwritten: Vec<String>,
 }
 
 /// `POST /pull`.
@@ -281,7 +315,10 @@ pub struct ConflictView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detected_at: Option<u64>,
     pub harness: String,
-    /// What to pass to adopt/overwrite: a skill name, or a rule's rule name.
+    /// The kind of Harness content to pass to adopt/overwrite. Recovery uses its ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conflict_kind: Option<ConflictKind>,
+    /// A skill name, a rule name, or "instructions" for a block.
     pub name: String,
     pub items: Vec<ItemRef>,
     pub dest: PathBuf,
@@ -328,6 +365,25 @@ impl ConflictView {
 pub struct ConflictTarget {
     pub harness: String,
     pub name: String,
+    pub kind: ConflictKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    Skill,
+    Rule,
+    Instructions,
+}
+
+impl ConflictKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Skill => "skill",
+            Self::Rule => "rule",
+            Self::Instructions => "instructions",
+        }
+    }
 }
 
 /// `GET /harnesses`.
@@ -636,10 +692,18 @@ pub struct UpdateImportsRequest {
     pub force: bool,
 }
 
-/// `POST /imports/remove`, `POST /imports/fork`.
+/// `POST /imports/fork`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportName {
     pub name: String,
+}
+
+/// `POST /imports/remove`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemoveImportRequest {
+    pub name: String,
+    #[serde(default)]
+    pub force: bool,
 }
 
 /// `POST /sync`: re-sync the harnesses now.
@@ -779,6 +843,7 @@ pub struct ImportEntry {
     pub git_ref: String,
     pub path: String,
     pub locked: Option<String>,
+    pub state: sk1ll_core::ImportState,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CreateItemRequest {
@@ -815,10 +880,10 @@ pub struct RenameItemResponse {
     pub item: ItemRef,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ConflictDiffRequest {
-    pub harness: Option<String>,
-    pub name: Option<String>,
-    pub id: Option<String>,
+#[serde(untagged)]
+pub enum ConflictDiffRequest {
+    Target(ConflictTarget),
+    Recovery { id: String },
 }
 
 /// `POST /imports/{name}/update-reviewed`: update to the upstream commit

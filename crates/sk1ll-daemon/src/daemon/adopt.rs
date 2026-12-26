@@ -8,7 +8,7 @@ use sk1ll_core::{ItemRef, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentUpdate, AssignmentWrite};
 
 use crate::error::{Error, Result};
-use crate::local_api::{ConflictTarget, Event};
+use crate::local_api::{ConflictKind, ConflictTarget, DiscardRecoveredResult, Event, Undiscarded};
 
 impl Daemon {
     pub(crate) fn resolve_displaced(&self, eng: &mut Engine, id: &str, adopt: bool) -> Result<Option<PathBuf>> {
@@ -27,6 +27,18 @@ impl Daemon {
             self.event(Event::Draft);
         }
         Ok(result?)
+    }
+
+    /// `POST /conflicts/displaced/discard`: deletes the entries `ids` for
+    /// good, on the user's word, and says which of them it had to leave.
+    pub(crate) fn discard_recovered(&self, eng: &mut Engine, ids: &[String]) -> Result<DiscardRecoveredResult> {
+        self.ensure_managed()?;
+        self.lock_repo(eng)?;
+        let left = recovery::discard_each(&Repo::open_git_only(self.repo_root())?, ids);
+        self.reconcile(eng)?;
+        self.event(Event::Status);
+        let left = left.into_iter().map(|(id, e)| Undiscarded { id, error: e.to_string() }).collect();
+        Ok(DiscardRecoveredResult { left })
     }
 
     /// `POST /keep-report/dismiss-notes`: drops the notes of the keep
@@ -52,6 +64,9 @@ impl Daemon {
     /// without the engine mutex, between publishing the skill and removing
     /// the copies it came from.
     pub(crate) async fn adopt(self: &Arc<Self>, t: ConflictTarget) -> Result<()> {
+        if t.kind == ConflictKind::Instructions {
+            return Err(Error::BadRequest("move edits to an instructions block into the repo's rules by hand".into()));
+        }
         let target = t.clone();
         if self.reading(move |d| d.adopts_unmanaged(&target)).await? {
             self.store
@@ -136,6 +151,9 @@ impl Daemon {
         harnesses: &std::collections::BTreeMap<String, sk1ll_core::Harness>,
         t: &ConflictTarget,
     ) -> Result<(bool, Option<sync::unmanaged::Adoption>)> {
+        if t.kind != ConflictKind::Skill {
+            return Ok((false, None));
+        }
         let unmanaged = sync::unmanaged::discover(repo, harnesses)?
             .iter()
             .any(|s| s.name == t.name && s.variants.iter().any(|v| v.locations.iter().any(|l| l.harness == t.harness)));

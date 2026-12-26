@@ -420,16 +420,17 @@ pub fn check_shares_history(dir: &Path, env: &[(String, String)]) -> Result<()> 
 
 /// Makes `dir` a clone of `remote` (see [`check_repo_path`]). `env` is how
 /// git authenticates (see [`super::config_env`]); origin
-/// never carries credentials, and an existing clone whose origin (or push
-/// URL) still has them from an older version is rewritten without them.
+/// never carries credentials, and an existing clone whose origin still has
+/// them from an older version is rewritten without them. A push URL of its
+/// own is dropped: commits go to the server (see [`check_push_url`]).
 pub fn ensure_clone(dir: &Path, remote: &str, env: &[(String, String)]) -> Result<Setup> {
     let remote = without_credentials(remote);
     check_repo_path(dir, &remote)?;
     let setup = if dir.join(".git").exists() {
         run(dir, &["remote", "set-url", REMOTE, &remote])?;
-        let push_urls = try_run(dir, &["config", "--get-all", &format!("remote.{REMOTE}.pushurl")])?;
-        if push_urls.is_some_and(|urls| urls.lines().any(has_credentials)) {
-            run(dir, &["config", "--unset-all", &format!("remote.{REMOTE}.pushurl")])?;
+        let push_url = format!("remote.{REMOTE}.pushurl");
+        if try_run(dir, &["config", "--local", "--get-all", &push_url])?.is_some() {
+            run(dir, &["config", "--local", "--unset-all", &push_url])?;
         }
         Setup::Adopted
     } else {
@@ -488,6 +489,26 @@ fn private_config(dir: &Path) -> Result<()> {
 /// Whether this repo defines its own origin remote.
 pub fn has_origin(dir: &Path) -> Result<bool> {
     Ok(try_run(dir, &["remote", "get-url", "origin"])?.is_some())
+}
+
+/// Fails unless a push to origin goes where a fetch from it comes from, and
+/// nowhere else: a push URL (`remote.origin.pushurl`), a second URL or a
+/// `url.<base>.pushInsteadOf` rule would send a fleet's commits elsewhere
+/// while they count as pushed to the server.
+pub fn check_push_url(dir: &Path) -> Result<()> {
+    let fetch = run(dir, &["remote", "get-url", REMOTE])?;
+    let push = run(dir, &["remote", "get-url", "--push", "--all", REMOTE])?;
+    if push.lines().eq([fetch.as_str()]) {
+        return Ok(());
+    }
+    let push: Vec<String> = push.lines().map(without_credentials).collect();
+    Err(Error::Invalid(format!(
+        "nothing was pushed: git would push {} to {}, not only to the server ({}); remove `remote.{REMOTE}.pushurl`, \
+         any second URL of `{REMOTE}` and any `url.<base>.pushInsteadOf` rule for the server from git's configuration",
+        dir.display(),
+        push.join(", "),
+        without_credentials(&fetch)
+    )))
 }
 
 /// A standalone repo may join only when it is an untouched init, or an

@@ -5,7 +5,8 @@ use sk1ll_testkit::{Machine, SkillsRepo, git::init_bare, outcome};
 use std::{fs, path::Path};
 
 use common::{
-    RunningDaemon, command_for, daemon_config, other_repo, path, run, run_on, runtime, with_harnesses, with_pdf,
+    RunningDaemon, command, command_for, daemon_config, failure, other_repo, path, run, run_on, runtime,
+    with_harnesses, with_pdf,
 };
 
 #[test]
@@ -41,6 +42,14 @@ fn init_takes_the_existing_repos_engine_lock_before_writing() {
     run(&repo, &["init"]).unwrap();
     assert!(repo.repo.root().join("sk1ll.toml").is_file());
     let fresh = repo.root().join("fresh");
+    let failed = command(&repo, &["init", fresh.to_str().unwrap()])
+        .env("GIT_CONFIG_COUNT", "1")
+        .env("GIT_CONFIG_KEY_0", "init.defaultBranch")
+        .env("GIT_CONFIG_VALUE_0", "not a branch")
+        .output()
+        .unwrap();
+    assert!(failure(failed).contains("could not initialize the Git repository"));
+    assert!(fs::read_dir(&fresh).unwrap().next().is_none());
     run(&repo, &["init", fresh.to_str().unwrap()]).unwrap();
     assert!(fresh.join("sk1ll.toml").is_file());
 }
@@ -148,8 +157,8 @@ fn recovery_commands_work_with_damaged_configuration() {
                 _ => vec![command],
             };
             let result = run(&repo, &args);
-            if command == "commit" && !deleted {
-                // A commit cannot validate Import ID claims in invalid TOML.
+            if command == "commit" {
+                // No Machine could open a Baseline without a readable manifest.
                 let error = result.unwrap_err();
                 assert!(error.contains("sk1ll.toml"), "{error}");
             } else {
@@ -520,4 +529,66 @@ fn previews_explain_which_harness_edits_can_be_adopted() {
     assert!(plan.contains("move the edits into instructions/"), "{plan}");
     assert!(plan.lines().any(|line| line.contains("(existing rule file not managed by sk1ll)")), "{plan}");
     assert_eq!(sk1ll_testkit::read(&block), edited);
+}
+
+#[test]
+fn adopt_requires_the_kind_when_a_skill_and_rule_share_a_conflict_name() {
+    use sk1ll_testkit::{Harness, InstructionsFormat, read, write};
+
+    let mut m = Machine::new();
+    let skills = m.root().join("skills");
+    let rules = m.root().join("rules");
+    m.add_harness(Harness::copy("h", &skills).instructions(&rules, InstructionsFormat::Rules));
+    m.repo.write("personal/shared/SKILL.md", "Draft skill\n");
+    m.repo.write("instructions/shared.md", "Draft rule\n");
+    run(&m, &["sync"]).unwrap();
+    write(&skills.join("shared/SKILL.md"), "Harness skill\n");
+    write(&rules.join("shared.md"), "Harness rule\n");
+
+    for command in [vec!["conflicts"], vec!["status"], vec!["sync", "--dry-run"]] {
+        let output = run(&m, &command).unwrap();
+        assert!(
+            output.contains("sk1ll adopt h skill:shared") && output.contains("sk1ll adopt h rule:shared"),
+            "{output}"
+        );
+    }
+    let error = run(&m, &["adopt", "h", "shared"]).unwrap_err();
+    assert!(error.contains("skill:shared") && error.contains("rule:shared"), "{error}");
+    assert_eq!(read(&skills.join("shared/SKILL.md")), "Harness skill\n");
+    assert_eq!(read(&rules.join("shared.md")), "Harness rule\n");
+
+    run(&m, &["adopt", "h", "rule:shared"]).unwrap();
+    assert!(m.repo.read("instructions/shared.md").contains("Harness rule\n"));
+    assert_eq!(m.repo.read("personal/shared/SKILL.md"), "Draft skill\n");
+    run(&m, &["adopt", "h", "skill:shared"]).unwrap();
+    assert_eq!(m.repo.read("personal/shared/SKILL.md"), "Harness skill\n");
+
+    m.repo.write("instructions/loose.md", "Draft rule\n");
+    run(&m, &["sync"]).unwrap();
+    write(&skills.join("loose/SKILL.md"), "Unmanaged skill\n");
+    write(&rules.join("loose.md"), "Harness rule\n");
+    let output = run(&m, &["conflicts"]).unwrap();
+    assert!(output.contains("sk1ll adopt h rule:loose"), "{output}");
+    let error = run(&m, &["edit", "skill:loose"]).unwrap_err();
+    assert!(error.contains("sk1ll adopt h skill:loose"), "{error}");
+    let error = run(&m, &["adopt", "h", "loose"]).unwrap_err();
+    assert!(error.contains("skill:loose") && error.contains("rule:loose"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn draft_and_restore_use_the_exact_bytes_of_a_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let m = Machine::new();
+    let file = m.repo.root().join(OsStr::from_bytes(b"bad\xff.txt"));
+    fs::write(&file, "draft").unwrap();
+    let output = run(&m, &["draft"]).unwrap();
+    assert_eq!(output, "A other:\"bad\\377.txt\"\n");
+    // A Git repository of its own is left alone, and said to be.
+    let nested = sk1ll_testkit::SkillsRepo::init(m.repo.root().join("personal/cl"));
+    let output = run(&m, &["restore", "--all", "--yes"]).unwrap();
+    assert!(!file.exists() && nested.root().join(".git").is_dir());
+    assert!(output.contains("left in the draft: skill:cl") && !output.contains("to the baseline"), "{output}");
 }

@@ -70,7 +70,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const status: T.StatusView = {
     mode: standalone ? 'standalone' : 'joined', has_origin: !standalone || scenario === 'standalone-origin', repo_ready: scenario !== 'standalone-first-run',
     machine_id: 'workstation', server_url: standalone ? null : 'https://skills.example.com', repo: '/home/dev/.local/share/sk1ll/repo',
-    headline: empty ? 'in_sync' : 'conflict', connection: standalone ? 'standalone' : scenario === 'auth' ? 'auth_rejected' : 'connected',
+    headline: empty ? 'in_sync' : 'conflict', connection: standalone ? 'standalone' : scenario === 'auth' ? 'auth_rejected' : scenario === 'revoked' ? 'revoked' : 'connected',
     last_error: scenario === 'auth' ? 'Server returned 401 Unauthorized' : null, revoked: scenario === 'revoked',
     server_baseline: '9f3c2a17d4e1', assignment_revision: 42, awaiting_assignment: scenario === 'awaiting',
     auth_rejected_since: scenario === 'auth' ? now - 600 : null, report: local,
@@ -140,14 +140,26 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     { item: 'skill:release-notes', change: 'added', paths: ['skills/release-notes/SKILL.md'], fingerprint: 'a1' },
     { item: 'rule:style', change: 'modified', paths: ['rules/style.md'], fingerprint: 'b2' },
   ];
+  const quotedPath = String.raw`"bad\377.txt"`;
+  if (scenario === 'unusual-draft-paths') {
+    draft.push({ item: `other:${quotedPath}`, change: 'added', paths: [quotedPath], fingerprint: 'quoted-path' });
+    draft.push({ item: 'other:nested', change: 'added', paths: ['nested'], fingerprint: 'nested-repo' });
+    local.drafts.push(`other:${quotedPath}`, 'other:nested');
+  }
   const diffs: Record<string, string> = {
+    [`other:${quotedPath}`]: '@@ -0,0 +1 @@\n+Draft file',
     'skill:release-notes': '@@ -0,0 +1,6 @@\n+---\n+name: release-notes\n+description: Drafts release notes from merged pull requests.\n+---\n+\n+Group changes by area and link each pull request.',
     'rule:style': '@@ -3,4 +3,5 @@\n Prefer small functions.\n-Use tabs for indentation.\n+Use two spaces for indentation.\n+Wrap lines at 120 columns.\n Name things for what they do.',
   };
   const conflicts: T.ConflictView[] = empty ? [] : [
-    { harness: 'codex', name: 'code-review', items: ['skill:code-review'], dest: '/home/dev/.codex/skills/code-review',
+    { harness: 'codex', name: 'code-review', conflict_kind: 'skill', items: ['skill:code-review'], dest: '/home/dev/.codex/skills/code-review',
       reason: 'SKILL.md was edited in the Harness after the last sync.', adoptable: true, detected_at: now - 60 * 25 },
   ];
+  if (scenario === 'same-name-conflicts') {
+    conflicts.push({ harness: 'codex', name: 'code-review', conflict_kind: 'rule', items: ['rule:code-review'],
+      dest: '/home/dev/.codex/rules/code-review.md', reason: 'Rule edited in the Harness.', adoptable: true });
+    local.conflicts.push({ item: 'rule:code-review', harness: 'codex' });
+  }
   const recovered: T.ConflictView[] = empty ? [] : [
     { kind: 'displaced', id: 'd-1', harness: 'claude', name: 'notes', items: [], dest: '/home/dev/.claude/skills/notes',
       path: '/home/dev/.local/share/sk1ll/recovered/d-1', displaced_at: now - 3600 * 5, reason: 'Unmanaged directory replaced by an assigned Skill.', adoptable: true,
@@ -182,7 +194,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     { name: 'claude', origin: 'detected', harness: { kind: 'claude', home: '~/.claude', skills: '~/.claude/skills', instructions: '~/.claude/CLAUDE.md', instructions_format: 'block', mode: 'symlink' } },
     { name: 'codex', origin: 'machine.toml', harness: { kind: 'codex', home: '~/.codex', skills: '~/.codex/skills', instructions: '~/.codex/AGENTS.md', instructions_format: 'block', mode: 'copy' } },
   ];
-  const imports: T.ImportsView & { imports: T.ImportEntry[] } = { imports: empty ? [] : [{ name: 'pdf', source: 'github:example/skills', ref: 'main', path: 'skills/pdf', locked: '4e5f6a7b8c9d' }, { name: 'anthropic-skills', source: 'https://github.com/anthropics/skills', ref: 'main', path: '', locked: '4e5f6a7b8c9d' }, { name: 'internal-skills', source: 'github:example/internal-skills', ref: 'main', path: '', locked: '123456789abc' }], checked_at: now - 900, errors: empty ? [] : [{ name: 'internal-skills', message: 'git fetch failed: repository not found' }],
+  const imports: T.ImportsView & { imports: T.ImportEntry[] } = { imports: empty ? [] : [{ name: 'pdf', source: 'github:example/skills', ref: 'main', path: 'skills/pdf', locked: '4e5f6a7b8c9d', state: scenario === 'imports-modified' ? 'modified' : 'clean' }, { name: 'anthropic-skills', source: 'https://github.com/anthropics/skills', ref: 'main', path: '', locked: '4e5f6a7b8c9d', state: 'clean' }, { name: 'internal-skills', source: 'github:example/internal-skills', ref: 'main', path: '', locked: '123456789abc', state: 'clean' }], checked_at: now - 900, errors: empty ? [] : [{ name: 'internal-skills', message: 'git fetch failed: repository not found' }],
     updates: empty ? [] : [{ name: 'anthropic-skills', source: 'https://github.com/anthropics/skills', ref: 'main', locked: '4e5f6a7b8c9d', upstream: 'c0ffee123456' }] };
   const setupHarnesses: T.HarnessChoice[] = [
     { name: 'claude', installed: true, enabled: true, preset: true, configured: false, harness: harnesses[0].harness },
@@ -270,6 +282,20 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     sent: cmd => daemon.calls.filter(call => call.cmd === cmd).map(call => call.args),
     override: (cmd, handler) => { overrides.set(cmd, handler); },
     restore: cmd => { overrides.delete(cmd); },
+  };
+  let changeBeforeWrite = scenario === 'draft-changed';
+  const staleReview = (reviewed: T.ReviewedDraftItem[] | undefined, selected: string[], all = false) => {
+    if (!reviewed) return;
+    if (changeBeforeWrite) {
+      changeBeforeWrite = false;
+      const edited = draft.find(entry => entry.item === 'rule:style' && selected.includes(entry.item));
+      if (edited) { edited.fingerprint = 'b3'; diffs[edited.item] += '\n+Prefer early returns.'; }
+    }
+    const changed = reviewed.filter(entry => !draft.some(d => d.item === entry.item && d.fingerprint === entry.fingerprint)).map(entry => entry.item);
+    if (all) changed.push(...selected.filter(item => !reviewed.some(entry => entry.item === item)));
+    if (changed.length) return Promise.reject({ status: 409, message: `Draft changed since review: ${changed.join(', ')}` });
+    if (selected.some(item => !reviewed.some(entry => entry.item === item)) || reviewed.some(entry => !selected.includes(entry.item)))
+      return Promise.reject({ status: 400, message: 'the reviewed items must match the selected Draft items' });
   };
   // Drops Draft entries once committed or restored, as the Daemon's next Draft scan would.
   const settle = (done: string[], committed: boolean) => {
@@ -371,17 +397,20 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       }
       case 'conflict_diff': {
         const r = a.request as T.ConflictDiffRequest;
-        const v = r.id ? recovered.find(v => v.id === r.id) : conflicts.find(v => v.harness === r.harness && v.name === r.name);
+        const v = r.id ? recovered.find(v => v.id === r.id) : conflicts.find(v => v.harness === r.harness && v.name === r.name && v.conflict_kind === r.kind);
         if (!v) return Promise.reject({ message: 'Conflict no longer exists' });
-        return delay({ item: v.items[0] ?? `skill:${v.name}`, diff: '--- Harness\n+++ Draft\n@@ -1 +1 @@\n-Harness content\n+Draft content\n' });
+        return delay({ item: v.items[0] ?? `skill:${v.name}`, diff: `--- Harness\n+++ Draft\n@@ -1 +1 @@\n-${v.conflict_kind === 'rule' ? 'Harness rule' : 'Harness content'}\n+Draft content\n` });
       }
       case 'remove_import': {
-        const index = imports.imports.findIndex(i => i.name === a.name);
+        const { name, force } = a.request as T.RemoveImportRequest;
+        const index = imports.imports.findIndex(i => i.name === name);
         if (index < 0) return Promise.reject({ message: 'Import no longer exists' });
-        imports.imports.splice(index, 1); imports.updates = imports.updates.filter(i => i.name !== a.name);
-        const item = `skill:${a.name}`;
+        if (imports.imports[index].state === 'modified' && !force)
+          return Promise.reject({ status: 400, message: `locally modified import \`${name}\`; use sk1ll fork to keep its files, or --force to discard them` });
+        imports.imports.splice(index, 1); imports.updates = imports.updates.filter(i => i.name !== name);
+        const item = `skill:${name}`;
         const ci = content.findIndex(e => e.item === item); if (ci >= 0) content.splice(ci, 1);
-        draft.push({ item, change: 'deleted', paths: [`imported/${a.name}/SKILL.md`], fingerprint: 'removed' }); local.drafts.push(item);
+        draft.push({ item, change: 'deleted', paths: [`imported/${name}/SKILL.md`], fingerprint: 'removed' }); local.drafts.push(item);
         return delay(undefined);
       }
       case 'force_update_import':
@@ -391,7 +420,9 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const update = imports.updates.find(i => i.name === a.name);
         if (a.expected && a.expected !== (update?.upstream ?? entry.locked))
           return Promise.reject({ status: 409, message: 'The upstream ref changed since the preview' });
-        const old = entry.locked; entry.locked = update?.upstream ?? entry.locked;
+        if (entry.state === 'modified' && cmd === 'update_import')
+          return Promise.reject({ status: 400, message: `locally modified imports: ${entry.name}` });
+        const old = entry.locked; entry.locked = update?.upstream ?? entry.locked; entry.state = 'clean';
         imports.updates = imports.updates.filter(i => i.name !== a.name);
         return delay({ name: entry.name, old_commit: old, new_commit: entry.locked ?? '', changed: old !== entry.locked });
       }
@@ -402,7 +433,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         return delay({ locked: update.locked, upstream, truncated: false, files: ['SKILL.md'],
           commits: [{ sha: upstream, date: '2026-11-19', subject: 'Update skill instructions' }] } satisfies T.ImportChanges);
       }
-      case 'check_imports': imports.checked_at = Math.floor(Date.now() / 1000); return delay(imports);
+      case 'check_imports': imports.checked_at = Math.floor(Date.now() / 1000); return delay(structuredClone(imports));
       case 'status': return delay(status, 60);
       case 'fleet':
         local.items = items.flatMap(({ item, id, draft }) => id == null || draft === 'deleted' ? [] : [local.items.find(i => i.id === id && i.item === item) ?? { item, id }]);
@@ -437,6 +468,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const name = cmd === 'fork' ? a.name as string : (a.target as T.ConflictTarget).name;
         const entry = content.find(value => value.name === name && value.type === (cmd === 'fork' ? 'import' : 'unmanaged'));
         if (!entry) return Promise.reject({ message: 'Skill no longer exists' });
+        if (cmd === 'fork') {
+          imports.imports = imports.imports.filter(i => i.name !== name);
+          imports.updates = imports.updates.filter(i => i.name !== name);
+        }
         entry.type = 'personal'; entry.item = `skill:${name}`; entry.draft = cmd === 'fork' ? 'modified' : 'added';
         entry.path = `${status.repo}/personal/${name}`; entry.variants = []; entry.enabled_harnesses = ['claude'];
         if (!items.some(item => item.item === entry.item)) items.push({ item: entry.item, id: newId(), in_baseline: false, draft: entry.draft, unpushed: false, description: entry.description });
@@ -548,10 +583,14 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         return delay({ revision, assignment: structuredClone(assignment), entries: [] }, 400);
       }
       case 'draft': return delay(draft);
-      case 'diff': return delay({ item: a.item, diff: diffs[a.item as string] ?? '' }, 50);
+      case 'diff':
+        if (scenario === 'unusual-draft-paths' && a.item === 'other:nested') return Promise.reject({ message: 'Git cannot compare this directory to an empty file.' });
+        return delay({ item: a.item, diff: diffs[a.item as string] ?? '' }, 50);
       case 'commit_message': return delay({ items: a.items, message: `commit ${(a.items as string[]).map(item => item.slice(item.indexOf(':') + 1)).join(', ')} from ${status.machine_id}` });
       case 'commit': {
         const request = a.request as T.CommitRequest;
+        const stale = staleReview(request.reviewed, request.items);
+        if (stale) return stale;
         settle(request.items, true);
         status.draft_commit_complete = true;
         if (standalone) {
@@ -563,8 +602,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'restore': {
         const request = a.request as T.RestoreRequest;
         const discarded = request.all ? draft.map(entry => entry.item) : request.items.filter(item => draft.some(entry => entry.item === item));
+        const stale = staleReview(request.reviewed, request.all ? discarded : request.items, request.all);
+        if (stale) return stale;
         settle(discarded, false);
-        return delay({ discarded } satisfies T.RestoreResponse);
+        return delay({ discarded, overwritten: discarded.map((_, n) => `restored-${n}`) } satisfies T.RestoreResponse);
       }
       case 'pull': {
         if (!local.blocked) { local.behind = false; return delay({ state: 'up_to_date' }, 500); }
@@ -659,7 +700,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'open_fleet_deployment_docs':
       case 'open_machine_config': return delay(undefined);
       case 'restart_daemon': return delay(undefined);
-      case 'imports': return delay(imports);
+      case 'imports': return delay(structuredClone(imports));
       // A tree/blob link resolves one Skill; a repository link resolves several.
       case 'resolve_import': {
         const request = a.request as T.ResolveRequest;
@@ -672,7 +713,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const request = a.request as T.AddImportRequest;
         if (items.some(i => i.item === `skill:${request.name}` && i.draft !== 'deleted'))
           return Promise.reject({ message: 'Import name already exists', status: 409, unreachable: false });
-        imports.imports.push({ name: request.name, source: request.source, ref: request.ref, path: request.path, locked: request.commit ?? 'c0ffee1234567890' });
+        imports.imports.push({ name: request.name, source: request.source, ref: request.ref, path: request.path, locked: request.commit ?? 'c0ffee1234567890', state: 'clean' });
         const id = newId();
         content.push({ name: request.name, item: `skill:${request.name}`, id, type: 'import', description: null, draft: 'added', in_baseline: false, path: `${status.repo}/imported/${request.name}`, enabled_harnesses: [], clashes_with_repo: false, variants: [] });
         items.push({ item: `skill:${request.name}`, id, in_baseline: false, draft: 'added', unpushed: false, description: null });
@@ -695,8 +736,9 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'connection_info': return delay('/run/user/1000/sk1ll/daemon.sock', 10);
       case 'adopt': case 'overwrite': {
         const target = a.target as T.ConflictTarget;
-        const index = conflicts.findIndex(c => c.harness === target.harness && c.name === target.name);
+        const index = conflicts.findIndex(c => c.harness === target.harness && c.name === target.name && c.conflict_kind === target.kind);
         if (index < 0) return Promise.reject({ message: 'Conflict no longer exists' });
+        if (cmd === 'adopt' && !conflicts[index].adoptable) return Promise.reject({ status: 400, message: 'Move edits into the repo’s rules by hand.' });
         const [resolved] = conflicts.splice(index, 1);
         local.conflicts = local.conflicts.filter(c => !(c.harness === resolved.harness && resolved.items.includes(c.item)));
         if (cmd === 'adopt') for (const item of resolved.items) if (!draft.some(entry => entry.item === item)) {
@@ -710,6 +752,11 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (index < 0) return Promise.reject({ message: 'Recovered content no longer exists' });
         const [entry] = recovered.splice(index, 1);
         return delay(cmd === 'adopt_displaced' ? `skill:${entry.name}` : undefined, 500);
+      }
+      case 'discard_recovered': {
+        const { ids } = a.request as T.DiscardRecoveredRequest;
+        for (let i = recovered.length - 1; i >= 0; i--) if (ids.includes(recovered[i].id!)) recovered.splice(i, 1);
+        return delay({ left: [] } satisfies T.DiscardRecoveredResult, 500);
       }
       case 'undo': {
         const entry = log.find(e => e.id === a.entry);
@@ -734,8 +781,10 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         return delay(undefined, 500);
       }
       case 'join':
+        if (!standalone && status.connection !== 'auth_rejected' && status.connection !== 'revoked')
+          return Promise.reject({ message: 'This Machine is already joined.', status: 409 });
         if (standalone && content.length) return Promise.reject({ message: 'Cannot join a Fleet while the local repo has content.', status: 409, unreachable: false });
-        standalone = false; status.mode = 'joined'; status.connection = 'connected'; status.has_origin = true; status.repo_ready = true;
+        standalone = false; status.revoked = false; status.mode = 'joined'; status.connection = 'connected'; status.has_origin = true; status.repo_ready = true;
         status.server_url = (a.request as T.JoinApiRequest).server_url;
         return delay({ machine_id: (a.request as T.JoinApiRequest).machine_id ?? 'laptop', repo: '/home/user/.local/share/sk1ll/repo', setup: 'cloned', harnesses: ['claude', 'codex'], revision: 1 }, 500);
       default: return Promise.reject({ message: `Unhandled mock command: ${cmd}` });

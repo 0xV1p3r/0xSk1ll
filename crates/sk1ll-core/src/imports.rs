@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -23,9 +24,9 @@ pub struct UpdateReport {
 pub enum ImportState {
     /// Vendored content matches the lockfile.
     Clean,
-    /// Vendored content was edited locally; `update` would overwrite it.
+    /// Content exists and cannot be verified against the lockfile.
     Modified,
-    /// Declared in the manifest but not vendored yet.
+    /// The vendored directory is absent or empty.
     Missing,
 }
 
@@ -124,12 +125,11 @@ impl Repo {
         Ok(report)
     }
 
-    /// Finishes import replacements that were interrupted (see
-    /// [`source::recover_replaced`]); returns the names restored. Run it,
-    /// holding the engine lock, before planning a sync, so a sync never
-    /// removes an import that is only set aside.
+    /// Settles interrupted updates and forks before planning a sync.
+    /// Returns the names of imports restored after an interrupted update.
+    /// Reopen the Repo after recovery to read any manifest and lock changes.
     pub fn recover_imports(&self) -> Result<Vec<String>> {
-        source::recover_replaced(self.root())
+        recover(self.root())
     }
 
     /// Resolves a pasted link or source without changing the repo (see
@@ -292,20 +292,38 @@ impl Repo {
     }
 
     fn check_unmodified<'a>(&self, names: impl Iterator<Item = &'a str>) -> Result<()> {
-        let names: Vec<&str> = names.collect();
-        let modified: Vec<_> = self
-            .import_status()?
-            .into_iter()
-            .filter(|s| s.state == ImportState::Modified && names.contains(&s.name.as_str()))
-            .map(|s| s.name)
-            .collect();
+        let mut modified = Vec::new();
+        for name in names {
+            if self.import_state(name)? == ImportState::Modified {
+                modified.push(match self.lock.skills.get(name) {
+                    Some(_) => name.to_string(),
+                    None => format!("{name} (no entry in sk1ll.lock)"),
+                });
+            }
+        }
         if !modified.is_empty() {
             return Err(Error::Invalid(format!(
-                "locally modified imports: {} (use `fork` to keep edits, or force to overwrite)",
+                "locally modified imports: {} (use `sk1ll fork <name>` to keep edits, or `--force` to overwrite)",
                 modified.join(", ")
             )));
         }
         Ok(())
+    }
+
+    fn import_state(&self, name: &str) -> Result<ImportState> {
+        validate_name(name)?;
+        let dir = self.imported_dir().join(name);
+        let Some(meta) = metadata(&dir)? else { return Ok(ImportState::Missing) };
+        if !meta.is_dir() {
+            return Ok(ImportState::Modified);
+        }
+        if fs::read_dir(&dir).at(&dir)?.next().transpose().at(&dir)?.is_none() {
+            return Ok(ImportState::Missing);
+        }
+        match self.lock.skills.get(name) {
+            Some(entry) if vendor_hash(&dir)? == entry.hash => Ok(ImportState::Clean),
+            _ => Ok(ImportState::Modified),
+        }
     }
 
     pub fn import_status(&self) -> Result<Vec<ImportStatus>> {
@@ -313,47 +331,60 @@ impl Repo {
             .import
             .keys()
             .map(|name| {
-                let dir = self.imported_dir().join(name);
-                let lock = self.lock.skills.get(name);
-                let state = match lock {
-                    _ if !dir.is_dir() => ImportState::Missing,
-                    None => ImportState::Missing,
-                    Some(entry) if vendor_hash(&dir)? == entry.hash => ImportState::Clean,
-                    Some(_) => ImportState::Modified,
-                };
-                Ok(ImportStatus { name: name.clone(), state, commit: lock.map(|e| e.commit.clone()) })
+                Ok(ImportStatus {
+                    name: name.clone(),
+                    state: self.import_state(name)?,
+                    commit: self.lock.skills.get(name).map(|e| e.commit.clone()),
+                })
             })
             .collect()
     }
 
-    /// Deletes an import from manifest, lock and disk.
-    pub fn remove_import(&mut self, name: &str) -> Result<()> {
+    /// Deletes an import from manifest, lock and disk. Local edits and
+    /// unrecorded import directories require `force`.
+    pub fn remove_import(&mut self, name: &str, force: bool) -> Result<()> {
         validate_name(name)?;
+        self.require_no_pending_pull()?;
+        let relative = Path::new(IMPORTED_DIR).join(name);
         let parent = self.imported_dir();
-        let dir = parent.join(name);
-        for path in [&parent, &dir] {
-            match fs::symlink_metadata(path) {
-                Ok(meta) if meta.is_symlink() => return Err(Error::Invalid("import path is a symlink".into())),
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(path),
-                _ => {}
+        let dir = self.root().join(&relative);
+        let exists = match metadata(&parent)? {
+            Some(meta) if !meta.is_dir() => return Err(not_content_directory(&parent)),
+            Some(_) => match metadata(&dir)? {
+                Some(meta) if !meta.is_dir() => return Err(not_content_directory(&dir)),
+                meta => meta.is_some(),
+            },
+            None => false,
+        };
+        let declared = self.manifest.import.contains_key(name);
+        if !declared {
+            if !exists {
+                return Err(Error::Invalid(format!("no import named `{name}`")));
             }
-        }
-        if dir.exists() {
-            let base = fs::canonicalize(&parent).at(&parent)?;
-            let target = fs::canonicalize(&dir).at(&dir)?;
-            if target == base || !target.starts_with(&base) {
-                return Err(Error::Invalid("import path escapes imported directory".into()));
+            if !force {
+                return Err(Error::Invalid(format!(
+                    "import `{name}` is not in sk1ll.toml; use `sk1ll remove {name} --force` to delete its files"
+                )));
             }
+        } else if !force && self.import_state(name)? == ImportState::Modified {
+            return Err(Error::Invalid(format!(
+                "{} import `{name}`; use `sk1ll fork {name}` to keep its files, or `--force` to discard them",
+                if self.lock.skills.contains_key(name) { "locally modified" } else { "no entry in sk1ll.lock for" }
+            )));
         }
-        if self.manifest.import.remove(name).is_none() {
-            return Err(Error::Invalid(format!("no import named `{name}`")));
+        if exists {
+            let directory = crate::placement::Directory::open(self.root(), false).at(self.root())?;
+            directory.remove_tree(&relative).at(&dir)?;
         }
-        manifest::remove_import(self.root(), name)?;
-        self.lock.skills.remove(name);
-        self.lock.save(self.root())?;
-        let dir = self.imported_dir().join(name);
-        if dir.exists() {
-            fs::remove_dir_all(&dir).at(&dir)?;
+        if declared {
+            manifest::remove_import(self.root(), name)?;
+            self.manifest.import.remove(name);
+        }
+        if self.lock.skills.contains_key(name) {
+            let mut lock = self.lock.clone();
+            lock.skills.remove(name);
+            lock.save(self.root())?;
+            self.lock = lock;
         }
         Ok(())
     }
@@ -362,61 +393,71 @@ impl Repo {
     pub fn fork(&mut self, name: &str) -> Result<()> {
         validate_name(name)?;
         let from = self.imported_dir().join(name);
-        let to = self.personal_dir().join(name);
-        for parent in [self.imported_dir(), self.personal_dir()] {
+        let personal = self.personal_dir();
+        let to = personal.join(name);
+        for parent in [self.imported_dir(), personal.clone()] {
             if !parent.symlink_metadata().at(&parent)?.is_dir() {
-                return Err(Error::Invalid(format!("{} is not a content directory", parent.display())));
+                return Err(not_content_directory(&parent));
             }
         }
         if !from.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
-            return Err(Error::Invalid(format!("{} is not a vendored import directory", from.display())));
+            return Err(not_content_directory(&from));
         }
-        if to.symlink_metadata().is_ok() {
+        if metadata(&to)?.is_some() {
             return Err(Error::Invalid(format!("personal skill `{name}` already exists")));
         }
-        let relative = Path::new(skill::IMPORTED_DIR).join(name);
+        let sidecar = from.join(skill::ID_FILE);
+        if metadata(&sidecar)?.is_some_and(|meta| meta.is_dir()) {
+            return Err(Error::Invalid(format!("move {} aside before forking", sidecar.display())));
+        }
+        let relative = Path::new(IMPORTED_DIR).join(name);
         self.assign_item_ids(|path| path == relative)?;
-        let id = self
-            .resolved_ids()?
-            .get(&relative)
-            .cloned()
-            .flatten()
-            .ok_or_else(|| Error::Invalid(format!("no vendored import named `{name}`")))?;
-        let manifest = manifest::stage_remove_import(self.root(), name)?;
-        let sidecar = to.join(skill::ID_FILE);
-        let backup = source::unique(&to);
-        crate::sync::rename_noreplace(&from, &to).at(&to)?;
-        let mut saved = false;
-        let result = (|| {
-            if sidecar.symlink_metadata().is_ok() {
-                crate::sync::rename_noreplace(&sidecar, &backup).at(&sidecar)?;
-                saved = true;
-            }
-            id.write_skill(&to)?;
-            manifest.replace()
-        })();
-        if let Err(error) = result {
-            if saved {
-                fs::rename(&backup, &sidecar).at(&sidecar)?;
-            } else if sidecar.symlink_metadata().is_ok() {
-                // Only remove a sidecar we made, never the one we failed to save.
-                if ItemId::read_skill(&to).is_ok_and(|found| found.as_ref() == Some(&id)) {
-                    fs::remove_file(&sidecar).at(&sidecar)?;
-                }
-            }
-            crate::sync::rename_noreplace(&to, &from).at(&from)?;
-            return Err(error);
+        self.resolved_ids()?;
+        self.manifest = manifest::Manifest::load(self.root())?;
+        if !self.manifest.import.contains_key(name) {
+            return Err(Error::Invalid(format!("no vendored import named `{name}`")));
         }
-        if saved {
-            if backup.symlink_metadata().at(&backup)?.is_dir() {
-                fs::remove_dir_all(&backup).at(&backup)?;
-            } else {
-                fs::remove_file(&backup).at(&backup)?;
-            }
+        // While staged, the directory cannot claim an Item ID. Publish it at
+        // its personal path only after the manifest has released the ID.
+        let staged = personal.join(format!("{FORK_STAGE_PREFIX}{name}"));
+        source::exclude_stages(self.root());
+        crate::sync::rename_noreplace(&from, &staged).at(&staged)?;
+        crate::config_file::sync_dir(&staged)?;
+        crate::config_file::sync_dir(&from)?;
+        crate::failpoint!(ForkStaged, &staged);
+        self.finish_fork(name, &staged)
+    }
+
+    fn finish_fork(&mut self, name: &str, staged: &Path) -> Result<()> {
+        let to = self.personal_dir().join(name);
+        if metadata(&to)?.is_some() || metadata(&self.imported_dir().join(name))?.is_some() {
+            return Err(Error::Invalid(format!(
+                "cannot finish fork of `{name}` while its original or personal path is occupied; the fork is at {}",
+                staged.display()
+            )));
         }
-        self.manifest.import.remove(name);
-        self.lock.skills.remove(name);
-        self.lock.save(self.root())
+        if let Some(import) = self.manifest.import.get(name) {
+            let id = import.id.as_ref().ok_or_else(|| Error::Invalid(format!("import `{name}` has no Item ID")))?;
+            id.write_skill(staged)?;
+            crate::config_file::sync_dir(&staged.join(skill::ID_FILE))?;
+            crate::failpoint!(ForkIdWritten, staged);
+            manifest::remove_import(self.root(), name)?;
+            self.manifest.import.remove(name);
+            crate::failpoint!(ForkManifestWritten, staged);
+        } else if ItemId::read_skill(staged)?.is_none() {
+            return Err(Error::Invalid(format!("unfinished fork at {} has no Item ID", staged.display())));
+        }
+        if self.lock.skills.contains_key(name) {
+            let mut lock = self.lock.clone();
+            lock.skills.remove(name);
+            lock.save(self.root())?;
+            self.lock = lock;
+            crate::failpoint!(ForkLockWritten, staged);
+        }
+        crate::sync::rename_noreplace(staged, &to).at(&to)?;
+        crate::config_file::sync_dir(&to)?;
+        crate::failpoint!(ForkPublished, &to);
+        Ok(())
     }
 
     /// Records `name`'s freshly vendored content at `commit` in the lockfile.
@@ -436,6 +477,44 @@ impl Repo {
         let changed = old.as_ref().is_none_or(|o| o.hash != hash);
         Ok(UpdateReport { name: name.to_string(), old_commit: old.map(|o| o.commit), new_commit: commit, changed })
     }
+}
+
+const FORK_STAGE_PREFIX: &str = ".sk1ll-stage-fork-";
+
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).at(path),
+    }
+}
+
+fn not_content_directory(path: &Path) -> Error {
+    Error::Invalid(format!("{} is not a content directory", path.display()))
+}
+
+/// Restores interrupted import replacements and finishes staged forks. The
+/// caller holds the repo's engine lock and has settled any pending Pull.
+pub fn recover(root: &Path) -> Result<Vec<String>> {
+    let restored = source::recover_replaced(root)?;
+    let personal = root.join(skill::PERSONAL_DIR);
+    if !metadata(&personal)?.is_some_and(|meta| meta.is_dir()) {
+        return Ok(restored);
+    }
+    for entry in fs::read_dir(&personal).at(&personal)? {
+        let entry = entry.at(&personal)?;
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str().and_then(|name| name.strip_prefix(FORK_STAGE_PREFIX)) else { continue };
+        validate_name(name)?;
+        let staged = entry.path();
+        if !entry.file_type().at(&staged)?.is_dir() {
+            return Err(not_content_directory(&staged));
+        }
+        let mut repo = Repo::open(root)?;
+        repo.require_no_pending_pull()?;
+        repo.finish_fork(name, &staged)?;
+    }
+    Ok(restored)
 }
 
 /// A link fetched into the import cache and resolved ([`fetch_link`]): what

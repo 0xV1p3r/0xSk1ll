@@ -85,8 +85,19 @@
       "warning": "overlaps agents"
     }
   },
+  "conflict_diff_request": [
+    {
+      "harness": "codex",
+      "kind": "skill",
+      "name": "code-review"
+    },
+    {
+      "id": "d-1"
+    }
+  ],
   "conflict_target": {
     "harness": "codex",
+    "kind": "skill",
     "name": "code-review"
   },
   "conflict_view": {
@@ -106,6 +117,7 @@
     },
     "harness": {
       "adoptable": true,
+      "conflict_kind": "skill",
       "dest": "/home/dev/.codex/skills/code-review",
       "detected_at": 1760000000,
       "harness": "codex",
@@ -150,6 +162,19 @@
       "source": "pull",
       "state": "changed"
     }
+  },
+  "discard_recovered_request": {
+    "ids": [
+      "d-1"
+    ]
+  },
+  "discard_recovered_result": {
+    "left": [
+      {
+        "error": "belongs to another repo",
+        "id": "d-1"
+      }
+    ]
   },
   "harness_applied": {
     "errors": [
@@ -561,6 +586,7 @@
       "conflicts": [
         {
           "adoptable": true,
+          "conflict_kind": "skill",
           "dest": "/home/dev/.codex/skills/code-review",
           "detected_at": 1760000000,
           "harness": "codex",

@@ -28,11 +28,12 @@ use crate::join::{self, JoinOptions, Joined};
 use crate::local_api::endpoints as ep;
 use crate::local_api::{
     API_HEADER, API_VERSION, AddImportRequest, CommitMessage, CommitRequest, CommitResponse, ConflictTarget,
-    ConflictView, DiffView, DraftEntry, Endpoint, Event, Fresh, HarnessApplied, HarnessChangeRequest, HarnessChoice,
-    HarnessPreview, HarnessSettings, HarnessView, ImportName, ImportUpdated, ImportsUpdated, InstructionPreview,
-    ItemQuery, ItemView, ItemsQuery, JoinApiRequest, PullKeepRequest, PullKeepResult, PullResult, PushResult,
-    ResolveImportRequest, ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled,
-    StatusView, SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
+    ConflictView, DiffView, DiscardRecoveredRequest, DiscardRecoveredResult, DraftEntry, Endpoint, Event, Fresh,
+    HarnessApplied, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessView, ImportName,
+    ImportUpdated, ImportsUpdated, InstructionPreview, ItemQuery, ItemView, ItemsQuery, JoinApiRequest,
+    PullKeepRequest, PullKeepResult, PullResult, PushResult, RemoveImportRequest, ResolveImportRequest, ResolvedSource,
+    RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled, StatusView, SyncPreviewQuery,
+    SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
 };
 
 type St = State<Arc<Daemon>>;
@@ -51,7 +52,7 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
             ep::WriteSkillFile,
             handle(ep::WriteSkillFile, write_skill_file).layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
         )
-        .at(ep::AdoptUnmanaged, adopt)
+        .at(ep::AdoptUnmanaged, adopt_unmanaged)
         .at(ep::Draft, draft)
         .at(ep::Diff, diff)
         .at(ep::Commit, commit)
@@ -63,6 +64,7 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::Recovered, recovered)
         .at(ep::AdoptDisplaced, adopt_displaced)
         .at(ep::DiscardDisplaced, discard_displaced)
+        .at(ep::DiscardRecovered, discard_recovered)
         .at(ep::DismissKeepNotes, dismiss_keep_notes)
         .at(ep::Adopt, adopt)
         .at(ep::Overwrite, overwrite)
@@ -118,6 +120,7 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::Events, events)
         .layer(middleware::from_fn_with_state(d.clone(), require_repo))
         .layer(middleware::from_fn(check_api_version))
+        .layer(middleware::from_fn(run_to_the_end))
         .with_state(d)
 }
 
@@ -142,6 +145,17 @@ impl Serve for Router<Arc<Daemon>> {
     fn at_with<E: Endpoint>(self, _: E, method_router: MethodRouter<Arc<Daemon>>) -> Self {
         // A second method on a route joins the first; the same one twice panics.
         self.route(E::ROUTE, method_router)
+    }
+}
+
+/// Runs the request in a task of its own: hyper drops a handler's future
+/// when its client disconnects, which would stop an operation between two of
+/// its steps (a rejoin that has halted the daemon, before the restart it
+/// waits for). The response, an event stream too, still ends with its client.
+async fn run_to_the_end(request: Request, next: Next) -> Response {
+    match tokio::spawn(next.run(request)).await {
+        Ok(response) => response,
+        Err(e) => Error::Internal(anyhow::anyhow!("the request failed: {e}")).into_response(),
     }
 }
 
@@ -197,9 +211,10 @@ async fn init(State(d): St) -> Result<StatusCode> {
 /// Binds the socket with mode 0600 in a 0700 directory of ours: an existing
 /// directory that isn't is refused, so nobody else can reach (or swap) the
 /// socket before its own mode is set. A stale socket is replaced; a live one
-/// means another daemon is running.
+/// means another daemon is running. Anything else at the path is left alone
+/// and refused.
 pub(crate) async fn bind(path: &Path) -> anyhow::Result<PeerChecked> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::{DirBuilderExt, FileTypeExt, PermissionsExt};
     if !fits_sun_path(path) {
         bail!(
             "the socket path {} is too long for a Unix socket here; set SK1LL_DAEMON_SOCKET to a shorter one",
@@ -217,11 +232,19 @@ pub(crate) async fn bind(path: &Path) -> anyhow::Result<PeerChecked> {
             .with_context(|| format!("chmod {}", dir.display()))?;
     }
     check_private_dir(dir)?;
-    if path.exists() {
-        if UnixStream::connect(path).await.is_ok() {
-            bail!("another daemon is already listening on {}", path.display());
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !meta.file_type().is_socket() => bail!(
+            "{} exists and is not a socket; move it away, or set SK1LL_DAEMON_SOCKET to another path",
+            path.display()
+        ),
+        Ok(_) => {
+            if UnixStream::connect(path).await.is_ok() {
+                bail!("another daemon is already listening on {}", path.display());
+            }
+            std::fs::remove_file(path).with_context(|| format!("removing stale {}", path.display()))?;
         }
-        std::fs::remove_file(path).with_context(|| format!("removing stale {}", path.display()))?;
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
     }
     let listener = UnixListener::bind(path).with_context(|| format!("binding {}", path.display()))?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
@@ -402,6 +425,13 @@ async fn discard_displaced(State(d): St, UrlPath(id): UrlPath<String>) -> Result
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn discard_recovered(
+    State(d): St,
+    Json(req): Json<DiscardRecoveredRequest>,
+) -> Result<Json<DiscardRecoveredResult>> {
+    Ok(Json(d.blocking(move |d, eng| d.discard_recovered(eng, &req.ids)).await?))
+}
+
 async fn dismiss_keep_notes(State(d): St) -> Result<Json<usize>> {
     Ok(Json(d.blocking(|d, eng| d.dismiss_keep_notes(eng)).await?))
 }
@@ -409,6 +439,13 @@ async fn dismiss_keep_notes(State(d): St) -> Result<Json<usize>> {
 async fn adopt(State(d): St, Json(t): Json<ConflictTarget>) -> Result<StatusCode> {
     d.adopt(t).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn adopt_unmanaged(State(d): St, Json(t): Json<ConflictTarget>) -> Result<StatusCode> {
+    if t.kind != crate::local_api::ConflictKind::Skill {
+        return Err(Error::BadRequest("only unmanaged skills can be adopted here".into()));
+    }
+    adopt(State(d), Json(t)).await
 }
 
 async fn overwrite(State(d): St, Json(t): Json<ConflictTarget>) -> Result<StatusCode> {
@@ -528,8 +565,8 @@ async fn update_imports(State(d): St, Json(req): Json<UpdateImportsRequest>) -> 
     Ok(Json(d.update_imports(req).await?))
 }
 
-async fn remove_import(State(d): St, Json(req): Json<ImportName>) -> Result<StatusCode> {
-    d.blocking(move |d, eng| d.remove_import(eng, &req.name)).await?;
+async fn remove_import(State(d): St, Json(req): Json<RemoveImportRequest>) -> Result<StatusCode> {
+    d.blocking(move |d, eng| d.remove_import(eng, &req.name, req.force)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -715,7 +752,9 @@ async fn rename_item(
 /// before it counts as gone.
 async fn conflict_diff(State(d): St, Json(req): Json<crate::local_api::ConflictDiffRequest>) -> Result<Json<DiffView>> {
     let mut snapshot = d.caught_up().await?;
-    if req.id.is_none() && !matches!(snapshot.conflict(&req), Ok(Some(_))) {
+    if let crate::local_api::ConflictDiffRequest::Target(target) = &req
+        && !matches!(snapshot.conflict(target), Ok(Some(_)))
+    {
         snapshot = d.fresh().await?;
     }
     Ok(Json(d.reading(move |d| d.conflict_diff(&req, &snapshot)).await?))

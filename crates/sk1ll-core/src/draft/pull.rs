@@ -973,7 +973,10 @@ impl Pull<'_> {
     /// outside it is `other:../<path>`.
     fn item(&self, path: &Path) -> ItemRef {
         if let Ok(rel) = path.strip_prefix(&self.prefix) {
-            return ItemRef::for_path(rel);
+            // Git lists a repository of its own as `personal/<name>/`: that
+            // slash, which `strip_prefix` drops, is what makes it a skill.
+            let directory = crate::git::path_bytes(path).ends_with(b"/");
+            return if directory { ItemRef::for_path(&rel.join("")) } else { ItemRef::for_path(rel) };
         }
         let mut prefix = self.prefix.components().peekable();
         let mut rest = path.components().peekable();

@@ -252,7 +252,7 @@ fn an_entry_diffs_against_where_adopt_puts_it() {
 fn pull_entries_are_listed_classified() {
     use common::{Fleet, item, pull};
     use sk1ll_core::PullOutcome;
-    for case in ["pull", "restore keeping"] {
+    for case in ["pull", "restore", "restore keeping"] {
         let f = Fleet::new();
         let b = f.b();
         let dest = f.b.join("instructions/git.md");
@@ -261,6 +261,12 @@ fn pull_entries_are_listed_classified() {
                 f.publish("instructions/git.md", "New rule.\n", "rule:git", "change the rule");
                 assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }), "{case}");
                 State::Unchanged
+            }
+            // Only the version of an item a pull is Blocked on needs the user.
+            "restore" => {
+                write(&dest, "My version.\n");
+                b.restore(&[item("rule:git")]).unwrap();
+                State::Overwritten
             }
             _ => {
                 write(&dest, "My version.\n");

@@ -92,7 +92,11 @@ fn readers_see_the_published_snapshot_while_fresh_reads_wait_for_reconcile() {
         .await
         .expect("a read waited for the engine");
 
-        let diff = ConflictDiffRequest { harness: Some("agent".into()), name: Some("pdf".into()), id: None };
+        let diff = ConflictDiffRequest::Target(sk1ll_daemon::local_api::ConflictTarget {
+            harness: "agent".into(),
+            name: "pdf".into(),
+            kind: sk1ll_daemon::local_api::ConflictKind::Skill,
+        });
         let mut waiting =
             std::pin::pin!(async { tokio::join!(c.draft_fresh(), c.call::<ep::ConflictDiff>((), &diff)) });
         tokio::select! {
@@ -654,4 +658,165 @@ fn a_joined_add_waits_until_its_copy_is_installed() {
         let stored: sk1ll_proto::AssignmentSnapshot = stored.send().await.unwrap().json().await.unwrap();
         assert_eq!(stored.assignment.harness("claude_2"), stored.assignment.harness("agent"), "the Server kept it");
     });
+}
+
+/// An edit saved between the check of what was reviewed and git reading the
+/// files is not committed: the commit is refused, and the edit stays Draft.
+#[test]
+fn a_commit_refuses_an_edit_saved_after_its_review_was_checked() {
+    use sk1ll_daemon::local_api::{CommitRequest, ReviewedDraftItem};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let path = m.repo.write("payload", "baseline\n");
+    let head = m.repo.commit_all("Baseline");
+    m.repo.write("payload", "reviewed\n");
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let review = || async {
+            let draft = c.draft_fresh().await.unwrap().into_iter();
+            let reviewed = draft.map(|d| ReviewedDraftItem { item: d.item, fingerprint: d.fingerprint }).collect();
+            CommitRequest { items: vec!["other:payload".into()], reviewed: Some(reviewed), ..Default::default() }
+        };
+        let request = review().await;
+        let edited = path.clone();
+        let root = m.repo.root().canonicalize().unwrap();
+        let hook = failpoints::once_shared(Point::CommitBeforeStage, &root, move |_| write(&edited, "late edit\n"));
+        let error = c.call::<ep::Commit>((), &request).await.unwrap_err();
+        drop(hook);
+        assert_eq!(error.status, Some(409), "{error}");
+        assert!(error.message.starts_with("Draft changed since review: other:payload"), "{error}");
+        assert_eq!((m.repo.head(), read(&path)), (head.clone(), "late edit\n".into()));
+
+        c.call::<ep::Commit>((), &review().await).await.unwrap();
+        assert_ne!(m.repo.head(), head);
+        assert_eq!(m.repo.git(&["show", "HEAD:payload"]).trim(), "late edit");
+    });
+}
+
+/// An edit saved between the check of what was reviewed and the Restore is
+/// kept in recovery, comes back with Adopt, and makes no Conflict.
+#[test]
+fn a_restore_keeps_an_edit_saved_after_its_review_was_checked() {
+    use sk1ll_daemon::local_api::{RestoreRequest, ReviewedDraftItem};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let path = m.repo.write("payload", "baseline\n");
+    m.repo.commit_all("Baseline");
+    m.repo.write("payload", "reviewed\n");
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let draft = c.draft_fresh().await.unwrap().into_iter();
+        let reviewed = draft.map(|d| ReviewedDraftItem { item: d.item, fingerprint: d.fingerprint }).collect();
+        let request =
+            RestoreRequest { items: vec!["other:payload".into()], reviewed: Some(reviewed), ..Default::default() };
+        let edited = path.clone();
+        let root = m.repo.root().canonicalize().unwrap();
+        let hook = failpoints::once_shared(Point::RestoreAside, &root, move |_| write(&edited, "late edit\n"));
+        let restored = c.call::<ep::Restore>((), &request).await.unwrap();
+        drop(hook);
+        assert_eq!(read(&path), "baseline\n");
+        assert!(restored.kept.is_empty(), "{restored:?}");
+        let [id] = &restored.overwritten[..] else { panic!("one entry: {restored:?}") };
+        let status = c.status().await.unwrap();
+        assert_ne!(status.headline, sk1ll_proto::MachineStatus::Conflict, "{status:?}");
+
+        c.call::<ep::AdoptDisplaced>(id, &()).await.unwrap();
+        assert_eq!(read(&path), "late edit\n");
+    });
+}
+
+/// A rejoin that can't store its credentials changes nothing: the daemon
+/// isn't halted, the registration it can't use leaves the Fleet, and a new
+/// code joins.
+#[test]
+fn a_rejoin_that_cannot_store_its_credentials_can_be_repeated() {
+    use sk1ll_daemon::DaemonState;
+    use sk1ll_daemon::local_api::JoinApiRequest;
+    use sk1ll_testkit::server::{ADMIN, Server};
+
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    let repo = m.repo.root();
+    std::fs::remove_dir_all(repo).unwrap();
+    runtime(m.home.dirs()).block_on(async {
+        let server = Server::start().await;
+        let old = DaemonState {
+            revoked: true,
+            ..DaemonState::new("old".into(), server.url(), "old-token".into(), repo.into())
+        };
+        old.save(&cfg.state).unwrap();
+        // The join that works restarts the daemon in place: not the test process.
+        let state = cfg.state.clone();
+        let _no_exec = failpoints::install_shared(move |point, path| {
+            if point == Point::DaemonRestart && path == state { Action::Crash } else { Action::Continue }
+        });
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let request = || async {
+            JoinApiRequest {
+                server_url: server.url(),
+                code: server.join_code().await,
+                admin_token: None,
+                machine_id: Some("next".into()),
+                copy_from: None,
+                repo: None,
+            }
+        };
+        let state = cfg.state.clone();
+        let full = failpoints::install_shared(move |point, path| {
+            if point == Point::DaemonJoinAfterSnapshot && path == state {
+                Action::Fail(std::io::ErrorKind::StorageFull)
+            } else {
+                Action::Continue
+            }
+        });
+        let error = c.join(&request().await).await.unwrap_err();
+        drop(full);
+        assert!(error.message.contains("join again with a new one"), "{error}");
+        assert_eq!(DaemonState::load(&cfg.state).unwrap(), Some(old));
+        assert!(c.status().await.unwrap().revoked, "as it was, not halted");
+        let fleet = server.http().get(format!("{}/api/fleet", server.url())).bearer_auth(ADMIN);
+        let fleet = fleet.send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
+        assert!(!fleet.contains("\"next\""), "{fleet}");
+
+        c.join(&request().await).await.unwrap();
+        assert_eq!(DaemonState::load(&cfg.state).unwrap().unwrap().machine_id, "next");
+    });
+}
+
+/// A command whose git credentials were read before a join ended stops
+/// instead of working with them; run again, it has the new ones.
+#[test]
+fn a_command_started_during_a_join_stops_and_works_when_repeated() {
+    use sk1ll_daemon::DaemonState;
+    use sk1ll_daemon::local::Engine;
+
+    if child::dir().is_some() {
+        let config = Config::from_env().unwrap();
+        // SAFETY: only this test runs in the child, and it has started no thread.
+        unsafe { sk1ll_daemon::prepare_process(&config).unwrap() };
+        let _runtime = tokio::runtime::Runtime::new().unwrap();
+        let _entered = _runtime.enter();
+        if std::env::var_os("SK1LL_TEST_JOINED_BEFORE").is_none() {
+            let repo = config.repo.clone().unwrap();
+            DaemonState::new("test".into(), "http://127.0.0.1:1".into(), "token".into(), repo)
+                .save(&config.state)
+                .unwrap();
+            let error = Engine::start(config).err().expect("refused").to_string();
+            assert!(error.contains("run the command again"), "{error}");
+        } else {
+            Engine::start(config).unwrap();
+        }
+        return;
+    }
+    let (m, cfg) = fixture();
+    let name = "races::a_command_started_during_a_join_stops_and_works_when_repeated";
+    let first = replay_child(name, &m, &cfg).output().unwrap();
+    assert!(first.status.success(), "{}", sk1ll_testkit::text(&first));
+    let again = replay_child(name, &m, &cfg).env("SK1LL_TEST_JOINED_BEFORE", "1").output().unwrap();
+    assert!(again.status.success(), "{}", sk1ll_testkit::text(&again));
 }

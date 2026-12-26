@@ -135,8 +135,9 @@ impl Daemon {
     /// is replaceable, runs `store` and halts the daemon, all in one critical
     /// section of the lifecycle mutex: the session can't connect the old
     /// registration in between, and once halted its connection is ignored.
-    /// The outer `Err` is `store`'s (it halts too); the inner one says why
-    /// nothing was stored.
+    /// The outer `Err` is `store`'s: it stored no credentials, so the daemon
+    /// goes on as it was and can join again. The inner one says why `store`
+    /// didn't run.
     fn halt_for_rejoin(
         &self,
         world: World,
@@ -146,19 +147,21 @@ impl Daemon {
         if let Err(why) = lc.check_rejoin(world.epoch) {
             return Ok(Err(why));
         }
-        let stored = store();
+        store()?;
         lc.halt();
         drop(lc);
         self.update(|_| {});
-        stored.map(Ok)
+        Ok(Ok(()))
     }
 
     /// Second half of a joined `POST /join`: stores the new credentials and
     /// snapshot and halts the daemon until the restart ([`Daemon::restart`])
     /// that brings them into effect, then sets up the repo with them, without
     /// the engine mutex (a halted daemon changes nothing). The outer error
-    /// means nothing was stored; the inner one that the repo setup failed (the
-    /// restarted daemon retries it).
+    /// means nothing was stored, and the daemon isn't halted: the new
+    /// registration, whose token is lost, is removed from the Fleet again.
+    /// The inner one means that the repo setup failed (the restarted daemon
+    /// retries it).
     ///
     /// `world`: what the join was allowed to replace. The registration
     /// request ran without the engine mutex; if the old registration
@@ -172,21 +175,28 @@ impl Daemon {
                 let checked = d.halt_for_rejoin(world, || {
                     sk1ll_core::failpoint!(DaemonBeforeRejoinPersist, &d.cfg.machine_config);
                     reg.persist(&d.cfg)
-                })?;
+                });
                 Ok(match checked {
-                    Ok(()) => {
+                    Ok(Ok(())) => {
                         tracing::info!("joined again as `{}`", reg.state().machine_id);
                         Ok(reg)
                     }
-                    Err(why) => Err((reg, why)),
+                    Ok(Err(why)) => Err((reg, Error::Conflict(why.into()))),
+                    Err(e) => {
+                        let e = e.context(
+                            "the new credentials could not be stored, so nothing changed here; the join code is \
+                             spent: fix this, then join again with a new one",
+                        );
+                        Err((reg, Error::Internal(e)))
+                    }
                 })
             })
             .await?;
         let reg = match stored {
             Ok(reg) => reg,
-            Err((reg, why)) => {
+            Err((reg, error)) => {
                 reg.discard(&self.http).await;
-                return Err(Error::Conflict(why.into()));
+                return Err(error);
             }
         };
         self.network(move |_| Ok(reg.set_up_repo().map_err(Error::Internal))).await
@@ -197,15 +207,11 @@ impl Daemon {
     /// take effect only in a new process image. Exits if that fails, so a
     /// service manager restarts it.
     pub(crate) fn restart(&self) -> ! {
-        use std::os::unix::process::CommandExt;
         sk1ll_core::failpoint!(DaemonRestart, &self.cfg.state);
         let _engine = lock(&self.engine);
         tracing::info!("restarting to use the new credentials");
         let _ = std::fs::remove_file(&self.cfg.socket);
-        let err = match std::env::current_exe() {
-            Ok(exe) => std::process::Command::new(exe).args(std::env::args_os().skip(1)).exec(),
-            Err(e) => e,
-        };
+        let err = crate::replace_process(None);
         tracing::error!("restarting failed ({err}); exiting so that it is started again");
         std::process::exit(1)
     }

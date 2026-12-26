@@ -17,6 +17,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use futures_util::StreamExt;
+use sk1ll_core::baseline_check;
 use sk1ll_core::instructions::INSTRUCTIONS_DIR;
 use sk1ll_core::manifest::MANIFEST_FILE;
 use sk1ll_core::skill::{IMPORTED_DIR, PERSONAL_DIR};
@@ -140,18 +141,86 @@ fn pre_receive_hook(branch: &str, check: Option<&Path>) -> String {
 /// so the baseline's Item IDs are always complete (ADR 0006). The error names
 /// each item and how to repair it.
 ///
-/// It also refuses a tree whose `.gitattributes` give a file a git filter
-/// driver (`filter=lfs`): the skills repo supports none, and Machines
-/// refuse to pull such a Baseline.
+/// It also refuses what would leave every Machine unable to open or pull the
+/// Baseline: a tree without a readable `sk1ll.toml`, or with an unreadable
+/// `sk1ll.lock`; one whose `.gitattributes` give a file a git filter driver
+/// (`filter=lfs`); and a submodule, in the tree or added by any commit on the
+/// way to it, even if a later one removes it.
 pub async fn check_push(repo: &Path, commit: &str) -> anyhow::Result<()> {
     let inventory = item_ids_at(repo, commit).await.with_context(|| format!("cannot read the Item IDs of {commit}"))?;
     let filtered =
         filter_driver_paths(repo, commit).await.with_context(|| format!("cannot read the attributes of {commit}"))?;
+    let [manifest, lock] = baseline_check::METADATA_FILES;
+    let metadata =
+        baseline_check::Metadata::of(tree_file(repo, commit, manifest).await?, tree_file(repo, commit, lock).await?);
+    let args = ["ls-tree", "-r", "-z", "--full-tree", commit];
+    let Some(tree) = git_bytes(repo, &args, None).await? else { bail!("cannot list tree of {commit}") };
+    let submodules = baseline_check::submodules(&tree);
     // The same rules a commit checks its tree by.
-    if let Some(reason) = sk1ll_core::baseline_check::refusal(inventory.id_problems().as_ref(), &filtered) {
+    if let Some(reason) = baseline_check::refusal(&metadata, &submodules, inventory.id_problems().as_ref(), &filtered) {
         bail!("refusing {commit}: {reason}");
     }
+    let added = submodules_added(repo, commit).await?;
+    if !added.is_empty() {
+        bail!(
+            "refusing {commit}: a commit in this push adds a submodule at {}. Machines can't pull a history with one, \
+             even if a later commit removes it: drop it from the history, for example by squashing these commits",
+            baseline_check::name_paths(&added)
+        );
+    }
     Ok(())
+}
+
+/// What `commit` has at the top-level path `file`.
+async fn tree_file(repo: &Path, commit: &str, file: &str) -> anyhow::Result<baseline_check::TreeFile> {
+    let args = ["ls-tree", "-z", "--full-tree", commit, "--", file];
+    let Some(row) = git_bytes(repo, &args, None).await? else { bail!("cannot list tree of {commit}") };
+    Ok(match baseline_check::regular_blob(&row) {
+        None => None,
+        Some(Err(why)) => Some(Err(why)),
+        Some(Ok(oid)) => match git_bytes(repo, &["cat-file", "blob", &oid], None).await? {
+            Some(bytes) => Some(Ok(bytes)),
+            None => bail!("cannot read {file} of {commit}"),
+        },
+    })
+}
+
+/// The submodules that commits new to the Baseline add, up to `commit`,
+/// against any of their parents: what a Machine's pull looks for in the
+/// history it moves over. A pull also refuses to move off a tree that has
+/// one; that is left out here, since only a Baseline from before this check
+/// can have one, and removing it is the repair.
+async fn submodules_added(repo: &Path, commit: &str) -> anyhow::Result<Vec<String>> {
+    // The branch has yet to move. It is what Machines have, whatever other refs an older repo holds.
+    let baseline = git(repo, &["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).await?;
+    let known = baseline.map(|baseline| format!("^{}", baseline.trim()));
+    let mut args = vec![
+        "-c",
+        "log.showRoot=true",
+        "log",
+        "--format=",
+        "--no-notes",
+        "--no-show-signature",
+        "--raw",
+        "--diff-merges=separate",
+        "-z",
+        "--no-color",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=none",
+        commit,
+    ];
+    args.extend(known.as_deref());
+    args.push("--");
+    let Some(out) = git_bytes(repo, &args, None).await? else { bail!("cannot read the history of {commit}") };
+    // `:<old mode> <new mode> <old> <new> <status>`, then its path.
+    let fields: Vec<&[u8]> = out.split(|b| *b == 0).filter(|field| !field.is_empty()).collect();
+    let added = fields.chunks(2).filter(|entry| {
+        entry[0].split(|b| *b == b' ').nth(1).is_some_and(|mode| mode == baseline_check::GITLINK.as_bytes())
+    });
+    let paths: std::collections::BTreeSet<String> =
+        added.map(|entry| String::from_utf8_lossy(entry.last().unwrap_or(&entry[0])).into_owned()).collect();
+    Ok(paths.into_iter().collect())
 }
 
 /// The files of `commit` whose `filter` attribute, read from its own

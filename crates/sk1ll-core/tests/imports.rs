@@ -26,7 +26,7 @@ fn remove_rejects_unsafe_paths_before_mutating() {
     fs::write(repo.personal_dir().join("keep.txt"), "personal content").unwrap();
     let before = fs::read(repo.root().join("sk1ll.toml")).unwrap();
     for name in ["../personal", "a..b", "a/b", "a\\b", "-bad", "_bad"] {
-        assert!(repo.remove_import(name).is_err());
+        assert!(repo.remove_import(name, true).is_err());
         assert!(repo.create_item("skill", name, "").is_err());
     }
     assert_eq!(fs::read(repo.root().join("sk1ll.toml")).unwrap(), before);
@@ -44,12 +44,12 @@ fn remove_rejects_symlink_target_and_parent() {
     let target = repo.imported_dir().join("pdf");
     fs::rename(&target, repo.root().join("saved")).unwrap();
     std::os::unix::fs::symlink(repo.root().join("saved"), &target).unwrap();
-    assert!(repo.remove_import("pdf").is_err());
+    assert!(repo.remove_import("pdf", true).is_err());
     fs::remove_file(&target).unwrap();
     fs::rename(repo.root().join("saved"), &target).unwrap();
     fs::rename(repo.imported_dir(), repo.root().join("saved-imported")).unwrap();
     std::os::unix::fs::symlink(repo.root().join("saved-imported"), repo.imported_dir()).unwrap();
-    assert!(repo.remove_import("pdf").is_err());
+    assert!(repo.remove_import("pdf", true).is_err());
     assert_eq!(fs::read(repo.root().join("sk1ll.toml")).unwrap(), before);
     assert!(repo.manifest.import.contains_key("pdf"));
     assert!(target.join("SKILL.md").exists());
@@ -306,6 +306,41 @@ fn a_local_vendor_sidecar_edit_blocks_update() {
 }
 
 #[test]
+fn a_missing_lock_only_allows_an_unforced_update_when_no_content_exists() {
+    for (contents, state) in [
+        ("absent", ImportState::Missing),
+        ("empty", ImportState::Missing),
+        ("edited", ImportState::Modified),
+        ("other files only", ImportState::Modified),
+    ] {
+        let src = Source::new();
+        let mut repo = src.repo();
+        src.add_pdf(&mut repo);
+        fs::remove_dir_all(repo.imported_dir().join("pdf")).unwrap();
+        fs::remove_file(repo.root().join("sk1ll.lock")).unwrap();
+        match contents {
+            "absent" => {}
+            "empty" => fs::create_dir(repo.imported_dir().join("pdf")).unwrap(),
+            "edited" => write(&repo.imported_dir().join("pdf/SKILL.md"), "local edits"),
+            _ => write(&repo.imported_dir().join("pdf/notes.txt"), "local edits"),
+        }
+        let mut repo = src.repo();
+        assert_eq!(repo.import_status().unwrap()[0].state, state, "{contents}");
+        if state == ImportState::Modified {
+            let error = repo.update(Some("pdf"), false).unwrap_err().to_string();
+            assert!(error.contains("no entry in sk1ll.lock") && error.contains("--force"), "{error}");
+            let leaf = if contents == "edited" { "SKILL.md" } else { "notes.txt" };
+            assert_eq!(fs::read_to_string(repo.imported_dir().join("pdf").join(leaf)).unwrap(), "local edits");
+            let error = repo.remove_import("pdf", false).unwrap_err().to_string();
+            assert!(error.contains("no entry in sk1ll.lock") && error.contains("sk1ll fork pdf"), "{error}");
+        }
+        repo.update(Some("pdf"), state == ImportState::Modified).unwrap();
+        assert_eq!(repo.import_status().unwrap()[0].state, ImportState::Clean, "{contents}");
+        assert_eq!(installed(&repo), fs::read_to_string(src.dir().join("skills/pdf/SKILL.md")).unwrap());
+    }
+}
+
+#[test]
 fn fork_removes_inline_import_and_requires_both_commit_and_restore_sides() {
     let src = Source::new();
     let mut repo = src.repo();
@@ -351,6 +386,57 @@ fn add_records_an_id_and_fork_carries_it_into_the_personal_skill() {
     assert_eq!(skill.id.as_ref(), Some(&id));
     assert_eq!(repo.skills().unwrap().into_iter().find(|s| s.name == "pdf").unwrap().id, Some(id));
     assert!(!repo.manifest.import.contains_key("pdf"));
+}
+
+#[test]
+fn a_fork_interrupted_at_each_failpoint_keeps_one_item_and_its_edits() {
+    let setup = || {
+        let src = Source::new();
+        let mut repo = src.repo();
+        src.release("skills/pdf/.sk1ll-id", "upstream sidecar\n");
+        src.add_pdf(&mut repo);
+        write(&repo.imported_dir().join("pdf/SKILL.md"), "my changes\n");
+        (src, repo)
+    };
+    let hits = {
+        let (_src, mut repo) = setup();
+        let record = failpoints::record();
+        repo.fork("pdf").unwrap();
+        record.hits()
+    };
+    assert_eq!(
+        hits.iter().map(|hit| hit.point).collect::<Vec<_>>(),
+        [
+            Point::ForkStaged,
+            Point::ForkIdWritten,
+            Point::ForkManifestWritten,
+            Point::ForkLockWritten,
+            Point::ForkPublished
+        ]
+    );
+    for (n, hit) in hits.iter().enumerate() {
+        let (src, mut repo) = setup();
+        let id = repo.manifest.import["pdf"].id.clone().unwrap();
+        let crash = {
+            let _at = failpoints::crash_at(n);
+            failpoints::catch(|| repo.fork("pdf")).unwrap_err()
+        };
+        assert_eq!(crash.point, hit.point);
+        let repo = src.repo();
+        repo.item_ids().unwrap();
+        repo.recover_imports().unwrap();
+        repo.recover_imports().unwrap();
+        let repo = src.repo();
+        assert!(repo.manifest.import.is_empty());
+        assert!(repo.lock.skills.is_empty());
+        assert!(!repo.imported_dir().join("pdf").exists());
+        assert_eq!(fs::read_to_string(repo.personal_dir().join("pdf/SKILL.md")).unwrap(), "my changes\n");
+        let skills = repo.skills().unwrap();
+        assert_eq!(skills.len(), 1);
+        assert_eq!(skills[0].id.as_ref(), Some(&id));
+        assert_eq!(skills[0].origin, sk1ll_core::Origin::Personal);
+        assert!(!fs::read_dir(repo.personal_dir()).unwrap().any(|e| source::is_staging_path(&e.unwrap().path())));
+    }
 }
 
 /// Bad input is refused before anything is fetched.
@@ -450,7 +536,7 @@ fn fetched_updates_apply_offline_unless_the_import_changed() {
     assert!(installed(&repo).contains("v4"));
 
     let gone = fetch_updates(repo.root(), repo.update_targets(None, false).unwrap()).unwrap();
-    repo.remove_import("pdf").unwrap();
+    repo.remove_import("pdf", false).unwrap();
     let err = repo.apply_updates(gone, true).unwrap_err().to_string();
     assert!(err.contains("changed while it was fetched"), "{err}");
     assert!(!repo.imported_dir().join("pdf").exists());
@@ -566,7 +652,8 @@ fn staging_happens_where_imported_really_is() {
     assert_eq!(staged, 1, "staged next to the real destination");
     repo.add_fetched(None, pdf).unwrap();
     assert!(elsewhere.join("pdf/SKILL.md").is_file());
-    repo.update(Some("pdf"), true).unwrap();
+    assert_eq!(repo.import_status().unwrap()[0].state, ImportState::Clean);
+    repo.update(Some("pdf"), false).unwrap();
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 1, "only the import is left");
 }
 
@@ -897,7 +984,7 @@ fn an_import_interrupted_at_any_failpoint_keeps_the_draft_and_one_whole_version(
 /// `recover_imports` doesn't repair it. Nothing is lost, but:
 /// - an interrupted add leaves `imported/pdf` recorded nowhere; it shows in
 ///   the Draft as a new skill, and adding it again is refused ("not a
-///   recorded import") until the user moves it away by hand;
+///   recorded import") until the user moves it away or removes it with force;
 /// - an interrupted update leaves the new tree under the old lock entry, so
 ///   it reads as locally modified: `update` refuses and only a forced
 ///   update records it.
@@ -942,7 +1029,10 @@ fn known_gap_an_import_interrupted_after_publication_is_left_with_stale_or_missi
             assert!(repo.draft().unwrap().iter().any(|d| d.item == sk1ll_core::ItemRef::Skill("pdf".into())));
             let error = src.try_add_pdf(&mut repo).unwrap_err().to_string();
             assert!(error.contains("not a recorded import"), "{error}");
-            fs::rename(repo.imported_dir().join("pdf"), src.s.join("moved-away")).unwrap();
+            let error = repo.remove_import("pdf", false).unwrap_err().to_string();
+            assert!(error.contains("not in sk1ll.toml") && error.contains("--force"), "{error}");
+            assert_eq!(installed(&repo), upstream);
+            repo.remove_import("pdf", true).unwrap();
             src.add_pdf(&mut repo);
         }
         assert_eq!(installed(&repo), upstream);

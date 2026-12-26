@@ -71,7 +71,7 @@ sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll
 sk1ll list
 ```
 
-Imports are pinned to a Git commit. Preview upstream changes with `sk1ll update <name> --dry-run` and apply them with `sk1ll update <name>`.
+Imports are pinned to a Git commit. Preview upstream changes with `sk1ll update <name> --dry-run` and apply them with `sk1ll update <name>`. Use `sk1ll fork <name>` to keep local edits as a personal skill. Updating or removing a modified Import requires `--force` to discard the edits.
 
 ## Supported tools
 

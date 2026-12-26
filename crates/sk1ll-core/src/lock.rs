@@ -32,8 +32,13 @@ impl Lockfile {
         if !path.exists() {
             return Ok(Self::default());
         }
-        let text = fs::read_to_string(&path).at(&path)?;
-        toml::from_str(&text).map_err(|e| Error::Parse { path, message: e.to_string() })
+        Self::parse(&fs::read(&path).at(&path)?, &path)
+    }
+
+    pub(crate) fn parse(bytes: &[u8], path: &Path) -> Result<Self> {
+        let error = |message| Error::Parse { path: path.into(), message };
+        let text = std::str::from_utf8(bytes).map_err(|e| error(e.to_string()))?;
+        toml::from_str(text).map_err(|e| error(e.to_string()))
     }
 
     pub fn save(&self, root: &Path) -> Result<()> {

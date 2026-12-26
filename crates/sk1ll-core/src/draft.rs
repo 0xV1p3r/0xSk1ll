@@ -21,6 +21,7 @@ use crate::{Error, IoExt, Repo, Result, machine};
 
 mod keep;
 mod pull;
+mod restore;
 
 pub use keep::{Keep, KeptPull, Unkept, report_text};
 
@@ -32,6 +33,15 @@ pub const REMOTE: &str = "origin";
 /// clone on another branch would otherwise find nothing to pull and push a
 /// separate branch the fleet never sees.
 pub const FLEET_BRANCH: &str = "main";
+
+/// The recovery entries a restore left, by id (see [`Repo::restore_keeping`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Restored {
+    /// Of the items it was told to keep: they need the user.
+    pub kept: Vec<String>,
+    /// Of the others: edits the user chose to overwrite.
+    pub overwritten: Vec<String>,
+}
 
 /// One unit of repo content, as committed or restored. String form: `skill:pdf`,
 /// `rule:git`, `manifest`, `other:<path>`.
@@ -226,14 +236,20 @@ impl Repo {
     pub fn diff(&self, item: &ItemRef) -> Result<String> {
         let (draft, st) = self.draft_with_status()?;
         let selected = pick(&draft, std::slice::from_ref(item))?;
-        let (untracked, tracked): (Vec<&PathBuf>, Vec<&PathBuf>) = selected[0]
-            .paths
-            .iter()
+        let mut out = String::new();
+        let mut paths = Vec::new();
+        for path in &selected[0].paths {
+            match self.nested_repo(std::slice::from_ref(path))? {
+                Some(nested) => out.push_str(&format!("{nested}, so its files aren't part of the draft\n")),
+                None => paths.push(path),
+            }
+        }
+        let (untracked, tracked): (Vec<&PathBuf>, Vec<&PathBuf>) = paths
+            .into_iter()
             .filter(|p| {
                 !matches!(item, ItemRef::Skill(_)) || !p.components().any(|c| c.as_os_str() == crate::skill::ID_FILE)
             })
             .partition(|p| st.changed.get(*p).copied().unwrap_or(false));
-        let mut out = String::new();
         if !tracked.is_empty() {
             let base = match &st.head {
                 Some(h) => h.clone(),
@@ -262,8 +278,25 @@ impl Repo {
     /// included) on top of the baseline and returns the new commit. Other draft
     /// items stay as they were, in the working tree and the index. `author`
     /// (`"Name <email>"`) overrides git's identity; with neither, the commit
-    /// is made as [`machine_author`] of the hostname.
+    /// is made as [`machine_author`] of the hostname. An item that holds a Git
+    /// repository of its own is refused before anything is written: git
+    /// would record it as a submodule, not its files.
     pub fn commit(&self, items: &[ItemRef], message: &str, author: Option<&str>) -> Result<String> {
+        self.commit_reviewed(items, message, author, &[])
+    }
+
+    /// [`commit`](Self::commit) of the content the user reviewed: each of
+    /// `reviewed` is an item and its [`draft_fingerprint`](crate::hash::draft_fingerprint)
+    /// then. The caller found them unchanged; they are compared again once
+    /// git has read the files, so an edit saved in between is
+    /// [`Error::Changed`], never committed unseen.
+    pub fn commit_reviewed(
+        &self,
+        items: &[ItemRef],
+        message: &str,
+        author: Option<&str>,
+        reviewed: &[(ItemRef, String)],
+    ) -> Result<String> {
         if message.trim().is_empty() {
             return Err(Error::Invalid("commit needs a message".into()));
         }
@@ -271,7 +304,8 @@ impl Repo {
         self.on_fleet_branch()?;
         // It would move the branch a pull that stopped half-way still has to move.
         self.require_no_pending_pull()?;
-        let (_, st) = self.select(items, "committed")?;
+        let (selected, st) = self.select(items, "committed")?;
+        self.refuse_nested_repos(&selected, "committed")?;
         self.check_id_transitions(st.head.as_deref(), items, "commit")?;
         self.assign_item_ids(|path| {
             items.contains(&claim_item(path)) || items.contains(&crate::item_id::item_for_path(path))
@@ -295,6 +329,7 @@ impl Repo {
             Ok(())
         };
 
+        crate::failpoint!(CommitBeforeStage, self.root());
         // Build the commit in a throwaway index so the real one is untouched.
         let index = PathBuf::from(
             self.git()?.args(["rev-parse", "--path-format=absolute", "--git-path", "sk1ll-commit.index"]).text()?,
@@ -311,6 +346,20 @@ impl Repo {
         })();
         let _ = fs::remove_file(&index);
         let tree = tree?;
+        if !reviewed.is_empty() {
+            let draft = self.draft()?;
+            let mut changed = Vec::new();
+            for (item, fingerprint) in reviewed {
+                let now = draft.iter().find(|d| d.item == *item);
+                let now = now.map(|d| crate::hash::draft_fingerprint(self.root(), d)).transpose()?;
+                if now.as_ref() != Some(fingerprint) {
+                    changed.push(item.to_string());
+                }
+            }
+            if !changed.is_empty() {
+                return Err(Error::Changed(format!("Draft changed since review: {}", changed.join(", "))));
+            }
+        }
         let claims = crate::item_id::claims_at(self.root(), &tree, |_| true, true)?;
         crate::item_id::check_claims(&claims).map_err(|e| repair_before(e, "commit"))?;
         let working_manifest = crate::item_id::manifest_on_disk(self.root())?;
@@ -402,19 +451,22 @@ impl Repo {
     /// Returns `items` to the baseline: tracked paths are checked out from
     /// `HEAD`, paths the baseline doesn't have are deleted. The manifest can't
     /// be restored while the baseline has none, since that would delete it, and
-    /// nothing is restored that would delete or replace an ignored file.
+    /// nothing is restored that would delete or replace an ignored file, or
+    /// a Git repository of its own inside the skills repo.
     pub fn restore(&self, items: &[ItemRef]) -> Result<()> {
         self.restore_keeping(items, &BTreeSet::new()).map(drop)
     }
 
-    /// [`restore`](Self::restore), first moving what the working tree has
-    /// for the items in `keep` into the recovery area, file by file, as
-    /// pull's recovery entries ([`crate::recovery::Kind::Draft`]):
-    /// they stay until adopted (`sk1ll recover adopt`, which puts a file
-    /// back as a Draft change over a path that has none) or discarded.
-    /// That is how the version of an item a pull is Blocked on survives the
-    /// restore that clears the way. Returns the entries' ids.
-    pub fn restore_keeping(&self, items: &[ItemRef], keep: &BTreeSet<ItemRef>) -> Result<Vec<String>> {
+    /// [`restore`](Self::restore), with the entries it leaves in the recovery
+    /// area. Every file it restores moves there first, as pull's recovery
+    /// entries ([`crate::recovery::Kind::Draft`]): they stay until adopted
+    /// (`sk1ll recover adopt`, which puts a file back as a Draft change over
+    /// a path that has none) or discarded. Those of the items in `keep` need
+    /// the user ([`crate::recovery::State::Changed`]): that is how the
+    /// version of an item a pull is Blocked on survives the restore that
+    /// clears the way. The others only wait there, as an edit the user chose
+    /// to overwrite.
+    pub fn restore_keeping(&self, items: &[ItemRef], keep: &BTreeSet<ItemRef>) -> Result<Restored> {
         self.restore_recording(items, keep, None, &mut |_| Ok(()))
     }
 
@@ -439,8 +491,9 @@ impl Repo {
         keep: &BTreeSet<ItemRef>,
         user_staged: Option<&BTreeSet<PathBuf>>,
         record: &mut dyn FnMut(keep::Event) -> Result<()>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<Restored> {
         let (selected, st) = self.select(items, "restored")?;
+        self.refuse_nested_repos(&selected, "restored")?;
         if selected.iter().any(|d| d.item == ItemRef::Manifest) && !st.head_paths.contains(Path::new(MANIFEST_FILE)) {
             return Err(Error::Invalid(format!(
                 "there is no baseline to restore the manifest to; commit it first (it would delete {MANIFEST_FILE})"
@@ -495,31 +548,11 @@ impl Repo {
             None => BTreeSet::new(),
         };
         let kept = self.keep_and_restore(&kept_paths, &st, &owned, record)?;
-        let (in_head, new): (Vec<&PathBuf>, Vec<&PathBuf>) = selected
-            .iter()
-            .filter(|d| !keep.contains(&d.item))
-            .flat_map(|d| &d.paths)
-            .partition(|p| st.head_paths.contains(*p));
-        // New paths go first: one may be in the way of a baseline file (a file
-        // that became a directory) that the checkout below brings back.
-        if !new.is_empty() {
-            self.git()?.args(["update-index", "--force-remove", "-z", "--stdin"]).stdin(nul_list(&new)).run()?;
-            for rel in new {
-                let path = self.root().join(rel);
-                match fs::symlink_metadata(&path) {
-                    Ok(m) if m.is_dir() => fs::remove_dir_all(&path).at(&path)?,
-                    Ok(_) => fs::remove_file(&path).at(&path)?,
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e).at(&path),
-                }
-                prune_empty_parents(self.root(), rel);
-            }
-        }
-        if let (Some(head), false) = (&st.head, in_head.is_empty()) {
-            self.git()?.literal().args(["checkout", "--quiet", head, "--"]).args(&in_head).run()?;
-        }
+        let others: Vec<&PathBuf> =
+            selected.iter().filter(|d| !keep.contains(&d.item)).flat_map(|d| &d.paths).collect();
+        let overwritten = self.set_aside_and_restore(&others, &st)?;
         self.restore_spellings(&selected, &st)?;
-        Ok(kept)
+        Ok(Restored { kept, overwritten })
     }
 
     /// The items committed here but not on [`REMOTE`]'s [`FLEET_BRANCH`] as
@@ -878,19 +911,30 @@ impl Repo {
     }
 
     /// Restores the whole draft, including `other:` items, except a manifest
-    /// the baseline doesn't have yet (see [`restore`](Self::restore)).
+    /// the baseline doesn't have yet and items that hold a Git repository of
+    /// their own (see [`restore`](Self::restore)), which stay as they are. An
+    /// error if such repositories are all there is.
     pub fn restore_all(&self) -> Result<()> {
         self.restore_all_keeping(&BTreeSet::new()).map(drop)
     }
 
     /// [`restore_all`](Self::restore_all), keeping the items in `keep` in
     /// recovery as [`restore_keeping`](Self::restore_keeping) does.
-    pub fn restore_all_keeping(&self, keep: &BTreeSet<ItemRef>) -> Result<Vec<String>> {
+    pub fn restore_all_keeping(&self, keep: &BTreeSet<ItemRef>) -> Result<Restored> {
         let (draft, st) = self.draft_with_status()?;
         let keep_manifest = !st.head_paths.contains(Path::new(MANIFEST_FILE));
-        let items: Vec<ItemRef> =
-            draft.into_iter().map(|d| d.item).filter(|i| !(keep_manifest && *i == ItemRef::Manifest)).collect();
-        if items.is_empty() { Ok(Vec::new()) } else { self.restore_keeping(&items, keep) }
+        let (mut items, mut nested) = (Vec::new(), Vec::new());
+        for d in draft.into_iter().filter(|d| !(keep_manifest && d.item == ItemRef::Manifest)) {
+            match self.nested_repo(&d.paths)? {
+                Some(_) => nested.push(d),
+                None => items.push(d.item),
+            }
+        }
+        if items.is_empty() {
+            self.refuse_nested_repos(&nested, "restored")?;
+            return Ok(Restored::default());
+        }
+        self.restore_keeping(&items, keep)
     }
 
     /// Fetches [`REMOTE`] and moves to its baseline, carrying the draft on
@@ -1142,6 +1186,51 @@ impl Repo {
         Ok((selected, st))
     }
 
+    /// The first Git repository of its own at or under one of `paths` (as
+    /// the draft lists them). Git lists such a directory as one path, with
+    /// none of its files, so a commit would record only a submodule and a
+    /// restore would delete work git never saw.
+    fn nested_repo(&self, paths: &[PathBuf]) -> Result<Option<NestedRepo>> {
+        for rel in paths {
+            // Git ends such a path in `/`.
+            let rel: PathBuf = rel.components().collect();
+            let path = self.root().join(&rel);
+            if !fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
+                continue;
+            }
+            if fs::symlink_metadata(path.join(".git")).is_ok() {
+                return Ok(Some(NestedRepo::Own(rel)));
+            }
+            // A directory where the baseline has a file is one path too.
+            let below = WalkDir::new(&path).into_iter().filter_map(|e| e.ok()).find(|e| e.file_name() == ".git");
+            if let Some(below) = below.as_ref().and_then(|e| e.path().parent()?.strip_prefix(self.root()).ok()) {
+                return Ok(Some(NestedRepo::Own(below.into())));
+            }
+            if self.index_entry(&rel)?.is_some_and(|entry| entry.0 == crate::baseline_check::GITLINK) {
+                return Ok(Some(NestedRepo::Staged(rel)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Refuses to have `selected` be `verb` (committed, restored) if one
+    /// holds a [`nested_repo`](Self::nested_repo).
+    fn refuse_nested_repos(&self, selected: &[DraftItem], verb: &str) -> Result<()> {
+        for d in selected {
+            let Some(nested) = self.nested_repo(&d.paths)? else { continue };
+            let fix = match &nested {
+                NestedRepo::Own(path) => format!("Move {} out of the skills repo", path.join(".git").display()),
+                NestedRepo::Staged(path) => format!(
+                    "Unstage it with `git -C {} restore --staged -- {}`",
+                    shell_quote(&self.root().to_string_lossy()),
+                    shell_quote(&path.to_string_lossy())
+                ),
+            };
+            return Err(Error::Invalid(format!("`{}` can't be {verb}: {nested}. {fix}, then try again", d.item)));
+        }
+        Ok(())
+    }
+
     fn in_tree(&self, item: &ItemRef, paths: &[PathBuf]) -> bool {
         let root = self.root();
         let exists = |rel: &str| fs::symlink_metadata(root.join(rel)).is_ok();
@@ -1226,6 +1315,23 @@ impl Repo {
             }
         }
         Ok(head.iter().filter(|p| item_path(p).is_some_and(|item| removed_items.contains(&item))).cloned().collect())
+    }
+}
+
+/// See [`Repo::nested_repo`].
+enum NestedRepo {
+    /// The directory has a `.git`.
+    Own(PathBuf),
+    /// It has none any more, but is still staged as a submodule.
+    Staged(PathBuf),
+}
+
+impl fmt::Display for NestedRepo {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Own(path) => write!(f, "{} is a Git repository of its own", path.display()),
+            Self::Staged(path) => write!(f, "{} is staged as a submodule", path.display()),
+        }
     }
 }
 
@@ -1376,7 +1482,7 @@ fn entry_fields(out: &[u8], mode: usize, oid: usize) -> Option<keep::IndexEntry>
 }
 
 /// `s` as one word for a POSIX shell, for commands in messages.
-fn shell_quote(s: &str) -> String {
+pub(crate) fn shell_quote(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '+' | ',');
     if !s.is_empty() && s.chars().all(plain) { s.to_string() } else { format!("'{}'", s.replace('\'', "'\\''")) }
 }
@@ -1384,6 +1490,14 @@ fn shell_quote(s: &str) -> String {
 /// Item names use `/`; only on Windows is `\\` a separator too.
 fn slash(path: &str) -> String {
     if cfg!(windows) { path.replace('\\', "/") } else { path.to_string() }
+}
+
+/// A path for display, using Git's C-style quoting when bytes cannot be displayed directly.
+pub fn display_path(path: &Path) -> String {
+    match path.to_str() {
+        Some(path) if !path.starts_with('"') && !path.chars().any(|c| c.is_ascii_control()) => slash(path),
+        _ => quote_path(&path_bytes(path)),
+    }
 }
 
 /// Git's C-style quoting (as in `core.quotePath`), but keeping valid UTF-8 as is.
@@ -1439,6 +1553,17 @@ pub(crate) fn unquote_path(quoted: &str) -> Option<Vec<u8>> {
 
 fn has_files(dir: &Path) -> bool {
     WalkDir::new(dir).min_depth(1).into_iter().filter_map(|e| e.ok()).any(|e| !e.file_type().is_dir())
+}
+
+/// Removes `dir` and the empty directories in it: an error, with every file
+/// left in place, if it holds any.
+fn remove_empty_dirs(dir: &Path) -> Result<()> {
+    for entry in WalkDir::new(dir).min_depth(1).contents_first(true).into_iter().filter_map(|e| e.ok()) {
+        if entry.file_type().is_dir() {
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+    fs::remove_dir(dir).at(dir)
 }
 
 /// Removes now-empty directories above `rel`, keeping top-level ones like `personal/`.

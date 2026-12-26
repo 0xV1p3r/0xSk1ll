@@ -40,7 +40,8 @@ uses the Item ID, so a rename is local to the repo and the ID moves with the ite
 - The Baseline always gives every item an Item ID of its own. The server's
   pre-receive hook refuses a push whose new tree has an item without one, two
   items sharing one, or unreadable Item ID metadata, naming each item. It
-  reads the tree with the same inventory code as the server and the Daemon.
+  reads the tree with the same inventory code as the server and the Daemon,
+  and counts the ID of every Import in the manifest, with files or not.
   The server's Baseline inventory relies on that: a Baseline without complete
   IDs (one written on the server by hand, say) is unusable for orphan
   listing, pruning and default changes, instead of having its ID-less items

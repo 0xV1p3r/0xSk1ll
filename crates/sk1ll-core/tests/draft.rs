@@ -166,6 +166,303 @@ fn restore_never_deletes_ignored_content_and_commit_never_touches_it() {
     assert_eq!(read(&f.a.join("docs/private")), "baseline\n");
 }
 
+/// A Git repository of its own at `dir`, with one commit.
+fn nested_repo(dir: &Path) {
+    write(&dir.join("SKILL.md"), "Cloned.\n");
+    git(dir, &["init", "--quiet"]);
+    commit_all(dir, "upstream");
+}
+
+/// Every file under `dir`, `.git` included.
+fn all_files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let entries = walkdir::WalkDir::new(dir).sort_by_file_name().into_iter().map(|e| e.unwrap());
+    let files = entries.filter(|e| e.file_type().is_file());
+    files.map(|e| (e.path().to_path_buf(), fs::read(e.path()).unwrap())).collect()
+}
+
+/// Git lists a repository inside the skills repo as one path without its
+/// files: a commit would publish a submodule (or only its Item ID), and a
+/// restore would delete work that is nowhere else. Both refuse it by name,
+/// before anything changes, and leave the rest of the draft usable.
+#[test]
+fn a_git_repository_inside_the_skills_repo_is_never_committed_or_deleted() {
+    type Setup = fn(&Path);
+    // What is set up, the item, the path the refusal names, and what it says of it.
+    let own = "a Git repository of its own";
+    let cases: [(Setup, &str, &str, &str); 7] = [
+        (|root| nested_repo(&root.join("personal/cl")), "skill:cl", "personal/cl", own),
+        // `.git` is a file, as in a linked worktree or a submodule.
+        (
+            |root| {
+                nested_repo(&root.join("personal/cl"));
+                git(&root.join("personal/cl"), &["init", "--quiet", "--separate-git-dir", "../../../elsewhere.git"]);
+            },
+            "skill:cl",
+            "personal/cl",
+            own,
+        ),
+        (
+            |root| {
+                write(&root.join("personal/cl/SKILL.md"), "Mine.\n");
+                nested_repo(&root.join("personal/cl/vendor/x"));
+            },
+            "skill:cl",
+            "personal/cl/vendor/x",
+            own,
+        ),
+        // In place of a file the baseline has.
+        (
+            |root| {
+                fs::remove_file(root.join("personal/pdf/ref.md")).unwrap();
+                nested_repo(&root.join("personal/pdf/ref.md"));
+            },
+            "skill:pdf",
+            "personal/pdf/ref.md",
+            own,
+        ),
+        // One git can't read, so it lists nothing there but the deletion.
+        (
+            |root| {
+                fs::remove_file(root.join("personal/pdf/ref.md")).unwrap();
+                write(&root.join("personal/pdf/ref.md/x/.git/config"), "damaged\n");
+            },
+            "skill:pdf",
+            "personal/pdf/ref.md/x",
+            own,
+        ),
+        (
+            |root| {
+                nested_repo(&root.join("personal/cl"));
+                git(root, &["add", "personal/cl"]);
+            },
+            // Tracked, git lists it as it would a file.
+            "other:personal/cl",
+            "personal/cl",
+            own,
+        ),
+        // Its `.git` moved away, but git still takes it for a submodule.
+        (
+            |root| {
+                nested_repo(&root.join("personal/cl"));
+                git(root, &["add", "personal/cl"]);
+                fs::rename(root.join("personal/cl/.git"), root.join("../moved.git")).unwrap();
+            },
+            "other:personal/cl",
+            "personal/cl",
+            "staged as a submodule",
+        ),
+    ];
+    for (n, (setup, name, path, says)) in cases.into_iter().enumerate() {
+        let f = Fleet::new();
+        let r = f.a();
+        setup(&f.a);
+        let (nested, says) = (item(name), format!("{path} is {says}"));
+        let before = (snapshot(&f.a), all_files(&f.a.join("personal")));
+        let unchanged = |what: &str| {
+            assert_eq!((snapshot(&f.a), all_files(&f.a.join("personal"))), before, "case {n}: {what}");
+        };
+        let one = std::slice::from_ref(&nested);
+        for (what, refused) in [
+            ("commit", invalid(r.commit(one, "m", None))),
+            ("restore", invalid(r.restore(one))),
+            ("restore all", invalid(r.restore_all())),
+        ] {
+            assert!(refused.contains(&says) && refused.contains(name), "case {n}: {what}: {refused}");
+            unchanged(what);
+        }
+        let diff = r.diff(&nested).unwrap();
+        assert!(diff.lines().any(|line| line.starts_with(&says)), "case {n}: {diff}");
+
+        // The rest of the draft goes on as usual.
+        write(&f.a.join("instructions/git.md"), "edited\n");
+        r.restore_all().unwrap();
+        unchanged("restore the rest");
+        write(&f.a.join("instructions/git.md"), "edited\n");
+        r.commit(&[item("rule:git")], "git", None).unwrap();
+        assert_eq!(items_of(&r), [nested], "case {n}");
+        assert_eq!(all_files(&f.a.join("personal")), before.1, "case {n}");
+    }
+}
+
+/// Following the refusal's advice makes the files ordinary ones.
+#[test]
+fn a_nested_repository_without_its_git_directory_is_an_ordinary_skill() {
+    let f = Fleet::new();
+    let r = f.a();
+    let cl = f.a.join("personal/cl");
+    nested_repo(&cl);
+    assert!(invalid(r.commit(&[item("skill:cl")], "m", None)).contains("Move personal/cl/.git out"));
+    git(&f.a, &["add", "personal/cl"]);
+    fs::rename(cl.join(".git"), f.tmp.path().join("moved.git")).unwrap();
+    assert!(invalid(r.commit(&[item("other:personal/cl")], "m", None)).contains("restore --staged -- personal/cl"));
+    git(&f.a, &["restore", "--staged", "--", "personal/cl"]);
+    r.commit(&[item("skill:cl")], "cl", None).unwrap();
+    assert_eq!(git(&f.a, &["show", "HEAD:personal/cl/SKILL.md"]), "Cloned.");
+    assert!(r.draft().unwrap().is_empty());
+}
+
+#[test]
+fn restoring_a_new_path_that_became_a_directory_removes_only_draft_files() {
+    let f = Fleet::new();
+    let r = f.a();
+    let notes = f.a.join("personal/new/notes");
+    write(&notes, "staged\n");
+    git(&f.a, &["add", "personal/new/notes"]);
+    fs::remove_file(&notes).unwrap();
+    write(&notes.join("a/b.md"), "b\n");
+    fs::create_dir_all(notes.join("empty/deeper")).unwrap();
+    r.restore(&[item("skill:new")]).unwrap();
+    assert!(!f.a.join("personal/new").exists());
+    assert!(r.draft().unwrap().is_empty());
+}
+
+/// An edit saved while a restore runs is never lost, whenever it lands: it is
+/// in recovery, or still at its path (and the restore says so).
+#[test]
+fn an_edit_saved_during_a_restore_is_never_lost() {
+    use sk1ll_core::failpoints::{Action, Point, scoped};
+    use sk1ll_core::recovery::{self, State};
+
+    // (when it is saved, the state of what recovery has; `None`: it stays at its path)
+    let rows = [
+        (Point::RestoreAside, Some(State::Overwritten)),
+        (Point::RecoveryRename, Some(State::Changed)),
+        (Point::RestorePlace, None),
+    ];
+    // One path the baseline has, one only the Draft has.
+    for (rel, name) in [("instructions/git.md", "rule:git"), ("instructions/new.md", "rule:new")] {
+        for (at, state) in rows {
+            let label = format!("{rel} at {}", at.name());
+            let f = Fleet::new();
+            let r = f.a();
+            let path = f.a.join(rel);
+            let baseline = path.exists().then(|| read(&path));
+            write(&path, "reviewed\n");
+            let restored = scoped(
+                |point, _| {
+                    if point == at {
+                        write(&path, "late edit\n");
+                    }
+                    Action::Continue
+                },
+                || r.restore(&[item(name)]),
+            );
+            let entries = recovery::entries(&f.a).unwrap();
+            let [entry] = &entries[..] else { panic!("{label}: one entry, not {entries:#?}") };
+            match state {
+                Some(state) => {
+                    restored.unwrap();
+                    assert_eq!((entry.state, read(&entry.path).as_str()), (state, "late edit\n"), "{label}");
+                    assert_eq!(path.exists().then(|| read(&path)), baseline, "{label}");
+                    assert!(r.draft().unwrap().is_empty(), "{label}");
+                }
+                None => {
+                    let error = restored.unwrap_err().to_string();
+                    assert!(error.contains(rel) && error.contains("`sk1ll recover list`"), "{label}: {error}");
+                    assert_eq!(
+                        (entry.state, read(&entry.path).as_str()),
+                        (State::Overwritten, "reviewed\n"),
+                        "{label}"
+                    );
+                    assert_eq!(read(&path), "late edit\n", "{label}");
+                }
+            }
+        }
+    }
+}
+
+/// Discarding several entries carries on past one it has to refuse, and an
+/// entry that is gone already is no error.
+#[test]
+fn discarding_several_entries_leaves_only_those_of_another_repo() {
+    use sk1ll_core::recovery;
+
+    let f = Fleet::new();
+    let (a, b) = (f.a(), f.b());
+    for (r, root) in [(&a, &f.a), (&b, &f.b)] {
+        write(&root.join("instructions/git.md"), "edited\n");
+        write(&root.join("instructions/new.md"), "new\n");
+        r.restore_all().unwrap();
+    }
+    let ids = |entries: Vec<recovery::Entry>| entries.into_iter().map(|e| e.id).collect::<Vec<_>>();
+    let mut all = ids(recovery::entries(&f.a).unwrap());
+    assert_eq!(all.len(), 4);
+    all.insert(0, "gone".into());
+    let left = recovery::discard_each(&a, &all);
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(left.iter().all(|(_, e)| e.to_string().contains("belongs to another repo")), "{left:?}");
+    assert_eq!(ids(recovery::entries(&f.b).unwrap()), left.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>());
+    assert!(recovery::discard_each(&b, &all).is_empty());
+    assert!(recovery::entries(&f.a).unwrap().is_empty());
+}
+
+/// A restore that can't move a file into recovery restores nothing: the
+/// files that did move go back.
+#[test]
+fn a_restore_that_cannot_keep_a_file_changes_nothing() {
+    use sk1ll_core::failpoints::{Action, Point, scoped};
+
+    let f = Fleet::new();
+    let r = f.a();
+    write(&f.a.join("instructions/git.md"), "edited\n");
+    write(&f.a.join("personal/pdf/SKILL.md"), "edited\n");
+    write(&f.a.join("personal/new/SKILL.md"), "new\n");
+    let before = (snapshot(&f.a), r.draft().unwrap());
+    let mut moves = 0;
+    let failed = scoped(
+        |point, _| {
+            moves += usize::from(point == Point::RecoveryRename);
+            match point == Point::RecoveryRename && moves == 3 {
+                true => Action::Fail(std::io::ErrorKind::StorageFull),
+                false => Action::Continue,
+            }
+        },
+        || r.restore_all(),
+    );
+    assert!(matches!(failed, Err(Error::Io { .. })), "{failed:?}");
+    assert_eq!((snapshot(&f.a), r.draft().unwrap()), before);
+    assert!(sk1ll_core::recovery::entries(&f.a).unwrap().is_empty());
+}
+
+/// A baseline no Machine could open is never committed, whatever was
+/// selected; one that is broken already takes the commit that repairs it.
+#[test]
+fn a_commit_needs_a_manifest_and_lockfile_machines_can_read() {
+    let broken: [(&str, Option<&str>, &str); 5] = [
+        ("sk1ll.toml", None, "sk1ll.toml is missing"),
+        ("sk1ll.toml", Some("[import.web\n"), "sk1ll.toml"),
+        ("sk1ll.toml", Some("[targets.x]\n"), "machine-local"),
+        ("sk1ll.lock", Some("skills = 1\n"), "no Machine can read sk1ll.lock"),
+        ("sk1ll.lock", Some("[skills.web]\nsource = 'x'\n"), "no Machine can read sk1ll.lock"),
+    ];
+    for (file, text, says) in broken {
+        let f = Fleet::new();
+        let r = f.a();
+        let (path, head_before) = (f.a.join(file), head(&f.a));
+        let original = read(&path);
+        let set = |text: Option<&str>| match text {
+            Some(text) => write(&path, text),
+            None => fs::remove_file(&path).unwrap(),
+        };
+        set(text);
+        let error = r.commit(&[ItemRef::Manifest], "break it", None).unwrap_err().to_string();
+        assert!(error.contains(says), "{file} {text:?}: {error}");
+        assert_eq!(head(&f.a), head_before);
+
+        commit_all(&f.a, "broken with plain git");
+        write(&f.a.join("personal/pdf/SKILL.md"), "edited\n");
+        assert!(r.commit(&[item("skill:pdf")], "on top", None).is_err(), "{file} {text:?}");
+        write(&path, &format!("{original}# repaired\n"));
+        r.commit(&[ItemRef::Manifest], "repair", None).unwrap_or_else(|e| panic!("{file} {text:?}: {e}"));
+        r.commit(&[item("skill:pdf")], "on top", None).unwrap();
+        Repo::open(&f.a).unwrap();
+    }
+    // The lockfile may be missing.
+    let f = Fleet::new();
+    fs::remove_file(f.a.join("sk1ll.lock")).unwrap();
+    f.a().commit(&[ItemRef::Manifest], "no lockfile", None).unwrap();
+}
+
 #[test]
 fn commit_and_push_refuse_a_detached_head_and_change_nothing() {
     let f = Fleet::new();
@@ -345,7 +642,7 @@ mod byte_paths {
 }
 
 /// No git command on the skills repo runs a filter driver: not the
-/// Draft's `status`, a diff, a commit's `add` or a restore's checkout,
+/// Draft's `status`, a diff, a commit's `add` or what a restore writes back,
 /// even for a driver a conditional include (`includeIf.gitdir`) names.
 #[test]
 fn draft_commands_run_no_filter_driver() {

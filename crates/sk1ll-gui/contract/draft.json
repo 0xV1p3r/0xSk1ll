@@ -10,7 +10,13 @@
     "items": [
       "skill:deploy"
     ],
-    "message": "Ship faster"
+    "message": "Ship faster",
+    "reviewed": [
+      {
+        "fingerprint": "a1b2c3",
+        "item": "skill:deploy"
+      }
+    ]
   },
   "commit_response": {
     "items": [
@@ -118,6 +124,12 @@
     "all": false,
     "items": [
       "skill:deploy"
+    ],
+    "reviewed": [
+      {
+        "fingerprint": "a1b2c3",
+        "item": "skill:deploy"
+      }
     ]
   },
   "restore_response": {
@@ -126,6 +138,9 @@
     ],
     "kept": [
       "k-1"
+    ],
+    "overwritten": [
+      "o-1"
     ]
   }
 }

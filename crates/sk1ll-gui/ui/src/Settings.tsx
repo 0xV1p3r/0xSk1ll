@@ -7,7 +7,6 @@ import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/c
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog';
-import { Collapsible, CollapsibleTrigger, CollapsibleContent } from '@/components/ui/collapsible';
 import { NativeSelect } from '@/components/ui/native-select';
 import { time } from './model';
 import { toast } from './toast';
@@ -95,7 +94,7 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
   const [credential, setCredential] = useState<'code' | 'admin'>('code');
   const secretLabel = credential === 'admin' ? 'Admin token' : 'Join code';
   const [copyFrom, setCopyFrom] = useState('');
-  const alreadyJoined = !!status.server_url && status.connection !== 'auth_rejected' && !status.revoked;
+  const canJoin = standalone || status.connection === 'auth_rejected' || status.connection === 'revoked';
   const [confirming, setConfirming] = useState(false);
   const join = useMutation(changed, 'Join failed');
   const connection = status.connection.replaceAll('_', ' ');
@@ -121,10 +120,10 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
     </Panel>
     <Panel label="Fleet membership"><PanelToolbar><SectionTitle>Fleet membership</SectionTitle></PanelToolbar>
       {!standalone && <div className="border-b p-3.5"><h3 className="mb-1 text-sm font-medium">Join code for another Machine</h3><p className="mb-3 text-sm text-muted-foreground">Create a single-use code for another Machine. The code is shown once. Remove Machines from the Fleet screen.</p><JoinCodeButton label="Create join code" serverUrl={status.server_url} scope={ownScope(fleet.data, status.machine_id)} /></div>}
-      <div className="px-3.5 pt-3.5"><h3 className="text-sm font-medium">{standalone ? 'Join a Fleet' : 'Join / rejoin this Machine'}</h3><p className="text-sm text-muted-foreground">Join uses a single-use join code. Rejoin replaces this Machine's credentials and restarts its Daemon.</p></div>
-      <div className="p-3.5"><Collapsible key={String(alreadyJoined)} defaultOpen={!alreadyJoined}>
-          {alreadyJoined && <><p className="mb-3 text-sm text-muted-foreground">This Machine is joined. Rejoin to replace its credentials.</p><CollapsibleTrigger render={<Button variant="outline" />}>Rejoin this Machine…</CollapsibleTrigger></>}
-          <CollapsibleContent><form onSubmit={e => { e.preventDefault(); join.reset(); setConfirming(true); }}><FieldGroup>
+      {canJoin && <>
+      <div className="px-3.5 pt-3.5"><h3 className="text-sm font-medium">{standalone ? 'Join a Fleet' : 'Rejoin this Machine'}</h3>
+        <p className="text-sm text-muted-foreground">{standalone ? 'Join uses a single-use join code.' : "Rejoin replaces this Machine's credentials and restarts its Daemon."}</p></div>
+      <div className="p-3.5"><form onSubmit={e => { e.preventDefault(); join.reset(); setConfirming(true); }}><FieldGroup>
           <Field><FieldLabel htmlFor="server-url">Server URL</FieldLabel><Input id="server-url" type="url" required aria-describedby={join.error ? 'join-error' : undefined} value={server} disabled={join.pending}
             onChange={e => setServer(e.target.value)} placeholder="https://skills.example.com" /></Field>
           <Field><FieldLabel htmlFor="join-with">Join with</FieldLabel><NativeSelect id="join-with" value={credential} disabled={join.pending} onChange={e => setCredential(e.target.value as 'code' | 'admin')} aria-describedby="join-with-hint">
@@ -140,8 +139,8 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
             <FieldDescription id="copy-from-hint">Optional. Starts with another Machine's Assignment.{fleet.error && ' Fleet could not be loaded. Enter a Machine id, or leave empty.'}</FieldDescription></Field>
           <FieldError id="join-error">{join.error}</FieldError>
           <div><Button type="submit" disabled={join.pending}><Pending pending={join.pending}>Join / rejoin</Pending></Button></div>
-        </FieldGroup></form></CollapsibleContent></Collapsible>
-        <Dialog open={confirming} onOpenChange={open => { if (!join.pending) setConfirming(open); }}>
+        </FieldGroup></form>
+        <Dialog open={canJoin && confirming} onOpenChange={open => { if (!join.pending) setConfirming(open); }}>
           <DialogContent busy={join.pending}><DialogHeader><DialogTitle>Join this Machine to the Server?</DialogTitle>
             <DialogDescription>This replaces {status.machine_id}'s credentials and restarts its Daemon.</DialogDescription></DialogHeader>
             <Details rows={[['Server', <span className="break-all">{server}</span>], ['Machine id', id || status.machine_id], ['Credential', secretLabel],
@@ -154,7 +153,7 @@ export function Settings({ revision, fleet, status, socket, changed, canLeave = 
                 setCode(''); setConfirming(false); toast({ title: 'Join complete', description: `Joined as ${value.machine_id}. The Daemon is restarting.` });
               })}><Pending pending={join.pending}>Join / rejoin</Pending></Button>
             </DialogFooter></DialogContent></Dialog>
-        </div>
+        </div></>}
     </Panel>
     <Panel label="Editor"><PanelToolbar><SectionTitle>Editor</SectionTitle></PanelToolbar>
       <div className="flex flex-col gap-3 p-3.5"><ErrorNotice error={editorData.error || saveEditor.error} />
