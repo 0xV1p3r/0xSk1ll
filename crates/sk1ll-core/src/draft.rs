@@ -1482,7 +1482,7 @@ fn entry_fields(out: &[u8], mode: usize, oid: usize) -> Option<keep::IndexEntry>
 }
 
 /// `s` as one word for a POSIX shell, for commands in messages.
-pub(crate) fn shell_quote(s: &str) -> String {
+pub fn shell_quote(s: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | ':' | '@' | '+' | ',');
     if !s.is_empty() && s.chars().all(plain) { s.to_string() } else { format!("'{}'", s.replace('\'', "'\\''")) }
 }
