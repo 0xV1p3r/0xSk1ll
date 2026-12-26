@@ -8,7 +8,7 @@ The repo lives in `~/.local/share/sk1ll/repo` (`$XDG_DATA_HOME/sk1ll/repo`) unle
 ~/.local/share/sk1ll/repo/
   sk1ll.toml                 # import sources
   sk1ll.lock                 # pinned commit and content hash per import
-  tags.toml                  # tags you gave items in the app, by Item ID
+  tags.toml                  # tags you gave items, by Item ID
   personal/<name>/SKILL.md   # your skills
   imported/<name>/...        # vendored imports; review updates with git diff
   instructions/<name>.md     # one rule per file, rendered in file-name order
@@ -100,7 +100,13 @@ The first line under a harness says whether the item is on and whether that was 
 
 It reads the files as they are now and changes nothing. On a Fleet Machine without a connection it starts with `STALE ASSIGNMENT`: on and off are what the Server last sent. `NO ASSIGNMENT YET` means the Server hasn't sent one, so on and off are unknown. It only knows this Machine; the app shows what other Machines last reported.
 
-A `block` instructions file doesn't record which rules it holds, so `explain` looks for the rule's text. If you edit a rule and turn it off before the next sync, it says `not placed` while the old text is still there.
+A `block` instructions file doesn't record which rules it holds, so for a rule that is off `explain` looks for its text, as it is now and as last committed. If the file holds text that matches no rule, such as a Draft edit you changed again before the next sync, it says `placement unknown` until you sync.
+
+## Search and tag
+
+`sk1ll search pull request` finds the items that have every word in their name, description, tags or text files, and prints up to three matching lines for each. It searches what [the Library's search](gui.md#search-and-filter) does, Unmanaged skills included, with the same limits. `--json` prints the matches for scripts.
+
+`sk1ll tag pdf` lists an item's tags, `sk1ll tag pdf docs 'office files'` adds two, and `sk1ll tag pdf --remove docs,writing` removes two. The change is in the Draft as `other:tags.toml`. See [Tags](gui.md#tags) for the rules.
 
 ## Commands
 
@@ -123,6 +129,8 @@ A `block` instructions file doesn't record which rules it holds, so `explain` lo
 | `sync [--dry-run] [--force]` | Write skills and instructions into harnesses |
 | `lint [item...] [--strict]` | Check Skills, Imports and Rules for problems. See [Check the repo](#check-the-repo). `--json` prints the findings for scripts |
 | `explain <item> [--harness <name>]` | Say why an item is or isn't in each harness, and what to do about it. See [Explain an assignment](#explain-an-assignment). `--json` prints it for scripts |
+| `search <word...>` | Search names, descriptions, tags and file contents. See [Search and tag](#search-and-tag) |
+| `tag <item> [tag...] [--remove <tag>]` | List, add or remove an item's tags, in the Draft |
 | `render <harness>` | Print the instruction files a harness would receive |
 | `harnesses [--all] [enable\|disable\|add\|remove]` | List the harnesses sync writes into and use `--all` to include disabled Harnesses and opt-in presets. The subcommands change `machine.toml` after previewing what stays in each Harness. `add <name> --preset <preset> --home <dir>` adds a [preset instance](configuration.md#several-config-directories-of-one-tool); `--copy-assignment-from <harness>` gives it that harness's Assignment before its first sync. `enable <name>` adds one found in the environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`), which `--all` lists |
 | `assign <harness> skill\|rule <name> on\|off` | Toggle a local repo item for one harness |

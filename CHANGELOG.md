@@ -17,8 +17,9 @@ break compatibility.
 
 - Library search looks inside the text files of Skills, Imports, Rules and
   Unmanaged skills, and shows the matching lines. Filter by type, tag and
-  harness.
-- Tag Skills, Imports and Rules in the Library. Tags are kept in `tags.toml` in
+  harness. Choosing a match opens the file at that line. `sk1ll search` does the
+  same in a terminal.
+- Tag Skills, Imports and Rules in the Library or with `sk1ll tag`. Tags are kept in `tags.toml` in
   the skills repo, follow an item through renames and forks, and reach other
   machines once you commit and push them. Imported files stay as they are.
 - `sk1ll lint` checks skills and rules for malformed metadata, broken links and

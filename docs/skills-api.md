@@ -89,7 +89,8 @@ resumable variants can be adopted. Repo entries always have an empty
 number left out. A match has `path`, `line` (null when the path itself
 matches), `text` and, for an Unmanaged skill, `harness`. A query under two
 characters finds nothing; one over 200 is refused. `truncated` means the search
-stopped at its read limit. Names, descriptions and tags are the client's to
+stopped at its read limit. Items deleted in the Draft are searched as `HEAD` has
+them. Names, descriptions and tags are the client's to
 search in the inventory. See [Search and filter](gui.md#search-and-filter) for
 how words match.
 
