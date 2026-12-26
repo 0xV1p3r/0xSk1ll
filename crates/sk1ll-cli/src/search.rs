@@ -6,7 +6,7 @@ use sk1ll_core::search::{ItemMatches, SearchQuery, SearchResults, matches_known}
 use sk1ll_daemon::local_api::endpoints as ep;
 
 use crate::fleet::Session;
-use crate::terminal_text;
+use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]
 pub(crate) struct SearchArgs {
@@ -20,8 +20,8 @@ pub(crate) struct SearchArgs {
 
 pub(crate) fn run(s: &Session, args: SearchArgs) -> Result<()> {
     let query = SearchQuery { q: args.words.join(" ") };
-    let found = s.block(s.client.call::<ep::SearchSkills>(&query, &()))?;
-    let entries = s.block(s.client.call::<ep::Skills>((), &()))?;
+    let found = answer(s.block(s.client.call::<ep::SearchSkills>(&query, &())))?;
+    let entries = answer(s.block(s.client.call::<ep::Skills>((), &())))?;
     let mut by_item: BTreeMap<String, ItemMatches> =
         found.items.into_iter().map(|item| (item.item.clone(), item)).collect();
     // In the order of the Library, with those only a name, description or tag matches.

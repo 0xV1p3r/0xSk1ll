@@ -4,7 +4,7 @@ use sk1ll_core::ItemRef;
 use sk1ll_daemon::local_api::{EditTags, endpoints as ep};
 
 use crate::fleet::Session;
-use crate::terminal_text;
+use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]
 #[command(after_help = "Items: a skill or rule name, or skill:<name>, rule:<name>\n\nExamples:\n  \
@@ -27,7 +27,7 @@ impl TagArgs {
 }
 
 pub(crate) fn run(s: &Session, args: TagArgs) -> Result<()> {
-    let entries = s.block(s.client.call::<ep::Skills>((), &()))?;
+    let entries = answer(s.block(s.client.call::<ep::Skills>((), &())))?;
     let named = |item: &ItemRef| item.to_string() == args.item || item.name() == args.item;
     let found: Vec<_> = entries
         .iter()
@@ -44,7 +44,7 @@ pub(crate) fn run(s: &Session, args: TagArgs) -> Result<()> {
         entry.tags.clone()
     } else {
         let request = EditTags { item: item.clone(), add: args.add, remove: args.remove };
-        s.block(s.client.call::<ep::EditTags>((), &request))?.tags
+        answer(s.block(s.client.call::<ep::EditTags>((), &request)))?.tags
     };
     let tags = if tags.is_empty() { "no tags".into() } else { tags.join(", ") };
     println!("{}", terminal_text(&format!("{item}: {tags}")));

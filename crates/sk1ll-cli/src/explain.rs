@@ -7,7 +7,7 @@ use sk1ll_core::explain::{
 use sk1ll_daemon::local_api::{ExplainQuery, endpoints as ep};
 
 use crate::fleet::Session;
-use crate::terminal_text;
+use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]
 #[command(after_help = "Items: a skill or rule name, or skill:<name>, rule:<name>")]
@@ -23,9 +23,7 @@ pub(crate) struct ExplainArgs {
 
 pub(crate) fn run(s: &Session, args: ExplainArgs) -> Result<()> {
     let query = ExplainQuery { item: args.item, harness: args.harness };
-    let explanation = s
-        .block(s.client.call::<ep::Explain>(&query, &()))
-        .map_err(|e| anyhow::anyhow!("{}", terminal_text(&e.to_string())))?;
+    let explanation = answer(s.block(s.client.call::<ep::Explain>(&query, &())))?;
     if args.json {
         println!("{}", serde_json::to_string_pretty(&explanation)?);
     } else {

@@ -58,7 +58,7 @@ If Pull stops partway through, the next `sk1ll pull` or Daemon reconcile resumes
 
 ## Check the repo
 
-`sk1ll lint` reads the whole skills repo, or only the items you name, and changes nothing. It also works when `sk1ll.toml` is too broken for other commands.
+`sk1ll lint` checks the whole skills repo and changes nothing. If you name items, only their findings are shown and decide the exit code. It also works when `sk1ll.toml` is too broken for other commands.
 
 ```
 personal/pdf/SKILL.md:5: error: Skill `pdf` links to `references/forms.md`, which doesn't exist [broken-link]
@@ -100,7 +100,7 @@ The first line under a harness says whether the item is on and whether that was 
 
 It reads the files as they are now and changes nothing. On a Fleet Machine without a connection it starts with `STALE ASSIGNMENT`: on and off are what the Server last sent. `NO ASSIGNMENT YET` means the Server hasn't sent one, so on and off are unknown. It only knows this Machine; the app shows what other Machines last reported.
 
-A `block` instructions file doesn't record which rules it holds, so for a rule that is off `explain` looks for its text, as it is now and as last committed. If the file holds text that matches no rule, such as a Draft edit you changed again before the next sync, it says `placement unknown` until you sync.
+A `block` instructions file doesn't record which rules it holds, so for a rule that is off `explain` looks for its text, as it is now and as last committed. If it can't tell whose text the file holds, because two rules share it or a Draft edit was changed again before the next sync, it says `placement unknown` until you sync.
 
 ## Search and tag
 

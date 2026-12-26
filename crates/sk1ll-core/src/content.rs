@@ -115,7 +115,7 @@ pub fn item_ids_at(root: &Path, revision: &str) -> Result<BTreeMap<ItemRef, Opti
     Ok(claims.into_iter().map(|(path, id)| (crate::item_id::item_for_path(&path), id)).collect())
 }
 
-fn tracked(root: &Path, revision: &str) -> Result<Vec<(String, String, String)>> {
+pub(crate) fn tracked(root: &Path, revision: &str) -> Result<Vec<(String, String, String)>> {
     if !git(root)?.args(["rev-parse", "--verify", "--quiet", revision]).succeeds()? {
         return Ok(Vec::new());
     }
@@ -151,7 +151,7 @@ pub fn list(
     let (skills, rules) = repo.content()?;
     // A file that doesn't parse costs only the tags; editing them and
     // `sk1ll lint` say what is wrong with it.
-    let mut tags = crate::tags::load(repo.root()).unwrap_or_default();
+    let tags = crate::tags::load(repo.root()).unwrap_or_default();
     let mut head_ids = None;
     let mut entries = BTreeMap::new();
     let mut insert = |name: String, item: ItemRef, id, kind, path: PathBuf, description| {
@@ -242,7 +242,7 @@ pub fn list(
     }
     let mut entries: Vec<_> = entries.into_values().collect();
     for entry in &mut entries {
-        entry.tags = entry.id.as_ref().and_then(|id| tags.remove(id)).unwrap_or_default();
+        entry.tags = entry.id.as_ref().and_then(|id| tags.get(id)).cloned().unwrap_or_default();
         entry.enabled_harnesses = harnesses
             .iter()
             // An item without an Item ID yet has no toggle: the default applies.
@@ -375,54 +375,73 @@ pub(crate) enum AbsentFiles {
 }
 
 /// The items [`list`] shows from `HEAD`, those not in `present`, with the
-/// files that [`tree`] and [`file`] read for them.
+/// files that [`tree`] and [`file`] read for them. However many there are,
+/// git runs a fixed number of times. Deleted ones come first.
 #[cfg(unix)]
 pub(crate) fn absent(repo: &Repo, present: &BTreeSet<ItemRef>) -> Result<Vec<Absent>> {
-    let items: BTreeSet<ItemRef> = tracked(repo.root(), "HEAD")?
-        .iter()
-        .filter(|(path, _, _)| is_item(path))
-        .map(|(path, _, _)| ItemRef::for_path(Path::new(path)))
-        .filter(|item| !present.contains(item))
-        .collect();
-    let mut absent = Vec::new();
-    for item in items {
-        let query = ContentQuery { item: item.to_string(), hash: None, harness: None };
-        let files = match source(repo, &BTreeMap::new(), &query) {
-            Ok(Source::Disk(root)) => AbsentFiles::Disk(root),
-            Ok(Source::Head(root)) => AbsentFiles::Head(head_files(repo.root(), &root, &item)?),
-            // Linked from elsewhere: not repo content.
-            Err(Error::Invalid(_)) => continue,
-            Err(e) => return Err(e),
-        };
-        absent.push(Absent { item, files });
-    }
-    Ok(absent)
-}
-
-#[cfg(unix)]
-fn head_files(repo: &Path, root: &Path, item: &ItemRef) -> Result<Vec<(FileEntry, String)>> {
-    let base = if matches!(item, ItemRef::Rule(_)) { root.parent().unwrap() } else { root };
-    let path = root.to_str().ok_or_else(|| Error::Invalid("content path is not UTF-8".into()))?;
-    let raw = git(repo)?.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD", "--", path]).run()?;
-    let mut files = Vec::new();
-    for row in raw.split(|b| *b == 0).filter(|row| !row.is_empty()) {
-        // `<mode> <type> <oid> <size>\t<path>`
-        let Some((meta, path)) = std::str::from_utf8(row).ok().and_then(|row| row.split_once('\t')) else { continue };
-        let fields: Vec<_> = meta.split_whitespace().collect();
-        let ["100644" | "100755", _, oid, size] = fields[..] else { continue };
-        let (Ok(size), Ok(path)) = (size.parse(), Path::new(path).strip_prefix(base)) else { continue };
-        if path.components().enumerate().any(|(depth, c)| reserved_name(depth + 1, c.as_os_str())) {
+    // Each with its folder, or its file for a Rule; a personal Skill stands
+    // in for the Import of the same name.
+    let mut roots = BTreeMap::<ItemRef, PathBuf>::new();
+    for (path, _, _) in tracked(repo.root(), "HEAD")?.iter().filter(|(path, _, _)| is_item(path)) {
+        let item = ItemRef::for_path(Path::new(path));
+        if present.contains(&item) {
             continue;
         }
-        let entry = FileEntry { path: path.to_string_lossy().into_owned(), kind: "file".into(), size };
-        files.push((entry, oid.to_string()));
+        let root = match item {
+            ItemRef::Rule(_) => PathBuf::from(path),
+            _ => Path::new(path).parent().unwrap().to_path_buf(),
+        };
+        if path.starts_with("personal/") || !roots.contains_key(&item) {
+            roots.insert(item, root);
+        }
     }
-    Ok(files)
+    let on_disk = |item: &ItemRef, root: &Path| matches!(item, ItemRef::Skill(_)) && repo.root().join(root).is_dir();
+    // As in `source`: without its SKILL.md alone, a Skill is only modified.
+    let deleted: BTreeSet<ItemRef> = match roots.iter().any(|(item, root)| on_disk(item, root)) {
+        true => repo.draft()?.into_iter().filter(|d| d.change == Change::Deleted).map(|d| d.item).collect(),
+        false => BTreeSet::new(),
+    };
+    let mut modified = Vec::new();
+    let mut files = BTreeMap::<ItemRef, Vec<(FileEntry, String)>>::new();
+    for (item, root) in &roots {
+        if !on_disk(item, root) || deleted.contains(item) {
+            files.insert(item.clone(), Vec::new());
+            continue;
+        }
+        let root = repo.root().join(root);
+        let root = root.canonicalize().at(&root)?;
+        // Linked from elsewhere: not repo content.
+        if root.starts_with(repo.root()) {
+            modified.push(Absent { item: item.clone(), files: AbsentFiles::Disk(root) });
+        }
+    }
+    if !files.is_empty() {
+        let raw = git(repo.root())?.args(["ls-tree", "-r", "-l", "-z", "--full-tree", "HEAD"]).run()?;
+        for row in raw.split(|b| *b == 0).filter(|row| !row.is_empty()) {
+            // `<mode> <type> <oid> <size>\t<path>`
+            let Some((meta, path)) = std::str::from_utf8(row).ok().and_then(|row| row.split_once('\t')) else {
+                continue;
+            };
+            let item = ItemRef::for_path(Path::new(path));
+            let Some(found) = files.get_mut(&item) else { continue };
+            let root = &roots[&item];
+            let base = if matches!(item, ItemRef::Rule(_)) { root.parent().unwrap() } else { root };
+            let fields: Vec<_> = meta.split_whitespace().collect();
+            let ["100644" | "100755", _, oid, size] = fields[..] else { continue };
+            let (Ok(size), Ok(path)) = (size.parse(), Path::new(path).strip_prefix(base)) else { continue };
+            if path.components().enumerate().any(|(depth, c)| reserved_name(depth + 1, c.as_os_str())) {
+                continue;
+            }
+            let entry = FileEntry { path: path.to_string_lossy().into_owned(), kind: "file".into(), size };
+            found.push((entry, oid.to_string()));
+        }
+    }
+    let deleted = files.into_iter().map(|(item, files)| Absent { item, files: AbsentFiles::Head(files) });
+    Ok(deleted.chain(modified).collect())
 }
 
 /// The text of each blob in `oids`, read by one git process; `None` for one
 /// that isn't text.
-#[cfg(unix)]
 pub(crate) fn blob_texts(repo: &Path, oids: &[&str]) -> Result<Vec<Option<String>>> {
     if oids.is_empty() {
         return Ok(Vec::new());

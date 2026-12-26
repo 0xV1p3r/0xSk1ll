@@ -59,3 +59,13 @@ fn search_and_tag_through_the_binary() {
     let out = text(&command(&machine, &["draft"]).output().unwrap());
     assert!(out.contains("tags.toml"), "{out}");
 }
+
+#[test]
+fn errors_that_quote_a_file_name_cannot_reach_the_terminal_raw() {
+    let machine = with_pdf();
+    machine.repo.write("instructions/a\u{1b}[31mb.md", "---\nharnesses: 3\n---\n");
+    for args in [&["search", "pdf"][..], &["tag", "pdf"], &["tag", "pdf", "x"]] {
+        let error = run(&machine, args).unwrap_err();
+        assert!(!error.contains('\u{1b}') && error.contains("\\u{1b}[31mb.md"), "{args:?}: {error}");
+    }
+}

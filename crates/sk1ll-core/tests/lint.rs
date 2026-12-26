@@ -362,3 +362,30 @@ fn reading_stays_inside_the_item() {
         "{report:#?}"
     );
 }
+
+#[test]
+fn a_declared_import_without_files_is_missing_whatever_is_in_its_place() {
+    for place in ["file", "empty folders"] {
+        let f = Fixture::new();
+        f.repo.write("sk1ll.toml", IMPORT);
+        let path = f.repo.root().join("imported/web");
+        if place == "file" {
+            write(&path, "not a folder");
+        } else {
+            fs::create_dir_all(path.join("references")).unwrap();
+        }
+        assert_eq!(briefs(&f.lint()), ["error missing-import imported/web"], "{place}");
+    }
+}
+
+/// Advice is copied into a shell, and a folder can have any name.
+#[test]
+fn advice_never_puts_an_invalid_name_into_a_command() {
+    let f = Fixture::new();
+    f.repo.write("imported/demo; echo demo/SKILL.md", "[x](gone.md)\n");
+    let report = f.lint();
+    assert!(report.findings.iter().any(|finding| finding.code == "undeclared-import"), "{report:?}");
+    for finding in &report.findings {
+        assert!(!finding.action.contains("; echo"), "{finding:?}");
+    }
+}

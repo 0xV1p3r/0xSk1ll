@@ -1667,6 +1667,15 @@ fn terminal_text(text: &str) -> std::borrow::Cow<'_, str> {
     escaped.into()
 }
 
+/// The answer to a request, its error safe to print: it can quote names and
+/// text from disk. Line ends stay, as in a parse error that shows its place.
+fn answer<T>(result: std::result::Result<T, impl std::fmt::Display>) -> Result<T> {
+    result.map_err(|e| {
+        let text = e.to_string();
+        anyhow::anyhow!("{}", text.split('\n').map(terminal_text).collect::<Vec<_>>().join("\n"))
+    })
+}
+
 fn print_update(name: &str, old: Option<&str>, new: &str, changed: bool) {
     match (old, changed) {
         (_, false) => println!("{name:<24} up to date"),

@@ -177,14 +177,16 @@ pub struct Subject {
     /// The Import of the same name that this personal skill stands in for.
     shadows_import: bool,
     root: PathBuf,
+    /// The Rules' texts, now and as committed, once a block has to be read.
+    versions: std::sync::OnceLock<Vec<Rule>>,
 }
 
 /// Whether a block, which doesn't record its Rules, holds one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Held {
     Yes,
-    /// It holds text that no Rule has now or had when last committed: an
-    /// older version of some Rule.
+    /// It holds text that another Rule has as well, or that no Rule has now
+    /// or had when last committed: an older version of some Rule.
     Perhaps,
     No,
 }
@@ -227,7 +229,15 @@ impl Subject {
                 _ => None,
             };
             let shadows_import = inventory.unlisted.iter().any(|(import, ..)| *import == item);
-            return Ok(Some(Self { item, id, presence: Presence::InRepo, rule, shadows_import, root: root.into() }));
+            return Ok(Some(Self {
+                item,
+                id,
+                presence: Presence::InRepo,
+                rule,
+                shadows_import,
+                root: root.into(),
+                versions: Default::default(),
+            }));
         }
         let head = plumbing::rev(root, "HEAD")?;
         let revisions = [(head, false), (plumbing::baseline(root)?, true)];
@@ -242,7 +252,15 @@ impl Subject {
                 ItemRef::Rule(name) => rule_at(root, &revision, name, id.clone()),
                 _ => None,
             };
-            return Ok(Some(Self { item, id, presence, rule, shadows_import: false, root: root.into() }));
+            return Ok(Some(Self {
+                item,
+                id,
+                presence,
+                rule,
+                shadows_import: false,
+                root: root.into(),
+                versions: Default::default(),
+            }));
         }
         Ok(None)
     }
@@ -331,21 +349,22 @@ impl Subject {
             instructions::managed_content(&text, &path).ok()
         });
         let Some(block) = block.filter(|block| !block.is_empty()) else { return Held::No };
-        if self.rule.as_ref().is_some_and(|rule| instructions::holds_rule(&block, rule)) {
-            return Held::Yes;
-        }
-        let committed = committed_rules(&self.root);
-        let same = |rule: &&Rule| match (&self.id, &rule.id) {
+        // Read once for all the Harnesses.
+        let known = self.versions.get_or_init(|| {
+            let mut rules = committed_rules(&self.root);
+            rules.extend(instructions::discover(&self.root).unwrap_or_default());
+            rules.extend(self.rule.clone());
+            rules
+        });
+        let ours = |rule: &Rule| match (&self.id, &rule.id) {
             (Some(ours), Some(theirs)) => ours == theirs,
             _ => rule.name == self.item.name(),
         };
-        if committed.iter().filter(same).any(|rule| instructions::holds_rule(&block, rule)) {
-            return Held::Yes;
-        }
-        let current = instructions::discover(&self.root).unwrap_or_default();
-        match instructions::holds_more_than(&block, current.iter().chain(&committed)) {
-            true => Held::Perhaps,
-            false => Held::No,
+        let found = instructions::attribute(&block, known.iter().map(|rule| (rule, ours(rule))));
+        match (found.asked, found.shared || found.unknown) {
+            (true, _) => Held::Yes,
+            (false, true) => Held::Perhaps,
+            (false, false) => Held::No,
         }
     }
 
@@ -420,7 +439,7 @@ impl Subject {
                         Issue::new(
                             match left {
                                 Held::Perhaps => {
-                                    "The instructions file holds an older version of a rule, maybe this one, and sync \
+                                    "The instructions file holds text that may be this rule's or another's, and sync \
                                      leaves it alone while the harness is off."
                                 }
                                 _ => {
@@ -452,7 +471,7 @@ impl Subject {
                             }
                             None if state == PlacementState::Unknown => {
                                 to_sync = Some((
-                                    "The instructions file holds an older version of a rule, maybe this one.",
+                                    "The instructions file holds text that may be this rule's or another's.",
                                     "Sync to take out what no longer belongs there.",
                                 ));
                             }
@@ -689,8 +708,10 @@ impl Subject {
             _ => format!("It is off only by default: this harness starts new {plural} off."),
         };
         Issue::new(message, "Turn it on for this harness.").command(format!(
-            "sk1ll assign {} {kind} {} on",
+            "sk1ll assign {} {kind} {}{} on",
             shell_quote(harness),
+            // Else it would be read as an option.
+            if self.item.name().starts_with('-') { "-- " } else { "" },
             shell_quote(self.item.name())
         ))
     }
@@ -730,19 +751,27 @@ fn rule_at(root: &Path, revision: &str, name: &str, id: Option<ItemId>) -> Optio
     instructions::parse_rule(&String::from_utf8(text).ok()?, root.join(path), id).ok()
 }
 
-/// Every version of a Rule in `HEAD` and the Baseline that parses.
+/// Every version of a Rule in `HEAD` and the Baseline that parses, read by one
+/// git process.
 fn committed_rules(root: &Path) -> Vec<Rule> {
-    let mut rules = Vec::new();
     let head = plumbing::rev(root, "HEAD").ok().flatten();
     let baseline = plumbing::baseline(root).ok().flatten().filter(|baseline| Some(baseline) != head.as_ref());
+    let mut files = std::collections::BTreeSet::new();
     for revision in [head, baseline].into_iter().flatten() {
-        let items = crate::content::item_ids_at(root, &revision).unwrap_or_default();
-        rules.extend(items.into_iter().filter_map(|(item, id)| match item {
-            ItemRef::Rule(name) => rule_at(root, &revision, &name, id),
-            _ => None,
+        let tracked = crate::content::tracked(root, &revision).unwrap_or_default();
+        files.extend(tracked.into_iter().filter_map(|(path, mode, oid)| {
+            let rule = matches!(ItemRef::for_path(Path::new(&path)), ItemRef::Rule(_));
+            (rule && mode.starts_with("100")).then_some((path, oid))
         }));
     }
-    rules
+    let oids: Vec<_> = files.iter().map(|(_, oid)| oid.as_str()).collect();
+    let texts = crate::content::blob_texts(root, &oids).unwrap_or_default();
+    let parse = |((path, _), text): (&(String, String), Option<String>)| {
+        let (path, text) = (root.join(path), text?);
+        let id = instructions::explicit_id(&text, &path).ok().flatten();
+        instructions::parse_rule(&text, path, id).ok()
+    };
+    files.iter().zip(texts).filter_map(parse).collect()
 }
 
 /// A Harness to explain the item in.

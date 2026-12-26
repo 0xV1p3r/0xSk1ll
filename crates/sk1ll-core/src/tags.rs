@@ -67,17 +67,21 @@ fn parse(text: &str, path: &Path) -> Result<BTreeMap<ItemId, Vec<String>>> {
     #[serde(deny_unknown_fields)]
     struct File {
         #[serde(default)]
-        tags: BTreeMap<ItemId, Vec<String>>,
+        tags: BTreeMap<String, Vec<String>>,
     }
     let invalid = |message: String| Error::Parse { path: path.into(), message };
     let file: File = toml::from_str(text).map_err(|e| invalid(e.to_string()))?;
-    file.tags
-        .into_iter()
-        .map(|(id, tags)| {
-            let tags = tags.iter().map(|tag| normalize(tag)).collect::<Result<BTreeSet<_>>>();
-            Ok((id, tags.map_err(|e| invalid(e.to_string()))?.into_iter().collect()))
-        })
-        .collect()
+    let mut found = BTreeMap::new();
+    for (key, tags) in file.tags {
+        let id = ItemId::from_text(&key).ok_or_else(|| invalid(format!("invalid Item ID {key:?}")))?;
+        let tags = tags.iter().map(|tag| normalize(tag)).collect::<Result<BTreeSet<_>>>();
+        let tags = tags.map_err(|e| invalid(e.to_string()))?.into_iter().collect();
+        // An ID is trimmed, so two keys can spell the same one.
+        if found.insert(id, tags).is_some() {
+            return Err(invalid(format!("the Item ID {:?} is there twice", key.trim())));
+        }
+    }
+    Ok(found)
 }
 
 /// Edits an item's tags as a Draft change, while the caller holds the

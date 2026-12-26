@@ -138,3 +138,16 @@ fn items_deleted_in_the_draft_are_searched_as_last_committed() {
     m.repo.commit_all("delete");
     assert!(found(&repo, "embed").is_empty());
 }
+
+#[test]
+fn every_match_is_counted_and_a_description_counts_in_unmanaged_skills_too() {
+    let tmp = Scratch::new();
+    let repo = tmp.init();
+    let skills = Some(tmp.join("claude").to_string_lossy().into_owned());
+    let harnesses = [("claude".to_string(), Harness { skills, mode: LinkMode::Copy, ..Default::default() })].into();
+    write(&tmp.join("claude/fruit/SKILL.md"), "---\ndescription: bananas\n---\n");
+    write(&tmp.join("claude/fruit/more.md"), &"pears\n".repeat(100_000));
+    let results = run(&repo, &harnesses, "bananas pears");
+    assert_eq!((&*results.items[0].item, results.items[0].matches.len()), ("unmanaged:fruit", 3));
+    assert_eq!(results.items[0].more, 99_997);
+}

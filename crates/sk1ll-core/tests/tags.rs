@@ -94,3 +94,34 @@ fn an_edit_keeps_the_rest_of_the_file_and_refuses_what_it_cannot_save() {
         assert!(shown(&repo, "pdf").is_empty(), "the Library still lists the item");
     }
 }
+
+#[test]
+fn a_renamed_item_keeps_its_tags_beside_the_deleted_old_name() {
+    // The old name is listed before the new one, then after it.
+    for to in ["reader", "a-reader"] {
+        let tmp = Scratch::new();
+        let repo = tmp.init();
+        repo.create_item("skill", "pdf", "PDF").unwrap();
+        edit(&repo, &change(skill("pdf"), &["docs"], &[])).unwrap();
+        commit_all(repo.root(), "baseline");
+        repo.rename_item("skill", "pdf", to).unwrap();
+        assert_eq!(
+            (shown(&repo, to), shown(&repo, "pdf")),
+            (vec!["docs".to_string()], vec!["docs".to_string()]),
+            "{to}"
+        );
+    }
+}
+
+#[test]
+fn an_item_id_spelled_twice_is_refused_rather_than_edited_in_one_place() {
+    let tmp = Scratch::new();
+    let repo = tmp.init();
+    write(&repo.personal_dir().join("pdf/SKILL.md"), "PDFs.");
+    write(&repo.personal_dir().join("pdf/.sk1ll-id"), "pdf-id\n");
+    let text = "[tags]\n\" pdf-id\" = [\"a\"]\npdf-id = [\"b\"]\n";
+    write(&repo.root().join(TAGS_FILE), text);
+    let error = edit(&repo, &change(skill("pdf"), &["fresh"], &[])).unwrap_err();
+    assert!(error.to_string().contains("\"pdf-id\" is there twice"), "{error}");
+    assert_eq!(fs::read_to_string(repo.root().join(TAGS_FILE)).unwrap(), text);
+}

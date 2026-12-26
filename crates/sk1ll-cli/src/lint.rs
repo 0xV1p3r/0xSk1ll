@@ -7,7 +7,7 @@ use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{Finding, LintReport, Severity};
 
 use crate::fleet::Session;
-use crate::{plural, terminal_text};
+use crate::{answer, plural, terminal_text};
 
 #[derive(clap::Args)]
 #[command(after_help = "Items: a skill or rule name, or skill:<name>, rule:<name>")]
@@ -23,7 +23,7 @@ pub(crate) struct LintArgs {
 }
 
 pub(crate) fn run(s: &Session, args: LintArgs) -> Result<()> {
-    let mut report = s.block(s.client.call::<ep::Lint>((), &()))?;
+    let mut report = answer(s.block(s.client.call::<ep::Lint>((), &())))?;
     if !args.items.is_empty() {
         report = only(s, report, &args.items)?;
     }

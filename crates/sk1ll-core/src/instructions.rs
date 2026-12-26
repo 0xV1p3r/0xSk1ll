@@ -150,26 +150,41 @@ pub fn render(rules: &[&Rule]) -> Option<String> {
     })
 }
 
-/// Whether `block` (a managed block's content) holds `rule` as [`render`]
-/// writes it now. The block doesn't record its rules, so one whose text
-/// changed since is not found.
-pub(crate) fn holds_rule(block: &str, rule: &Rule) -> bool {
-    let Some(alone) = render(&[rule]) else { return false };
-    let body = &alone[NOTE.len()..];
-    format!("{block}\n\n").contains(&format!("{body}\n\n"))
+/// Splits `block` (a managed block's content) into the Rules in `known`, each
+/// with whether it is the one asked about, as [`render`] writes them. The
+/// block doesn't record its Rules, so this goes by their text, the longest
+/// first: a Rule's text can be part of another's.
+pub(crate) fn attribute<'a>(block: &str, known: impl Iterator<Item = (&'a Rule, bool)>) -> Attribution {
+    // Whether each text is the asked one's, and whether it is another's.
+    let mut bodies = BTreeMap::<String, (bool, bool)>::new();
+    for (rule, asked) in known {
+        let Some(alone) = render(&[rule]) else { continue };
+        let owners = bodies.entry(format!("{}\n\n", &alone[NOTE.len()..])).or_default();
+        *(if asked { &mut owners.0 } else { &mut owners.1 }) = true;
+    }
+    let mut bodies: Vec<_> = bodies.into_iter().collect();
+    bodies.sort_by_key(|(body, _)| std::cmp::Reverse(body.len()));
+    let mut rest = format!("{}\n\n", block.strip_prefix(NOTE).unwrap_or(block));
+    let mut found = Attribution { asked: false, shared: false, unknown: false };
+    for (body, (asked, other)) in bodies {
+        while rest.contains(&body) {
+            rest = rest.replacen(&body, "\n\n", 1);
+            found.asked |= asked && !other;
+            found.shared |= asked && other;
+        }
+    }
+    found.unknown = !rest.trim().is_empty();
+    found
 }
 
-/// Whether `block` holds text besides `rules` as [`render`] writes them.
-pub(crate) fn holds_more_than<'a>(block: &str, rules: impl Iterator<Item = &'a Rule>) -> bool {
-    let mut rest = format!("{}\n\n", block.strip_prefix(NOTE).unwrap_or(block));
-    let mut bodies: Vec<String> =
-        rules.filter_map(|rule| render(&[rule])).map(|alone| format!("{}\n\n", &alone[NOTE.len()..])).collect();
-    // The longest first: a short rule's text can be part of another's.
-    bodies.sort_by_key(|body| std::cmp::Reverse(body.len()));
-    for body in bodies {
-        rest = rest.replacen(&body, "\n\n", 1);
-    }
-    !rest.trim().is_empty()
+/// What a block holds.
+pub(crate) struct Attribution {
+    /// The text of the Rule asked about.
+    pub(crate) asked: bool,
+    /// Text that this Rule and another one have in common.
+    pub(crate) shared: bool,
+    /// Text that is no known Rule's.
+    pub(crate) unknown: bool,
 }
 
 /// File name and content of a rule in the `rules` format. Frontmatter is

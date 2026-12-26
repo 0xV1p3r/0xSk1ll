@@ -135,10 +135,15 @@ impl Lint {
             (false, grade) => (grade, action.into()),
             (true, grade) => (
                 if grade == Grade::Error { Grade::Warning } else { grade },
-                format!(
-                    "Report it upstream, update the Import (`sk1ll update {name}`), or fork it to fix it yourself \
+                if crate::imports::validate_name(name).is_err() {
+                    // No command takes the name, and it could mean anything to a shell.
+                    "Report it upstream, or give the Import a valid name first to update or fork it".into()
+                } else {
+                    format!(
+                        "Report it upstream, update the Import (`sk1ll update {name}`), or fork it to fix it yourself \
                      (`sk1ll fork {name}`)"
-                ),
+                    )
+                },
             ),
         };
         self.push(code, grade, Some(&subject.item), subject.file(relative), line, message, action);
@@ -330,10 +335,14 @@ impl Lint {
                 subject.path.clone(),
                 None,
                 format!("Import `{name}` is not in {MANIFEST_FILE}, so sk1ll can't give it an Item ID or update it"),
-                format!(
-                    "Delete it with `sk1ll remove {name} --force` and add it again from its source, or move it to \
-                     {PERSONAL_DIR}/"
-                ),
+                if crate::imports::validate_name(name).is_err() {
+                    format!("Delete the folder, or move it to {PERSONAL_DIR}/ under a valid name")
+                } else {
+                    format!(
+                        "Delete it with `sk1ll remove {name} --force` and add it again from its source, or move it \
+                         to {PERSONAL_DIR}/"
+                    )
+                },
             );
         }
         self.skill_md(&subject, &item, &tree);
@@ -607,7 +616,7 @@ impl Lint {
         let item = ItemRef::Skill(name.into());
         let path = format!("{IMPORTED_DIR}/{name}");
         // What can't be read is reported with the folder's entries.
-        if crate::imports::is_missing(&self.root.join(&path)).unwrap_or(false) {
+        if !holds_files(&self.root.join(&path)).unwrap_or(true) {
             self.push(
                 "missing-import",
                 Grade::Error,
@@ -615,7 +624,10 @@ impl Lint {
                 path,
                 None,
                 format!("Import `{name}` is in {MANIFEST_FILE}, but its files are missing"),
-                format!("Fetch them with `sk1ll update {name}`, or drop it with `sk1ll remove {name}`"),
+                match crate::imports::validate_name(name) {
+                    Ok(()) => format!("Fetch them with `sk1ll update {name}`, or drop it with `sk1ll remove {name}`"),
+                    Err(_) => format!("Give it a valid name in {MANIFEST_FILE}, or take it out there"),
+                },
             );
         }
         self.checked.insert(item);
@@ -855,4 +867,28 @@ fn mentioned_path<'a>(word: &'a str, tree: &Tree) -> Option<&'a str> {
     let placeholder = ["your", "example", "foo", "xxx", "placeholder"].iter().any(|word| stem.contains(word))
         || matches!(stem.as_str(), "name" | "file" | "filename" | "script");
     (known && file && !placeholder).then_some(path)
+}
+
+/// Whether anything but empty folders is in an Import's folder `path`. A
+/// symlink there is reported as one.
+fn holds_files(path: &Path) -> std::io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+        Ok(meta) if meta.is_symlink() => return Ok(true),
+        Ok(meta) if !meta.is_dir() => return Ok(false),
+        Ok(_) => {}
+    }
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            } else if entry.file_name() != crate::skill::ID_FILE {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }

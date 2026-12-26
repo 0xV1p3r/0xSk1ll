@@ -236,6 +236,37 @@ fn a_rule_edited_and_turned_off_before_a_sync_is_not_called_gone() {
     w.check("style", "block", P::NotPlaced, &[]);
 }
 
+/// One Rule's text can be a paragraph of another's.
+#[test]
+fn a_rule_is_not_found_in_another_rules_text() {
+    let w = World::new();
+    let _home = w.m.home.enter();
+    let long = |body: &str| drop(w.m.repo.rule(Rule::new("style").id("style-id").body(body)));
+    long("First.\n\nCommon.");
+    let short = "---\nid: short-id\nharnesses: [codex]\n---\nCommon.\n";
+    w.m.repo.write("instructions/short.md", short);
+    w.m.repo.commit_all("overlap");
+    w.sync(false);
+    long("First, changed.\n\nCommon.");
+    w.check("short", "block", P::NotPlaced, &[]);
+    // The very same text could be either's.
+    long("Common.");
+    w.sync(false);
+    long("Changed.");
+    w.m.repo.commit_all("again");
+    w.m.repo.write("instructions/same.md", "---\nid: same-id\nharnesses: [codex]\n---\nCommon.\n");
+    w.check("short", "block", P::Unknown, &[Some("sk1ll sync")]);
+}
+
+#[test]
+fn advice_names_an_item_so_that_the_command_takes_it() {
+    let mut w = World::new();
+    let _home = w.m.home.enter();
+    w.m.repo.skill(Skill::new("--all").id("odd-id"));
+    w.assignment.new_harnesses_default = false;
+    w.check("skill:--all", "files", P::NotPlaced, &[Some("sk1ll assign files skill -- --all on")]);
+}
+
 #[test]
 fn a_block_file_in_recovery_is_named_until_it_is_settled() {
     let w = World::new();
