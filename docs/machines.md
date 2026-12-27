@@ -156,7 +156,7 @@ A commit is complete once it is in this Machine's history. Linked Machines that 
 
 `sk1ll peer` lists the linked Machines, whether each is connected, when it was last seen, what keeps it from connecting, and where its commit stands against yours. What it shows for an offline Machine is that Machine's last report.
 
-### Histories that went apart
+### Diverged histories
 
 Two Machines that both commit while apart have histories that differ. Neither one is changed. Both report **Diverged** and keep working, and commits stop flowing between them until you merge the two on one of them:
 
@@ -165,7 +165,7 @@ sk1ll resolve laptop --dry-run   # both sets of commits, and the files both chan
 sk1ll resolve laptop             # asks about each such file, then makes the merge commit
 ```
 
-Edits to different files merge by themselves, but you still confirm the result. For a file both sides changed, take one side (`--ours`, `--theirs`) or give your own version (`--file PATH=FILE`). In the app, **Review both sides** opens the same preview, and lets you edit Git's attempt. If your Draft changes a file the merge touches, commit or restore that item first. Cancelling leaves everything as it was. The merge has both histories as parents, so the other Machine just moves forward onto it.
+Edits to different files merge by themselves, but you still confirm the result. For a file both sides changed, take one side (`--ours`, `--theirs`) or give your own version (`--file PATH=FILE`). In the app, **Review and merge** opens the same preview, and lets you edit Git's attempt. If your Draft changes a file the merge touches, commit or restore that item first. Cancelling leaves everything as it was. The merge has both histories as parents, so the other Machine just moves forward onto it.
 
 If you resolve the same split on both Machines at once, the histories differ again, by two merge commits. Resolve that on one of them.
 
@@ -276,7 +276,7 @@ A Machine has one headline status, the most severe that applies:
 |---|---|
 | Offline | Another Machine can't reach it. Shows a last-seen time. |
 | Blocked | A newer commit clashes with the Machine's Draft, so it stays on the commit it has. |
-| Diverged | Its history and another one went apart. |
+| Diverged | Its history and another one each have commits the other lacks. |
 | Conflict | A Harness holds content that sk1ll won't overwrite on its own. |
 | Behind | It knows of a newer commit it hasn't applied yet. |
 | Drafting | It has a Draft. |

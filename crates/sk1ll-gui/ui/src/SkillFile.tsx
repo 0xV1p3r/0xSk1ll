@@ -140,7 +140,7 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
       guard('clean');
       reload({ ...base, text, fingerprint: null, size: new TextEncoder().encode(text).length });
       exit();
-      toast({ title: `${file.path} saved in Draft` });
+      toast({ title: `${file.path} saved`, description: 'It is live in your Harnesses. Commit it in Draft.' });
       changed();
     }
   });
@@ -174,16 +174,16 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
         onChange={event => setText(event.target.value)} />
     </Field>
     {conflict && !missing && <Notice tone="warning" title="File changed on disk">
-      {disk?.text != null && <><p>Changes that Overwrite will apply to the file on disk</p>
+      {disk?.text != null && <><p>What saving your version would change in the file on disk</p>
         <DiffView diff={unifiedDiff(file.path, disk.text, text)} label="Changes on disk" empty={disk.text === text ? 'No differences.' : 'The final newline differs.'} className="max-h-64" /></>}
       <div className="flex flex-wrap gap-2">
         <Button type="button" variant="outline" disabled={blocked} onClick={() => {
           if (!discard()) return;
           if (disk) applyDisk(disk);
           else void mutation.run(() => api.skillFile(request), applyDisk);
-        }}>Discard mine and reload</Button>
+        }}>Discard my edits and reload</Button>
         {disk?.fingerprint && <Button type="button" variant="destructive" disabled={blocked}
-          onClick={() => { if (disk.fingerprint) save(disk.fingerprint); }}>Overwrite</Button>}
+          onClick={() => { if (disk.fingerprint) save(disk.fingerprint); }}>Save my version anyway</Button>}
       </div>
     </Notice>}
     <div className="sticky -bottom-4 z-10 -mb-4 flex flex-col gap-3 border-t bg-popover py-3">

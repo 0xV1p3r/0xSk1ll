@@ -3,6 +3,7 @@ import { LoaderCircle } from 'lucide-react';
 import { Toast } from '@base-ui/react/toast';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { forApp } from './wording';
 
 export type ToastOptions = {
   title: string; description?: string; tone?: 'default' | 'warning' | 'destructive'; action?: { label: string; run: () => void };
@@ -17,7 +18,7 @@ const manager = Toast.createToastManager<Data>();
 // and the same failure again updates the toast that already shows. Returns the toast's id.
 export const toast = ({ id, title, description, tone = 'default', action, pending = false }: ToastOptions): string => manager.add({
   id: id ?? (tone === 'destructive' ? `failure:${title}\n${description ?? ''}` : undefined),
-  title, description, type: tone, timeout: pending || tone === 'destructive' ? 0 : action || tone === 'warning' ? 10000 : 5000, data: { action, pending },
+  title, description: description && forApp(description), type: tone, timeout: pending || tone === 'destructive' ? 0 : action || tone === 'warning' ? 10000 : 5000, data: { action, pending },
 });
 export const closeToast = (id: string) => manager.close(id);
 export function useToast() { return { toast }; }

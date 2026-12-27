@@ -64,7 +64,7 @@ it('offers to restart a Daemon older than the app, and compares nothing with a d
   // Pre-releases order before their release.
   const { daemon, user, ...first } = launch('linked', versions({ version: '0.1.0-rc.2 (abc1234567)' }));
   expect(await screen.findByText('The Daemon still runs 0.1.0-rc.2')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Restart daemon' }));
+  await user.click(screen.getByRole('button', { name: 'Restart Daemon' }));
   await waitFor(() => expect(daemon.sent('restart_daemon')).toEqual([{}]));
 
   let { view } = first;

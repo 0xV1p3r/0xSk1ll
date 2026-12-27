@@ -17,7 +17,7 @@ use crate::{confirm, names, short, spaced, terminal_text};
 #[command(after_help = "Examples:\n  sk1ll resolve\n  sk1ll resolve laptop --ours personal/pdf/SKILL.md\n  \
                         sk1ll resolve backup --file instructions/git.md=merged.md --yes")]
 pub(crate) struct ResolveArgs {
-    /// `backup` or a linked Machine (default: the only one that went apart)
+    /// `backup` or a linked Machine (default: the only one that diverged)
     source: Option<String>,
     /// Keep this Machine's version of these files
     #[arg(long, num_args = 1.., value_name = "PATH")]
@@ -41,7 +41,7 @@ pub(crate) struct ResolveArgs {
 
 pub(crate) fn run(s: &Session, args: ResolveArgs) -> Result<()> {
     let Some(divergence) = select(&s.status.divergences, args.source.as_deref())? else {
-        println!("nothing to resolve: no history went apart from this Machine's");
+        println!("nothing to resolve: no history has diverged from this Machine's");
         return Ok(());
     };
     let query = DivergenceQuery { source: divergence.source.clone() };
@@ -99,7 +99,7 @@ fn select<'a>(all: &'a [Divergence], source: Option<&str>) -> Result<Option<&'a 
         None => match all {
             [] => Ok(None),
             [only] => Ok(Some(only)),
-            _ => bail!("several histories went apart; name one: {}", list()),
+            _ => bail!("several histories diverged; name one: {}", list()),
         },
         Some(name) => {
             let wanted = Source::from(name);

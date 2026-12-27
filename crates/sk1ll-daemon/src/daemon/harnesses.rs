@@ -41,13 +41,13 @@ impl Daemon {
     pub(crate) fn set_setup_harness(&self, _eng: &mut Engine, name: &str, enabled: bool) -> Result<Vec<HarnessChoice>> {
         if !self.in_setup() {
             return Err(Error::Conflict(format!(
-                "harnesses can be chosen here only during first-run setup; use POST /harnesses/apply \
-                 (Settings or `sk1ll harnesses`), or edit {}",
+                "Harnesses can be chosen here only during first-run setup; use Settings \
+                 or `sk1ll harnesses`, or edit {}",
                 self.cfg.machine_config.display()
             )));
         }
         if !self.setup_harnesses()?.iter().any(|c| c.name == name) {
-            return Err(Error::NotFound(format!("no harness `{name}`")));
+            return Err(Error::NotFound(format!("no Harness `{name}`")));
         }
         MachineConfig::set_enabled(&self.cfg.machine_config, name, enabled, self.repo_root())?;
         self.setup_harnesses()
@@ -72,8 +72,8 @@ impl Daemon {
     ) -> Result<Vec<AdoptedCandidate>> {
         if !self.in_setup() {
             return Err(Error::Conflict(format!(
-                "config directories are added here only during first-run setup; use POST /harnesses/apply \
-                 (Settings or `sk1ll harnesses enable`), or edit {}",
+                "config directories are added here only during first-run setup; use Settings \
+                 or `sk1ll harnesses enable`, or edit {}",
                 self.cfg.machine_config.display()
             )));
         }
@@ -170,7 +170,7 @@ impl Daemon {
     /// A reader: a Harness of this Machine by `name`, in any state.
     pub(crate) fn known_harness(&self, name: &str) -> Result<()> {
         if !MachineConfig::load(&self.cfg.machine_config)?.choices().iter().any(|c| c.name == name) {
-            return Err(Error::NotFound(format!("no harness `{name}` on this machine")));
+            return Err(Error::NotFound(format!("no Harness `{name}` on this machine")));
         }
         Ok(())
     }
@@ -208,7 +208,7 @@ impl Daemon {
         let fingerprint = req
             .fingerprint
             .as_deref()
-            .ok_or_else(|| Error::BadRequest("this client is older than the daemon; update it".into()))?;
+            .ok_or_else(|| Error::BadRequest("this client is older than the Daemon; update it".into()))?;
         let plan = harness_change::apply(lock, &repo, &self.cfg.machine_config, &req.change, fingerprint)?;
         tracing::info!("harness change {:?}: {} placed item(s) left in place", req.change, plan.placed.len());
         let errors = match self.reconcile(eng) {
@@ -227,7 +227,7 @@ impl Daemon {
     /// at its old paths first, so it copies with `assign --copy-from` instead.
     fn check_copy(&self, change: &HarnessChange, from: &str) -> Result<()> {
         if !matches!(change, HarnessChange::Set { .. } | HarnessChange::Add { .. } | HarnessChange::Enable { .. }) {
-            return Err(Error::BadRequest("only adding or enabling a harness copies an Assignment".into()));
+            return Err(Error::BadRequest("only adding or enabling a Harness copies an Assignment".into()));
         }
         let to = change.name();
         if from == to {
@@ -262,7 +262,7 @@ impl Daemon {
         let expected = req
             .fingerprint
             .clone()
-            .ok_or_else(|| Error::BadRequest("this client is older than the daemon; update it".into()))?;
+            .ok_or_else(|| Error::BadRequest("this client is older than the Daemon; update it".into()))?;
         let (change, copy_from) = (req.change.clone(), from.clone());
         self.blocking(move |d, _| {
             d.require_repo()?;
@@ -309,12 +309,12 @@ impl Daemon {
     pub(crate) async fn take_out_harness(self: &Arc<Self>, req: HarnessChangeRequest) -> Result<HarnessTakenOut> {
         let name = match &req.change {
             HarnessChange::Disable { name } | HarnessChange::Remove { name } => name.clone(),
-            _ => return Err(Error::BadRequest("only disable and remove take a harness's content out".into())),
+            _ => return Err(Error::BadRequest("only disable and remove take a Harness's content out".into())),
         };
         let fingerprint = req
             .fingerprint
             .clone()
-            .ok_or_else(|| Error::BadRequest("this client is older than the daemon; update it".into()))?;
+            .ok_or_else(|| Error::BadRequest("this client is older than the Daemon; update it".into()))?;
         let _harnesses = self.harness_changes.lock().await;
         // Off the runtime: a test's callback may hold the take-out here.
         #[cfg(feature = "failpoints")]

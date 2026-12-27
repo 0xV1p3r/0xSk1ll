@@ -789,7 +789,7 @@ impl MachineConfig {
                      of `{kind}` a name of its own"
                 ),
                 (None, None) if entry.home.is_some() => format!(
-                    "harness `{name}`: `home` needs `preset`; a custom harness sets its own `skills` and `instructions`"
+                    "harness `{name}`: `home` needs `preset`; a custom Harness sets its own `skills` and `instructions`"
                 ),
                 // Every path of a preset (instance) is derived from `home`,
                 // so a malformed one would send sync anywhere: refused
@@ -1054,7 +1054,7 @@ impl MachineConfig {
         let before = Self::from_snapshot(snapshot)?;
         if before.harnesses.contains_key(to) || preset(to).is_some() {
             return Err(Error::Invalid(format!(
-                "harness `{to}` already exists on this Machine; rename to a name no harness has (or remove `{to}` \
+                "harness `{to}` already exists on this Machine; rename to a name no Harness has (or remove `{to}` \
                  first with `sk1ll harnesses remove {to}`)"
             )));
         }
@@ -1063,7 +1063,7 @@ impl MachineConfig {
             let entry = before.harnesses.get(from);
             let enabled = before.effective().contains_key(from);
             if entry.is_none() && !enabled {
-                return Err(Error::Invalid(format!("no configured or enabled harness `{from}`")));
+                return Err(Error::Invalid(format!("no configured or enabled Harness `{from}`")));
             }
             // An instance of the preset, so it keeps its kind and follows the preset's defaults.
             let harness = preset_harness(preset, entry);
@@ -1077,8 +1077,8 @@ impl MachineConfig {
                 table["enabled"] = toml_edit::value(false);
             }
         } else {
-            let table = doc.harnesses()?.ok_or_else(|| Error::Invalid(format!("no harness `{from}`")))?;
-            let item = table.remove(from).ok_or_else(|| Error::Invalid(format!("no harness `{from}`")))?;
+            let table = doc.harnesses()?.ok_or_else(|| Error::Invalid(format!("no Harness `{from}`")))?;
+            let item = table.remove(from).ok_or_else(|| Error::Invalid(format!("no Harness `{from}`")))?;
             table.insert(to, item);
         }
         if preset(from).is_some() {
@@ -1158,7 +1158,7 @@ impl MachineConfig {
         let mut doc = ConfigDoc::parse(&snapshot.text()?, path)?;
         match change {
             HarnessChange::Enable { .. } | HarnessChange::Disable { .. } if !known => {
-                return Err(Error::Invalid(format!("no harness `{name}` (see `sk1ll harnesses --all`)")));
+                return Err(Error::Invalid(format!("no Harness `{name}` (see `sk1ll harnesses --all`)")));
             }
             HarnessChange::Add { .. } => unreachable!("resolved to a `Set` above"),
             HarnessChange::Enable { .. } => {
@@ -1206,7 +1206,7 @@ impl MachineConfig {
                 let own = preset_of.or(instance);
                 if own.is_none() && harness.home.is_some() {
                     return Err(Error::Invalid(format!(
-                        "`home` for `{name}` needs a preset: a custom harness sets its own skills and instructions"
+                        "`home` for `{name}` needs a preset: a custom Harness sets its own skills and instructions"
                     )));
                 }
                 let base = match (preset_of, instance) {
@@ -1514,7 +1514,7 @@ pub fn check_name(name: &str) -> Result<()> {
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if !ok {
         return Err(Error::Invalid(format!(
-            "invalid harness name `{name}`: use lowercase letters, digits, `-` and `_` (at most 64)"
+            "invalid Harness name `{name}`: use lowercase letters, digits, `-` and `_` (at most 64)"
         )));
     }
     Ok(())
@@ -1588,7 +1588,7 @@ fn check_locations(harnesses: &BTreeMap<String, EffectiveHarness>, name: &str, h
     let mine = locations(&changed.harness, home);
     if let Some((other, path, theirs)) = overlapping_harness(harnesses, name, &mine, home) {
         return Err(Error::Invalid(format!(
-            "`{name}` would sync into {}, which overlaps {} that `{other}` uses; harnesses can't share              a location or sync into one another",
+            "`{name}` would sync into {}, which overlaps {} that `{other}` uses; Harnesses can't share              a location or sync into one another",
             path.display(),
             theirs.display()
         )));

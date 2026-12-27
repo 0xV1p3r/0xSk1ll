@@ -14,22 +14,22 @@ const toHarnesses = async (user: UserEvent, path?: RegExp) => {
 it('sets up a new repo: chooses Harnesses before anything syncs, creates the repo, and follows the checklist', async () => {
   const { daemon, user } = launch('first-run');
   const harnesses = await toHarnesses(user);
-  expect(checked(harnesses.getByRole('checkbox', { name: 'Sync claude' }))).toBe(true);
+  expect(checked(harnesses.getByRole('checkbox', { name: 'Use claude' }))).toBe(true);
   expect(harnesses.queryByRole('checkbox', { name: 'Sync gemini' })).toBeNull();
   expect(screen.getByText('Not found on this Machine: gemini')).toBeTruthy();
 
   // While a choice saves the wizard stays put; a failed save doesn't trap it.
   let fail!: (error: unknown) => void;
   daemon.override('set_setup_harness', () => new Promise((_, reject) => { fail = reject; }));
-  await user.click(harnesses.getByRole('checkbox', { name: 'Sync codex' }));
+  await user.click(harnesses.getByRole('checkbox', { name: 'Use codex' }));
   expect(isDisabled(screen.getByRole('button', { name: 'Continue' }))).toBe(true);
   expect(isDisabled(screen.getByRole('button', { name: 'Back' }))).toBe(true);
   fail({ message: 'machine.toml is read-only' });
   expect(await screen.findByText('machine.toml is read-only')).toBeTruthy();
   expect(isDisabled(screen.getByRole('button', { name: 'Continue' }))).toBe(false);
   daemon.restore('set_setup_harness');
-  await user.click(harnesses.getByRole('checkbox', { name: 'Sync codex' }));
-  await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Sync codex' }))).toBe(false));
+  await user.click(harnesses.getByRole('checkbox', { name: 'Use codex' }));
+  await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Use codex' }))).toBe(false));
   expect(daemon.sent('set_setup_harness').at(-1)).toEqual({ name: 'codex', enabled: false });
   await user.click(screen.getByRole('button', { name: 'Back' }));
   expect(await screen.findByRole('radio', { name: /Start a new skills repo/ })).toBeTruthy();
@@ -59,13 +59,13 @@ it('offers config folders found in the environment as on, and adds the kept ones
   await toHarnesses(user);
   const found = within(screen.getByRole('list', { name: 'Config folders found in the environment' }));
   expect(daemon.sent('harness_candidates')).toEqual([{}]);
-  expect(checked(found.getByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
+  expect(checked(found.getByRole('checkbox', { name: 'Use claude_2' }))).toBe(true);
   expect(found.getByText(/from CLAUDE_CONFIG_DIR/)).toBeTruthy();
-  const overlapping = found.getByRole('checkbox', { name: 'Sync copilot-2' });
+  const overlapping = found.getByRole('checkbox', { name: 'Use copilot-2' });
   expect(checked(overlapping)).toBe(false);
   expect(isDisabled(overlapping)).toBe(true);
   expect(found.getByText('Not offered: it overlaps claude.')).toBeTruthy();
-  await user.click(found.getByRole('checkbox', { name: 'Sync codex-2' }));
+  await user.click(found.getByRole('checkbox', { name: 'Use codex-2' }));
   expect(daemon.sent('adopt_harness_candidates')).toEqual([]);
   // What it overlapped goes away meanwhile: copilot-2 is eligible now, but was never offered, so it isn't added.
   delete daemon.harnessCandidates[2].warning;
@@ -79,8 +79,8 @@ it('offers config folders found in the environment as on, and adds the kept ones
   // Back again: claude_2 is a Harness now, the declined one is still off.
   await user.click(screen.getByRole('button', { name: 'Back' }));
   const harnesses = within(await screen.findByRole('list', { name: 'Harnesses' }));
-  expect(checked(await harnesses.findByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
-  expect(checked(within(screen.getByRole('list', { name: 'Config folders found in the environment' })).getByRole('checkbox', { name: 'Sync codex-2' }))).toBe(false);
+  expect(checked(await harnesses.findByRole('checkbox', { name: 'Use claude_2' }))).toBe(true);
+  expect(checked(within(screen.getByRole('list', { name: 'Config folders found in the environment' })).getByRole('checkbox', { name: 'Use codex-2' }))).toBe(false);
 });
 
 it('lists the found config folders again after the Daemon refused one, so Continue adds only what is left', async () => {
@@ -100,9 +100,9 @@ it('lists the found config folders again after the Daemon refused one, so Contin
   expect(await screen.findByText('codex-2: not added: it overlaps something')).toBeTruthy();
   // claude_2 was added: a Harness now, no longer found; codex-2 is still offered.
   const harnesses = within(screen.getByRole('list', { name: 'Harnesses' }));
-  expect(checked(await harnesses.findByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
+  expect(checked(await harnesses.findByRole('checkbox', { name: 'Use claude_2' }))).toBe(true);
   const found = within(screen.getByRole('list', { name: 'Config folders found in the environment' }));
-  await waitFor(() => expect(found.queryByRole('checkbox', { name: 'Sync claude_2' })).toBeNull());
+  await waitFor(() => expect(found.queryByRole('checkbox', { name: 'Use claude_2' })).toBeNull());
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   expect(await screen.findByRole('button', { name: 'Create skills repo' })).toBeTruthy();
   const kept = (...homes: [string, string, string][]) => ({ kept: homes.map(([v, home, name]) => ({ var: v, home, name })) });
@@ -125,7 +125,7 @@ it('says why the Daemon skipped a kept config folder, as it says why it refused 
     { var: 'CLAUDE_CONFIG_DIR', home: '/home/dev/.claude_2', name: 'claude_2' }, { var: 'CODEX_HOME', home: '/home/dev/.codex-work', name: 'codex-2' }] }]);
   // Listed again: claude_2 is a Harness, codex-2 is shown with what it overlaps and no longer offered.
   const harnesses = within(screen.getByRole('list', { name: 'Harnesses' }));
-  expect(checked(await harnesses.findByRole('checkbox', { name: 'Sync claude_2' }))).toBe(true);
+  expect(checked(await harnesses.findByRole('checkbox', { name: 'Use claude_2' }))).toBe(true);
   const found = within(screen.getByRole('list', { name: 'Config folders found in the environment' }));
   expect(await found.findByText('Not offered: it overlaps claude.')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -145,7 +145,7 @@ it('marks the checklist commit step done after committing part of the Draft', as
   await user.click(step().getByRole('button', { name: 'Review Draft' }));
   await user.click(await screen.findByRole('checkbox', { name: 'Select rule:style' }));
   await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
-  await user.click((await dialog('Commit to Baseline')).getByRole('button', { name: 'Commit' }));
+  await user.click((await dialog('Commit changes')).getByRole('button', { name: 'Commit' }));
   await screen.findByText('Commit complete');
   expect(daemon.status.report.drafts).toEqual(['rule:style']);
 
@@ -155,7 +155,7 @@ it('marks the checklist commit step done after committing part of the Draft', as
 
 it('restores a repo from a Git remote, and places nothing before the Harnesses were reviewed', async () => {
   const { daemon, user } = launch('first-run');
-  await user.click(await screen.findByRole('radio', { name: /Restore from a Git remote/ }));
+  await user.click(await screen.findByRole('radio', { name: /Copy from a Git remote/ }));
   await user.click(screen.getByRole('button', { name: 'Continue' }));
   await user.type(await screen.findByLabelText('Git remote'), ' /srv/skills.git ');
   daemon.override('clone_repo', () => Promise.reject({ message: 'repository not found' }));
@@ -167,8 +167,8 @@ it('restores a repo from a Git remote, and places nothing before the Harnesses w
   expect(daemon.sent('clone_repo').at(-1)).toEqual({ url: '/srv/skills.git' });
   expect(daemon.sent('confirm_harnesses')).toEqual([]);
   const harnesses = within(await screen.findByRole('list', { name: 'Harnesses' }));
-  await user.click(harnesses.getByRole('checkbox', { name: 'Sync codex' }));
-  await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Sync codex' }))).toBe(false));
+  await user.click(harnesses.getByRole('checkbox', { name: 'Use codex' }));
+  await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Use codex' }))).toBe(false));
   await user.click(screen.getByRole('button', { name: 'Place Skills and Rules' }));
   await heading('Library');
   expect(daemon.sent('confirm_harnesses')).toHaveLength(1);
@@ -211,12 +211,12 @@ it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: 
     expect(screen.getByRole('button', { name: 'Copy sk1ll daemon' })).toBeTruthy();
   } },
   { name: 'restarts an incompatible Daemon run by an active service', mismatch: true, info: service({ active: true, restartable: true, unit: '/user/sk1ll-daemon.service' }), check: async (user, daemon) => {
-    await user.click(screen.getByRole('button', { name: 'Restart daemon' }));
+    await user.click(screen.getByRole('button', { name: 'Restart Daemon' }));
     await waitFor(() => expect(daemon.sent('restart_daemon')).toHaveLength(1));
   } },
   { name: 'gives the systemd restart command for an incompatible Daemon it cannot restart', mismatch: true, info: service({ binary: null, unit: '/user/sk1ll-daemon.service' }), check: async () => {
     expect(screen.getByRole('button', { name: 'Copy systemctl --user restart sk1ll-daemon' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Restart daemon' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Restart Daemon' })).toBeNull();
   } },
   { name: 'falls back to the terminal command when the service manager cannot be asked', mismatch: true, info: 'fails', check: async () => {
     expect(screen.getByRole('button', { name: 'Copy sk1ll daemon' })).toBeTruthy();
@@ -239,5 +239,5 @@ it('leaves the restart screen once the incompatible Daemon stops answering', asy
   await screen.findByText('Restart the Daemon');
   await notify('daemon-connection', { reachable: false });
   expect(await screen.findByText('Daemon is not running')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Restart daemon' })).toBeNull();
+  expect(screen.queryByRole('button', { name: 'Restart Daemon' })).toBeNull();
 });

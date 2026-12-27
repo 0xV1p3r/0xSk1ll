@@ -176,7 +176,7 @@ impl Daemon {
                                                      one with `sk1ll backup set <url>`"
                         .into(),
                     Some(BackupState::Diverged) => "nothing was pushed: the backup has commits this Machine lacks, \
-                                                    and so does this Machine; integrate them with `sk1ll resolve \
+                                                    and so does this Machine; merge them with `sk1ll resolve \
                                                     backup`"
                         .into(),
                     _ => format!("the backup rejected the push: {}", crate::auth::redact(&e.to_string())),
@@ -325,7 +325,7 @@ impl Daemon {
         let draft = repo.draft()?;
         let items = super::content::check_draft_review(&repo, &draft, req.reviewed.as_deref(), &req.items, false)?;
         if items.is_empty() {
-            return Err(Error::BadRequest("name the draft items to commit".into()));
+            return Err(Error::BadRequest("name the Draft items to commit".into()));
         }
         let id = self.machine_id.clone();
         let message =

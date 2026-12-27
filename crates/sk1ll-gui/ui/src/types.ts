@@ -128,6 +128,8 @@ export interface ConflictView {
   harness: string; name: string; items: ItemRef[]; dest: string; reason: string | null;
   // Harness conflicts: false for `block` instructions. Recovered content: false where Adopt can't tell where it goes.
   adoptable: boolean;
+  // Harness conflicts only: false where sk1ll didn't put the content there, so it won't replace it with the Draft's.
+  overwritable?: boolean;
   // Recovered content only: it holds a change (a save during a swap, a Draft edit Adopt replaced), so it needs the user.
   // Absent: unchanged since sk1ll set it aside.
   changed?: boolean;

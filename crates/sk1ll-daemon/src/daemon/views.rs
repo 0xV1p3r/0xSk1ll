@@ -34,6 +34,7 @@ pub(super) fn recovered_view(entry: recovery::Entry) -> ConflictView {
         detected_at: None,
         reason: None,
         adoptable: entry.target.is_some(),
+        overwritable: None,
         changed: entry.changed,
         overwritten: entry.overwritten,
         source: Some(entry.source),
@@ -79,6 +80,7 @@ pub(super) fn conflict_view(a: &Action) -> ConflictView {
         dest: a.dest.clone(),
         reason: a.reason.clone(),
         adoptable: kind != ConflictKind::Instructions,
+        overwritable: None,
         changed: false,
         overwritten: false,
         source: None,
@@ -115,6 +117,16 @@ pub(super) fn modified_at(path: &Path) -> Option<u64> {
 
 pub(super) fn matches_target(a: &Action, t: &ConflictTarget) -> bool {
     a.harness == t.harness && conflict_identity(&a.item) == (t.kind, t.name.as_str())
+}
+
+/// Whether a forced plan replaces what `conflict` is about, as an overwrite
+/// would: some of it is no content of sk1ll's, and stays a conflict.
+pub(super) fn overwritable(forced: &[Action], conflict: &Action) -> bool {
+    forced.iter().any(|a| {
+        a.kind != ActionKind::Conflict
+            && a.harness == conflict.harness
+            && conflict_identity(&a.item) == conflict_identity(&conflict.item)
+    })
 }
 
 fn conflict_identity(item: &Item) -> (ConflictKind, &str) {

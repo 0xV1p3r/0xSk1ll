@@ -139,9 +139,10 @@ pub(super) fn adopt(repo: &Repo, entry: &crate::recovery::Record) -> Result<()> 
     }
     with_pull(repo, |pull| {
         let root = pull.root.canonicalize().at(&pull.root)?;
-        let path = entry.dest.strip_prefix(&root).map_err(|_| {
-            Error::Invalid(format!("displaced entry `{}` is from outside {}", entry.id, root.display()))
-        })?;
+        let path = entry
+            .dest
+            .strip_prefix(&root)
+            .map_err(|_| Error::Invalid(format!("recovered copy `{}` is from outside {}", entry.id, root.display())))?;
         let head = rev(pull.git(), "HEAD")?;
         let tracked = head.as_deref().map(|head| pull.entry_at(head, path)).transpose()?.flatten();
         let index = pull.index()?;
@@ -178,7 +179,8 @@ pub(super) fn place_baseline(
     }
     with_pull(repo, |pull| {
         let root = pull.root.canonicalize().at(&pull.root)?;
-        let head = rev(pull.git(), "HEAD")?.ok_or_else(|| Error::Invalid("there is no baseline to restore".into()))?;
+        let head =
+            rev(pull.git(), "HEAD")?.ok_or_else(|| Error::Invalid("there is no commit to restore yet".into()))?;
         let tree = Worktree::open(&pull.root, &pull.git_dir)?;
         let convert = Convert::with_attributes(pull, None)?;
         let mut taken = Vec::new();

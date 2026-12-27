@@ -123,7 +123,7 @@ impl Client {
         };
         let stream = UnixStream::connect(socket).await.map_err(|e| {
             let not_running = matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused);
-            let message = format!("cannot reach the daemon at {}: {e}", socket.display());
+            let message = format!("cannot reach the Daemon at {}: {e}", socket.display());
             ClientError { status: None, message, not_running }
         })?;
         let (mut sender, conn) =

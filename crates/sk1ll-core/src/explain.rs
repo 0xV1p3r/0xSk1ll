@@ -125,7 +125,7 @@ impl Issue {
 
     /// A pull stopped half-way, `items` being in its way.
     pub fn pull_pending(items: &[ItemRef]) -> Self {
-        let message = "A pull stopped half-way, so sync leaves the harnesses alone until it finishes.";
+        let message = "A pull stopped half-way, so sync leaves the Harnesses alone until it finishes.";
         let action = if items.is_empty() {
             "Pull again to finish it.".to_string()
         } else {
@@ -290,7 +290,7 @@ impl Subject {
             && !rule.applies_to(&target.name, harness.kind.as_deref())
         {
             return Some(match rule.harnesses.as_deref() {
-                Some([]) | None => ("the rule's `harnesses:` names no harness".into(), false),
+                Some([]) | None => ("the rule's `harnesses:` names no Harness".into(), false),
                 Some(only) => (format!("the rule's `harnesses:` is only for {}", only.join(", ")), false),
             });
         }
@@ -414,14 +414,14 @@ impl Subject {
                             match left {
                                 Held::Perhaps => {
                                     "The instructions file holds text that may be this rule's or another's, and sync \
-                                     leaves it alone while the harness is off."
+                                     leaves it alone while the Harness is off."
                                 }
                                 _ => {
-                                    "Sync placed it here before the harness was turned off, and neither updates nor \
+                                    "Sync placed it here before the Harness was turned off, and neither updates nor \
                                      removes it now."
                                 }
                             },
-                            "Turn the harness on again to have it kept in line, or delete what is there yourself.",
+                            "Turn the Harness on again to have it kept in line, or delete what is there yourself.",
                         )
                         .command(format!("sk1ll harnesses enable {}", shell_quote(name))),
                     );
@@ -441,7 +441,7 @@ impl Subject {
                             Some(failure) => issues.push(failure),
                             None if state == PlacementState::Pending => {
                                 to_sync =
-                                    Some(("The harness doesn't have the repo's version yet.", "Sync to place it."));
+                                    Some(("The Harness doesn't have the repo's version yet.", "Sync to place it."));
                             }
                             None if state == PlacementState::Unknown => {
                                 to_sync = Some((
@@ -451,7 +451,7 @@ impl Subject {
                             }
                             None => {
                                 to_sync = Some((
-                                    "It is still in the harness, where it no longer belongs.",
+                                    "It is still in the Harness, where it no longer belongs.",
                                     "Sync to take it out.",
                                 ));
                             }
@@ -467,7 +467,7 @@ impl Subject {
                                     "Another {kind} of this name, which sk1ll doesn't manage, is at {}.",
                                     dest.display()
                                 ),
-                                "Move or delete it if the harness shouldn't have it.",
+                                "Move or delete it if the Harness shouldn't have it.",
                             )
                         }));
                     }
@@ -482,7 +482,7 @@ impl Subject {
             && state != PlacementState::Unknown
         {
             issues.push(
-                Issue::new(format!("The harness doesn't take it: {why}."), "Turn the harness on to sync into it.")
+                Issue::new(format!("The Harness doesn't take it: {why}."), "Turn the Harness on to sync into it.")
                     .command(format!("sk1ll harnesses enable {}", shell_quote(name))),
             );
         }
@@ -490,7 +490,7 @@ impl Subject {
         if self.in_repo() && self.id.is_none() && plan.is_ok() {
             issues.push(
                 Issue::new(
-                    "It has no Item ID yet, so it follows the harness's default and can't be turned on or off by itself.",
+                    "It has no Item ID yet, so it follows the Harness's default and can't be turned on or off by itself.",
                     "Give it an Item ID.",
                 )
                 .command("sk1ll repair-ids"),
@@ -501,7 +501,7 @@ impl Subject {
         issues.extend(to_sync.map(|(message, action)| Issue::new(message, action).command("sk1ll sync")));
         if self.shadows_import && wanted {
             issues.push(Issue::new(
-                "It is a personal skill that stands in for the import of the same name, which no harness gets.",
+                "It is a personal skill that stands in for the import of the same name, which no Harness gets.",
                 "Rename or delete the personal skill to use the import.",
             ));
         }
@@ -539,7 +539,7 @@ impl Subject {
             );
         }
         if reason.ends_with(EDITED) {
-            let message = format!("It was edited by hand in the harness, so sync leaves {dest} alone.");
+            let message = format!("It was edited by hand in the Harness, so sync leaves {dest} alone.");
             let link = matches!(&action.item, Item::Skill { expected_index: Some(IndexEntry::Link { .. }), .. });
             return if link {
                 Issue::new(message, "Delete the link there, and the next sync puts back what belongs.")
@@ -583,7 +583,7 @@ impl Subject {
         };
         let message = match (&machine.stopped, machine.sync_error.as_deref().filter(ours)) {
             (Some((harness, error)), _) => {
-                format!("Sync stops before it changes any harness, because of `{harness}`: {error}")
+                format!("Sync stops before it changes any Harness, because of `{harness}`: {error}")
             }
             (None, Some(error)) => format!("The last sync failed: {error}"),
             (None, None) => return None,
@@ -608,7 +608,7 @@ impl Subject {
             return None;
         }
         let what = if entry.kind == recovery::Kind::Instructions { "the instructions file" } else { "it" };
-        let message = format!("Recovery holds a changed version of {what} that sync set aside from this harness.");
+        let message = format!("Recovery holds a changed version of {what} that sync set aside from this Harness.");
         Some(if entry.adoptable() {
             Issue::new(message, "Adopt that version if you want it, else discard it.")
                 .command(format!("sk1ll recover adopt {}", shell_quote(&entry.id)))
@@ -622,7 +622,7 @@ impl Subject {
         match pull {
             Pull::Blocked(items) if items.contains(&self.item) => Some(
                 Issue::new(
-                    "Blocked: the new Baseline changes this item, and so did this Machine.",
+                    "Blocked: newer commits change this item, and so did this Machine.",
                     match items.len() {
                         1 => "Keep this Machine's version over the other change, or restore the item and pull again."
                             .to_string(),
@@ -636,7 +636,7 @@ impl Subject {
                 .command(format!("sk1ll pull --keep {}", arguments(items))),
             ),
             Pull::Blocked(items) if wanted => Some(Issue::new(
-                format!("This Machine is behind the Baseline, Blocked by {}.", names(items)),
+                format!("Newer commits aren't applied here yet, Blocked by {}.", names(items)),
                 "Settle those items (keep or restore them) to get the newest version of this one.",
             )),
             Pull::Diverged(with) if wanted => Some(
@@ -645,12 +645,12 @@ impl Subject {
                         "This Machine and {} both have commits the other lacks, so nothing new is applied from there.",
                         with.join(", ")
                     ),
-                    "Compare the two and integrate them.",
+                    "Compare the two and merge them.",
                 )
                 .command("sk1ll resolve"),
             ),
             Pull::Behind if wanted => Some(
-                Issue::new("This Machine is behind the Baseline, which may have a newer version.", "Pull it.")
+                Issue::new("Newer commits aren't applied here yet, and they may change this item.", "Pull them.")
                     .command("sk1ll pull"),
             ),
             _ => None,
@@ -679,12 +679,12 @@ impl Subject {
         let (kind, plural) = if self.is_skill() { ("skill", "Skills") } else { ("rule", "Rules") };
         let message = match source {
             SettingSource::NewHarnessDefault => {
-                "It is off only because this harness has no Assignment yet, and a new harness starts with everything off."
+                "It is off only because this Harness has no Assignment yet, and a new Harness starts with everything off."
                     .to_string()
             }
-            _ => format!("It is off only by default: this harness starts new {plural} off."),
+            _ => format!("It is off only by default: this Harness starts new {plural} off."),
         };
-        Issue::new(message, "Turn it on for this harness.").command(format!(
+        Issue::new(message, "Turn it on for this Harness.").command(format!(
             "sk1ll assign {} {kind} {}{} on",
             shell_quote(harness),
             // Else it would be read as an option.
@@ -799,7 +799,7 @@ impl Target {
             Some(name) if targets.is_empty() => {
                 let list = |names: Vec<String>| if names.is_empty() { "none".into() } else { names.join(", ") };
                 Err(Error::Invalid(format!(
-                    "no harness `{name}` on this machine; it syncs into {}, and turned off are {}",
+                    "no Harness `{name}` on this machine; it syncs into {}, and turned off are {}",
                     list(known(true)),
                     list(known(false))
                 )))

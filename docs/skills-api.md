@@ -306,6 +306,9 @@ sync or an Adopt, `harness` naming where) or `pull` (a pull or a
 Restore, in the skills repo's working tree; its `harness` is `pull`).
 `POST /conflicts/displaced/discard` deletes the entries whose `ids` it gets
 and returns those it couldn't as `left`, each with its `error`.
+`overwritable` (Harness conflicts only) is false where
+`POST /conflicts/overwrite` would refuse, because sk1ll didn't place what is
+there.
 `adoptable` is false where Adopt can't tell where the content goes (a skill
 link, content with no record of where it came from, or a destination since
 taken by another item), by the same resolution Adopt uses short of its walk

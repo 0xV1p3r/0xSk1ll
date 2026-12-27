@@ -321,7 +321,7 @@ fn harnesses_add_copies_another_harness_assignment_first() {
     run(&repo, &["assign", "h", "--default-rules", "off"]).unwrap();
     let config = repo.machine_toml();
     let before = fs::read_to_string(&config).unwrap();
-    for (from, error) in [("nope", "no harness `nope` on this machine"), ("claude_2", "can't copy its own Assignment")]
+    for (from, error) in [("nope", "no Harness `nope` on this machine"), ("claude_2", "can't copy its own Assignment")]
     {
         let add = ["harnesses", "add", "claude_2", "--preset", "claude", "--home", "~/.claude_2"];
         let refused = run(&repo, &[&add[..], &["--copy-assignment-from", from, "--yes"]].concat()).unwrap_err();
@@ -580,8 +580,8 @@ fn commit_names_its_items_or_takes_them_all() {
     let out = run(&repo, &["commit", "--all"]).unwrap();
     assert!(out.starts_with("committed ") && out.contains("skill:pdf") && out.contains("rule:git"), "{out}");
     assert!(!out.contains("push") && !out.contains("backup"), "{out}");
-    assert_eq!(run(&repo, &["draft"]).unwrap(), "no draft: on the baseline\n");
-    assert!(run(&repo, &["commit", "--all"]).unwrap().contains("no draft to commit"));
+    assert_eq!(run(&repo, &["draft"]).unwrap(), "no Draft: everything is committed\n");
+    assert!(run(&repo, &["commit", "--all"]).unwrap().contains("no Draft to commit"));
 }
 
 #[test]

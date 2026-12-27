@@ -136,7 +136,7 @@ pub(super) fn adopt(repo: &Repo, id: &str, lock: &crate::EngineLock) -> Result<P
     let entry = store::get(id)?;
     let target = Resolver::new(repo).resolve(&entry, true)?;
     let root = store::root()?;
-    let dir = locate(&root, id).ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))?;
+    let dir = locate(&root, id).ok_or_else(|| Error::Invalid(format!("no recovered copy `{id}`")))?;
     // In use until Adopt is done, so no prune on the way (the one each
     // displacement runs) takes it: Adopt's input, past its grace period.
     hold(&dir, Some(std::process::id()))?;
@@ -160,7 +160,7 @@ fn adopt_entry(
     let (payload, displaced) = match entry.kind {
         Kind::Skill if fs::symlink_metadata(&entry.path).at(&entry.path)?.file_type().is_symlink() => {
             return Err(Error::Invalid(format!(
-                "displaced entry `{id}` is a skill link, which holds no content of its own; discard it"
+                "recovered copy `{id}` is a skill link, which holds no content of its own; discard it"
             )));
         }
         Kind::Skill => {

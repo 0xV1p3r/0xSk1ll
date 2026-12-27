@@ -55,9 +55,10 @@ impl Daemon {
     }
 
     pub(super) fn find_conflict<'a>(actions: &'a [Action], t: &ConflictTarget) -> Result<&'a Action> {
-        actions.iter().find(|a| a.kind == ActionKind::Conflict && matches_target(a, t)).ok_or_else(|| {
-            Error::NotFound(format!("no conflict for `{}` in `{}` (see GET /conflicts)", t.name, t.harness))
-        })
+        actions
+            .iter()
+            .find(|a| a.kind == ActionKind::Conflict && matches_target(a, t))
+            .ok_or_else(|| Error::NotFound(format!("no conflict for `{}` in `{}`", t.name, t.harness)))
     }
 
     /// Takes the harness's content into the draft. Adopting an unmanaged
@@ -174,7 +175,7 @@ impl Daemon {
         if Self::adopted_id(&repo, &adoption).ok().flatten().as_ref() != Some(&id) {
             self.reconcile(eng)?;
             return Err(Error::Conflict(format!(
-                "skill:{} changed while its Assignment was being written; its copies in the harnesses are kept, \
+                "skill:{} changed while its Assignment was being written; its copies in the Harnesses are kept, \
                  adopt it again",
                 adoption.name
             )));

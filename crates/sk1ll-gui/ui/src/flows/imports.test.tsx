@@ -22,9 +22,9 @@ it('checks Imports, previews upstream commits, and updates one into the Draft ag
 
   // Upstream moved after the check: the update is refused, the check runs again, and the next update takes the new commit.
   daemon.imports.updates[0].upstream = 'deadbeef0000';
-  await user.click(screen.getByRole('button', { name: 'Update anthropic-skills into Draft' }));
+  await user.click(screen.getByRole('button', { name: 'Update anthropic-skills' }));
   expect(await row('anthropic-skills').findByText('4e5f6a7b → deadbeef')).toBeTruthy();
-  await user.click(screen.getByRole('button', { name: 'Update anthropic-skills into Draft' }));
+  await user.click(screen.getByRole('button', { name: 'Update anthropic-skills' }));
   expect(await screen.findByText('anthropic-skills is in the Draft')).toBeTruthy();
   expect(daemon.sent('update_import')).toEqual([{ name: 'anthropic-skills', expected: 'c0ffee123456' }, { name: 'anthropic-skills', expected: 'deadbeef0000' }]);
   expect(daemon.sent('check_imports')).toHaveLength(1);
@@ -68,11 +68,11 @@ it('refuses removal after a local edit and requires a new confirmation to discar
   await user.click(screen.getByRole('button', { name: 'Check now' }));
   expect(await row('pdf').findByText('Modified locally')).toBeTruthy();
   const modified = await open();
-  expect(modified.getByText(/discards its local files, including edits/)).toBeTruthy();
+  expect(modified.getByText(/Edits you haven't committed can't be recovered/)).toBeTruthy();
   await user.click(modified.getByRole('button', { name: 'Cancel' }));
   expect(daemon.sent('remove_import')).toHaveLength(1);
   const confirmed = await open();
-  await user.click(confirmed.getByRole('button', { name: 'Discard edits and remove' }));
+  await user.click(confirmed.getByRole('button', { name: 'Delete edits and remove' }));
   expect(await main().findByText('pdf removal is in the Draft')).toBeTruthy();
   expect(daemon.sent('remove_import')).toEqual([
     { request: { name: 'pdf', force: false } },
@@ -80,7 +80,7 @@ it('refuses removal after a local edit and requires a new confirmation to discar
   ]);
 });
 
-it('keeps local edits to an Import by forking it, or overwrites them only after confirming', async () => {
+it('keeps local edits to an Import by forking it, or replaces them only after confirming', async () => {
   const { daemon, user } = launch('linked', { hash: '#/imports', setup: daemon => {
     daemon.imports.updates.push({ name: 'pdf', source: 'github:example/skills', ref: 'main', locked: '4e5f6a7b8c9d', upstream: 'abcabcabcabc' });
     daemon.imports.errors = [];
@@ -88,18 +88,19 @@ it('keeps local edits to an Import by forking it, or overwrites them only after 
   } });
   await heading('Imports');
   // Updating everything goes on past the failure and reports each result.
-  await user.click(await screen.findByRole('button', { name: 'Update all into Draft' }));
+  await user.click(await screen.findByRole('button', { name: 'Update all' }));
   const results = within(await screen.findByRole('list', { name: 'Update results' }));
   expect(await results.findByText('pdf: Failed: locally modified imports: pdf')).toBeTruthy();
-  expect(results.getByText('anthropic-skills: Updated into Draft.')).toBeTruthy();
+  expect(results.getByText('anthropic-skills: Updated.')).toBeTruthy();
   expect(row('pdf').getByRole('alert').textContent).toContain('This Import has local edits.');
 
-  await user.click(row('pdf').getByRole('button', { name: 'Overwrite my edits' }));
-  const overwrite = await dialog('Overwrite edits to pdf?');
+  await user.click(row('pdf').getByRole('button', { name: 'Replace my edits' }));
+  const overwrite = await dialog('Replace your edits to pdf?');
   expect(overwrite.getByText(/upstream commit abcabcab/)).toBeTruthy();
   await user.click(overwrite.getByRole('button', { name: 'Cancel' }));
   expect(daemon.sent('force_update_import')).toEqual([]);
   await user.click(row('pdf').getByRole('button', { name: 'Fork to keep my edits' }));
+  await user.click((await dialog('Fork pdf?')).getByRole('button', { name: 'Fork' }));
   expect(await screen.findByText('pdf is in the Draft')).toBeTruthy();
   expect(daemon.sent('fork')).toEqual([{ name: 'pdf' }]);
   expect(daemon.content.find(entry => entry.name === 'pdf')?.type).toBe('personal');
@@ -120,14 +121,14 @@ it('adds several Skills from one repository, retrying only the one that failed, 
   await user.type(add.getByLabelText('Link'), 'github:example/skills');
   await user.click(add.getByRole('button', { name: 'Advanced' }));
   await user.type(await add.findByLabelText('Branch, tag or commit (optional)'), ' v2 ');
-  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
   const pdf = await add.findByRole('checkbox', { name: 'Select skills/pdf' });
   await waitFor(() => expect(document.activeElement).toBe(pdf));
   expect(add.getAllByRole('status').some(status => status.textContent === '2 Skills found')).toBe(true);
   expect(daemon.sent('resolve_import')).toEqual([{ request: { link: 'github:example/skills', path: '', ref: 'v2' } }]);
   // A repository leaves every candidate unchecked; warnings don't block adding.
   expect(checked(pdf)).toBe(false);
-  expect(isDisabled(add.getByRole('button', { name: 'Add into Draft' }))).toBe(true);
+  expect(isDisabled(add.getByRole('button', { name: /^Add (\d+ )?Skills?$/ }))).toBe(true);
   expect(add.getByRole('list', { name: 'File warnings for skills/pdf' }).textContent).toContain('scripts/check.py · script, executable');
   expect(add.getAllByText('2,048 bytes total')).toHaveLength(2);
 
@@ -139,22 +140,22 @@ it('adds several Skills from one repository, retrying only the one that failed, 
   for (const taken of ['deploy', '/invalid', 'writing']) {
     await user.clear(name); await user.type(name, taken);
     if (taken === 'writing') await user.click(add.getByRole('checkbox', { name: 'Select skills/writing' }));
-    expect(isDisabled(add.getByRole('button', { name: 'Add into Draft' }))).toBe(true);
+    expect(isDisabled(add.getByRole('button', { name: /^Add (\d+ )?Skills?$/ }))).toBe(true);
     if (taken === 'writing') await user.click(add.getByRole('checkbox', { name: 'Select skills/writing' }));
   }
   await user.clear(name); await user.type(name, 'pdf-tools');
   expect(name.hasAttribute('aria-describedby')).toBe(false);
   await user.click(add.getByRole('checkbox', { name: 'Select skills/writing' }));
-  await user.click(add.getByRole('button', { name: 'Add into Draft' }));
+  await user.click(add.getByRole('button', { name: /^Add (\d+ )?Skills?$/ }));
 
   const results = within(await add.findByRole('list', { name: 'Import results' }));
   expect(await results.findByText(/^pdf-tools not added: Access denied/)).toBeTruthy();
-  expect(results.getByText('writing added into Draft.')).toBeTruthy();
+  expect(results.getByText('writing added.')).toBeTruthy();
   expect(add.getByRole('alert').textContent).toContain('1 Skill not added.');
   expect((add.getByLabelText('Name for skills/writing') as HTMLInputElement).disabled).toBe(true);
   expect(add.queryByRole('button', { name: 'Change source' })).toBeNull();
   await user.click(add.getByRole('button', { name: 'Retry 1 Skill' }));
-  expect(await results.findByText('pdf-tools added into Draft.')).toBeTruthy();
+  expect(await results.findByText('pdf-tools added.')).toBeTruthy();
   expect(add.queryByRole('alert')).toBeNull();
   expect(daemon.sent('add_import').map(args => (args.request as AddImportRequest).name)).toEqual(['pdf-tools', 'writing', 'pdf-tools']);
   expect(daemon.sent('add_import')[0]).toEqual({ request: { name: 'pdf-tools', source: 'github:example/skills', path: 'skills/pdf', ref: 'v2', commit: 'c0ffee1234567890' } });
@@ -176,17 +177,17 @@ it('stops a batch on request, and counts a Skill that landed despite an error re
   // A slow lookup can be given up; its late reply is ignored.
   let reply!: () => void;
   daemon.override('resolve_import', () => new Promise(resolve => { reply = () => resolve({ source: 'github:late/reply', git_ref: 'main', commit: 'c0ffee', candidates: [] }); }));
-  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
   expect(add.getByRole('button', { name: 'Close' })).toBeTruthy();
   await user.click(add.getByRole('button', { name: 'Cancel' }));
   expect(document.activeElement).toBe(add.getByLabelText('Link'));
   await act(async () => reply());
   expect(add.queryByText('github:late/reply')).toBeNull();
   daemon.override('resolve_import', () => Promise.reject({ message: 'Fetch failed' }));
-  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
   expect((await add.findByRole('alert')).textContent).toContain('credentials');
   daemon.restore('resolve_import');
-  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
   await user.click(await add.findByRole('checkbox', { name: 'Select skills/pdf' }));
   await user.click(add.getByRole('checkbox', { name: 'Select skills/writing' }));
 
@@ -199,14 +200,14 @@ it('stops a batch on request, and counts a Skill that landed despite an error re
     daemon.items.push({ item: `skill:${request.name}`, id: 'new-writing', in_baseline: false, draft: 'added', unpushed: false, description: null });
     return Promise.reject({ message: 'connection reset' });
   });
-  await user.click(add.getByRole('button', { name: 'Add into Draft' }));
+  await user.click(add.getByRole('button', { name: /^Add (\d+ )?Skills?$/ }));
   await user.click(await add.findByRole('button', { name: 'Stop after this Skill' }));
   finish();
   const results = within(await add.findByRole('list', { name: 'Import results' }));
   expect(await results.findByText('writing not attempted.')).toBeTruthy();
-  expect(results.getByText('pdf added into Draft.')).toBeTruthy();
+  expect(results.getByText('pdf added.')).toBeTruthy();
   await user.click(add.getByRole('button', { name: 'Retry 1 Skill' }));
-  expect(await results.findByText('writing added into Draft (confirmed after an error response).')).toBeTruthy();
+  expect(await results.findByText('writing added (confirmed after an error response).')).toBeTruthy();
   expect(add.queryByRole('alert')).toBeNull();
   expect(add.queryByRole('button', { name: /^Retry/ })).toBeNull();
   expect(daemon.sent('add_import')).toHaveLength(2);
@@ -225,9 +226,9 @@ it('adds the one Skill a folder link names, reusing a deleted item\'s name, and 
   await user.click(await screen.findByRole('button', { name: 'Add Import' }));
   const add = await dialog('Add Import');
   await user.type(add.getByLabelText('Link'), 'https://github.com/example/skills/tree/main/skills/pdf');
-  await user.click(add.getByRole('button', { name: 'Resolve' }));
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
   expect(((await add.findByLabelText('Name')) as HTMLInputElement).value).toBe('pdf');
-  const confirm = add.getByRole('button', { name: 'Add into Draft' });
+  const confirm = add.getByRole('button', { name: /^Add (\d+ )?Skills?$/ });
   expect(isDisabled(confirm)).toBe(false);
 
   // The answer is lost, and the pdf Import that is there now comes from another commit: it isn't this one.
@@ -247,6 +248,6 @@ it('adds the one Skill a folder link names, reusing a deleted item\'s name, and 
   expect(await add.findByText(/Could not check what reached the Draft; review it before retrying./)).toBeTruthy();
   daemon.restore('add_import'); daemon.restore('items');
   await user.click(add.getByRole('button', { name: 'Retry 1 Skill' }));
-  expect(await add.findByText('pdf added into Draft.')).toBeTruthy();
+  expect(await add.findByText('pdf added.')).toBeTruthy();
   expect(daemon.sent('add_import').at(-1)).toEqual({ request: { name: 'pdf', source: 'github:example/skills', path: 'skills/pdf', ref: 'main', commit: 'c0ffee1234567890' } });
 });

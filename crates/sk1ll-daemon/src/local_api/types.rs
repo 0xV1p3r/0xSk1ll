@@ -701,8 +701,8 @@ pub fn blocked_hint(items: &[ItemRef]) -> String {
     let names: Vec<String> = items.iter().map(ToString::to_string).collect();
     let names = names.join(" ");
     format!(
-        "the new baseline also changes {names}, which this machine changed too. Keep your version (the whole file, \
-         over the other change) with `sk1ll pull --keep {names}`, or take the new baseline's with `sk1ll restore \
+        "newer commits also change {names}, which this Machine changed too. Keep your version (the whole file, \
+         over the other change) with `sk1ll pull --keep {names}`, or take theirs with `sk1ll restore \
          {names}` and then `sk1ll pull`"
     )
 }
@@ -735,6 +735,10 @@ pub struct ConflictView {
     pub reason: Option<String>,
     /// Only copied skills and rule files can be adopted, not `block` instructions.
     pub adoptable: bool,
+    /// Harness conflicts only: whether overwriting can replace the content.
+    /// sk1ll never overwrites what it didn't place. `None`: not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwritable: Option<bool>,
     /// A recovered entry that holds a change (written to while sk1ll
     /// replaced it, a Draft edit Adopt replaced, ...): a conflict, unless
     /// `overwritten`.

@@ -199,7 +199,7 @@ async fn keep_mine_clears_blocked_with_the_draft_on_top() {
 
     let request = |items: &[&str], all| PullKeepRequest { items: items.iter().map(|i| i.to_string()).collect(), all };
     let refused = b.client.call::<ep::PullKeep>((), &request(&["rule:none"], false)).await.unwrap_err();
-    assert!(refused.to_string().contains("is not in the draft"), "{refused}");
+    assert!(refused.to_string().contains("is not in the Draft"), "{refused}");
     let kept = b.client.call::<ep::PullKeep>((), &request(&["x"], false)).await.unwrap();
     assert!(matches!(kept.pull, PullResult::Updated { .. }), "{kept:?}");
     assert_eq!(kept.kept, [ItemRef::Skill("x".into())]);
@@ -893,6 +893,18 @@ async fn gui_creation_import_inventory_check_and_conflict_diff() {
         .as_secs();
     let conflict = m.client.conflicts().await.unwrap().into_iter().find(|v| v.name == "x").unwrap();
     assert!(conflict.detected_at.is_some_and(|at| at >= edited), "{conflict:?}");
+    assert_eq!(conflict.overwritable, Some(true), "{conflict:?}");
+    // A file sk1ll didn't place is a conflict too, one an overwrite refuses.
+    write(&m.skills().join("theirs"), "SKILL.md", "not sk1ll's\n");
+    write(&m.repo().join("personal/theirs"), "SKILL.md", "from the repo\n");
+    let foreign =
+        eventually(|| async { m.client.conflicts().await.ok()?.into_iter().find(|v| v.name == "theirs") }).await;
+    assert_eq!(foreign.overwritable, Some(false), "{foreign:?}");
+    let target = ConflictTarget { harness: HARNESS.into(), name: "theirs".into(), kind: ConflictKind::Skill };
+    assert!(m.client.call::<ep::Overwrite>((), &target).await.is_err());
+    std::fs::remove_dir_all(m.skills().join("theirs")).unwrap();
+    std::fs::remove_dir_all(m.repo().join("personal/theirs")).unwrap();
+    eventually(|| async { m.client.conflicts().await.ok().filter(|v| v.iter().all(|v| v.name != "theirs")) }).await;
     let diff = m
         .client
         .call::<ep::ConflictDiff>(
@@ -1482,7 +1494,7 @@ async fn harnesses_change_after_setup_with_a_preview_of_what_stays() {
         let mut response = String::new();
         stream.read_to_string(&mut response).await.unwrap();
         assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-        assert!(response.contains("this client is older than the daemon; update it"), "{response}");
+        assert!(response.contains("this client is older than the Daemon; update it"), "{response}");
     }
     assert_eq!(m.client.status().await.unwrap().assignment_revision, revision, "nothing copied");
 
@@ -1644,7 +1656,7 @@ async fn the_local_api_routes_requests_and_rejects_incompatible_clients() {
     for (route, header, status, message) in [
         ("GET /status", valid.as_str(), 200, Some("machine_id")),
         ("GET /status", "", 200, Some("machine_id")),
-        ("GET /status", future.as_str(), 426, Some("restart the daemon")),
+        ("GET /status", future.as_str(), 426, Some("restart the Daemon")),
         ("GET /status", "sk1ll-api: invalid\r\n", 426, Some("speaks invalid")),
         ("POST /status", valid.as_str(), 405, None),
         ("GET /skills", valid.as_str(), 409, Some("no skills repo")),
@@ -2038,7 +2050,7 @@ async fn desktop_notifications_deliver_conflicts_and_remember_retries_across_res
     assert_eq!(std::fs::metadata(&history).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(
         read(&output),
-        "--app-name=0xSk1ll\n--\nNew harness Conflicts\nskill:pdf in agent. Open 0xSk1ll to resolve.\n"
+        "--app-name=0xSk1ll\n--\nNew Harness Conflicts\nskill:pdf in agent. Open 0xSk1ll to resolve.\n"
     );
 
     m.stop();
@@ -2055,7 +2067,7 @@ async fn desktop_notifications_deliver_conflicts_and_remember_retries_across_res
     assert_eq!(sent["Conflict"]["failures"], 0);
     assert_eq!(sent["Conflict"]["pending"], false);
     assert!(sent["Conflict"]["retry_at"].is_null());
-    assert_eq!(read(&output).matches("New harness Conflicts").count(), 2);
+    assert_eq!(read(&output).matches("New Harness Conflicts").count(), 2);
 
     m.stop();
     m.start().await;
@@ -2068,7 +2080,7 @@ async fn desktop_notifications_deliver_conflicts_and_remember_retries_across_res
     })
     .await;
     let output = read(&output);
-    assert_eq!(output.matches("New harness Conflicts").count(), 3, "{output}");
+    assert_eq!(output.matches("New Harness Conflicts").count(), 3, "{output}");
     assert!(output.contains("skill:pdf in agent, skill:second in agent"));
 }
 

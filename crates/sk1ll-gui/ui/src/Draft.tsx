@@ -16,6 +16,7 @@ import { plural, pullToast, pushToast, splitItem } from './model';
 import { Action, ChangeBadge, DiffView, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, diffCounts } from './shared';
 import { captureReview, confirmReview, itemLabel, itemLabels, loadDraft, reconcileReview, reviewedItems, type DraftReview } from './draftReview';
 import type { DraftEntry, CommitResponse, PeersView, PullKeepResult, PullResult, StatusView } from './types';
+import { forApp } from './wording';
 
 function Diff({ item, diff, className }: { item: string; diff: string; className?: string }) {
   return <DiffView diff={diff} label={`Unified diff for ${item}`} empty="No textual diff." className={className} />;
@@ -58,6 +59,18 @@ function ReviewNotice({ review, disabled, accept }: { review: DraftReview; disab
       <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" /><span className="max-w-[calc(100%-2rem)] min-w-0 text-foreground [overflow-wrap:anywhere]">{splitItem(entry.item).name}</span><KindBadge kind={splitItem(entry.item).kind} /><ChangeBadge change={entry.change} /><Counts diff={entry.diff} />
     </CollapsibleTrigger><CollapsibleContent className="min-w-0 max-w-full">{entry.diffError ? <ErrorNotice error={entry.diffError} title="Could not read the diff" /> : <Diff item={entry.item} diff={entry.diff} className="mt-1 mb-2" />}</CollapsibleContent></Collapsible>)}</>;
 }
+// What discarding does to each kind of change: an item that was never committed goes away.
+function discardEffect(review: DraftReview) {
+  const of = (change: DraftEntry['change']) => review.snapshot.filter(entry => entry.change === change && review.items.includes(entry.item)).map(entry => entry.item);
+  const added = of('added'), modified = of('modified'), deleted = of('deleted'), copies = added.length + modified.length;
+  const verb = (items: string[], one: string, many: string) => `${itemLabels(items)} ${items.length === 1 ? one : many}`;
+  return [
+    modified.length && `${verb(modified, 'goes', 'go')} back to the last commit.`,
+    added.length && `${verb(added, 'was never committed, so this removes it', 'were never committed, so this removes them')} from the Library and your Harnesses.`,
+    deleted.length && `${verb(deleted, 'comes', 'come')} back as last committed.`,
+    copies && `A copy of your ${copies === 1 ? 'version' : 'versions'} is kept under Conflicts → Recovered content.`,
+  ].filter(Boolean).join(' ');
+}
 // What Draft returns to after another screen; the App holds it. `message` is the unsent commit message for `items`,
 // kept only once it was edited.
 export type DraftSession = { excluded: string[]; expanded: string[]; message?: { items: string[]; text: string } };
@@ -71,6 +84,7 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const fromPeer = !!stopped && stopped.source !== 'backup';
   const canPull = !!backup || fromPeer;
   const incoming = stopped ? sourceName(stopped.source, peers) : 'the backup';
+  const theirVersion = stopped?.source === null ? 'the merged version' : `${incoming}'s version`;
   const [pushAfterCommit, setPushAfterCommit] = useState(false);
   // Reads that began before a commit or Restore still hold its items.
   const clock = useRef(0);
@@ -97,8 +111,8 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const [kept, setKept] = useState<PullKeepResult>();
   const keepTrigger = useRef<HTMLButtonElement>(null);
   const committing = useMutation(changed, 'Commit failed');
-  const restoring = useMutation(changed, 'Restore failed');
-  const keeping = useMutation(changed, 'Keep mine failed');
+  const restoring = useMutation(changed, 'Changes not discarded');
+  const keeping = useMutation(changed, 'Your version was not kept');
   const prefill = useMutation(undefined, 'Commit message failed');
   const push = useMutation(changed, 'Push failed');
   const saving = committing.pending || restoring.pending;
@@ -170,7 +184,7 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const clashes = status.report.clashes;
   const keepItems = keep?.all ? clashes : keep?.items ?? [];
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
-  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull Baseline'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
+  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull from backup'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
   const { unpushed, push_refused: refused } = status.report;
   const pushFailed = !!result?.pushError && unpushed.some(item => result.items.includes(item));
   const reason = refused ? `The backup refused the last push: ${refused}. Fix what it names and commit the fix.`
@@ -226,50 +240,52 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
         () => api.restore({ items: restoreReview.items, all: false, reviewed: reviewedItems(restoreReview) }));
     }, done => {
       if (!done) return;
-      toast({ title: 'Restore complete', description: done.kept?.length || done.overwritten?.length ? 'What you discarded is kept in Recovered content.' : undefined }); leave(restoreReview.items); setRestore(undefined);
+      toast({ title: 'Changes discarded', description: done.kept?.length || done.overwritten?.length ? 'A copy is kept under Conflicts → Recovered content.' : undefined }); leave(restoreReview.items); setRestore(undefined);
     });
   };
   const openRestore = (trigger: HTMLButtonElement, restored: string[]) => { if (data) { restoring.reset(); restoreTrigger.current = trigger; setRestore({ review: captureReview(data, restored) }); } };
   const openKeep = (trigger: HTMLButtonElement, value: { items: string[]; all: boolean }) => { keeping.reset(); keepTrigger.current = trigger; setKeep(value); };
   const dismissResult = <Button variant="ghost" size="sm" onClick={() => setResult(undefined)}>Dismiss</Button>;
   return <>
-    {!!status.keep_report?.length && <Notice title="Interrupted Keep mine" tone="destructive">
-      An interrupted Keep mine left your versions in Recovery. Adopt each one you want back in Conflicts → Recovered content, or run the command shown.
-      <ul className="flex flex-col gap-1" aria-label="Kept versions in recovery">{status.keep_report.map(u => <li key={`${u.item}:${u.entry ?? u.error}`} className="text-xs">
-        <span className="font-medium">{splitItem(u.item).name}</span>: {u.error}{u.entry && <> <code className="font-mono">sk1ll recover adopt {u.entry}</code></>}</li>)}</ul>
-      {status.keep_report.some(u => !u.entry) && <div><Action label="Dismiss notes" failure="Notes not dismissed" action={api.dismissKeepNotes} onDone={changed} /></div>}</Notice>}
-    {blocked && <Notice title="Blocked" tone="destructive"><div className="mt-0! flex flex-col gap-3">
-      {clashes.length > 0 ? <p>The new Baseline from {incoming} also changes these items, which this Machine changed too. <strong>Keep mine</strong> applies the new Baseline and puts your version back on top as Draft: the whole file wins, so the change from {incoming} is overwritten. <strong>Restore</strong> takes the Baseline's version instead (yours is kept in Recovery), then {fromPeer ? 'Finish update' : 'Pull'}.</p>
-        : <p>An update from {incoming} stopped half-way{pendingItems?.length ? ` at ${itemLabels(pendingItems)}` : ''}. {fromPeer ? 'Finish update' : 'Pull'} continues it.</p>}
+    {!!status.keep_report?.length && <Notice title="Keeping your version was interrupted" tone="destructive">
+      Your versions of these items are safe, but not back in the Draft. Bring back each one you want under Conflicts → Recovered content.
+      <ul className="flex flex-col gap-1" aria-label="Versions not back in the Draft">{status.keep_report.map(u => <li key={`${u.item}:${u.entry ?? u.error}`} className="text-xs">
+        <span className="font-medium">{splitItem(u.item).name}</span>: {forApp(u.error)}</li>)}</ul>
+      {status.keep_report.some(u => !u.entry) && <div><Action label="Dismiss" ariaLabel="Dismiss items without a copy" failure="Not dismissed" action={api.dismissKeepNotes} onDone={changed} /></div>}</Notice>}
+    {blocked && <Notice title="Update blocked" tone="destructive"><div className="mt-0! flex flex-col gap-3">
+      {clashes.length > 0 ? <><p>An update from {incoming} changes items you also changed here. Nothing is applied until you choose a version of each.</p>
+        <ul className="list-disc pl-4"><li><strong>Keep my version</strong> applies the update, but your whole file replaces the updated one. You can review the difference before you commit.</li>
+          <li><strong>Use {theirVersion}</strong> discards your changes to the item. A copy is kept under Conflicts → Recovered content.</li></ul></>
+        : <p>An update from {incoming} stopped half-way{pendingItems?.length ? ` at ${itemLabels(pendingItems)}` : ''}. {fromPeer ? 'Finish update' : 'Pull from backup'} continues it.</p>}
       {clashes.length > 0 && <ul className="flex flex-col gap-2" aria-label="Clashing items">{clashes.map(item => <li key={item} className="flex flex-wrap items-center gap-2">
         <span className="flex min-w-0 flex-1 items-center gap-2"><span className="truncate font-medium" title={splitItem(item).name}>{splitItem(item).name}</span><KindBadge kind={splitItem(item).kind} /></span>
-        <Button size="sm" variant="outline" disabled={!canPull || busy} aria-label={`Keep mine: ${item}`} onClick={event => openKeep(event.currentTarget, { items: [item], all: false })}>Keep mine</Button>
-        <Button size="sm" variant="destructive-outline" aria-label={`Restore ${item}`} disabled={!data?.some(entry => entry.item === item) || reviewDisabled}
-          onClick={event => openRestore(event.currentTarget, [item])}>Restore</Button>
+        <Button size="sm" variant="outline" disabled={!canPull || busy} aria-label={`Keep my version of ${item}`} onClick={event => openKeep(event.currentTarget, { items: [item], all: false })}>Keep my version</Button>
+        <Button size="sm" variant="destructive-outline" aria-label={`Use ${theirVersion} of ${item}`} disabled={!data?.some(entry => entry.item === item) || reviewDisabled}
+          onClick={event => openRestore(event.currentTarget, [item])}>Use {theirVersion}</Button>
       </li>)}</ul>}
-      <div className="flex flex-wrap gap-2">{clashes.length > 1 && <Button size="sm" variant="outline" disabled={!canPull || busy} onClick={event => openKeep(event.currentTarget, { items: [], all: true })}>Keep mine for all</Button>}{pullAction('sm')}</div></div></Notice>}
+      <div className="flex flex-wrap gap-2">{clashes.length > 1 && <Button size="sm" variant="outline" disabled={!canPull || busy} onClick={event => openKeep(event.currentTarget, { items: [], all: true })}>Keep my version of all</Button>}{pullAction('sm')}</div></div></Notice>}
     {kept && !!kept.kept?.length && <Notice title="Kept your version" action={<Button variant="ghost" size="sm" onClick={() => setKept(undefined)}>Dismiss</Button>}>
-      Your version of {itemLabels(kept.kept)} is back on top of {kept.pull.state === 'updated' ? `Baseline ${kept.pull.to}` : 'the new Baseline'} as Draft, replacing the other change. Review its diff below (or run <code className="font-mono text-xs">sk1ll diff {kept.kept.join(' ')}</code>), then Commit.</Notice>}
+      Your version of {itemLabels(kept.kept)} is in the Draft, on top of the update. It replaces the other change to {kept.kept.length > 1 ? 'these items' : 'this item'}. Review the diff below, then commit.</Notice>}
     <Panel label="Draft">{(!!backup || data?.length !== 0) && <PanelToolbar>
-      {backup && <><Button variant="outline" disabled={push.pending} onClick={pushNow}>Push</Button>{!blocked && pullAction('default')}</>}
+      {backup && <>{(!unpushed.length || refused) && <Button variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>}{!blocked && pullAction('default')}</>}
       {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || prefill.pending || reviewDisabled} onClick={openCommit}>
         <Pending pending={prefill.pending && !commit}>Commit {items.length > 0 ? `(${items.length})` : ''}</Pending></Button>
       <Button variant="destructive-outline" disabled={!items.length || reviewDisabled}
-        onClick={event => openRestore(event.currentTarget, items)}>Restore {items.length > 0 ? `(${items.length})` : ''}</Button></>}
+        onClick={event => openRestore(event.currentTarget, items)}>Discard changes {items.length > 0 ? `(${items.length})` : ''}</Button></>}
       {!!data?.length && <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button>}
     </PanelToolbar>}
     {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" /></Inset>}
     {prefill.error && !commit && <Inset><ErrorNotice error={prefill.error} title="Could not suggest a commit message" /></Inset>}
     {push.error && <Inset><ErrorNotice error={push.error} title="Push failed" /></Inset>}
     {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={dismissResult}>
-      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{linked && ' Linked Machines get it as soon as they are connected.'}</Notice></Inset>}
+      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{linked && ' Linked Machines apply it as soon as they are connected.'}</Notice></Inset>}
     {unpushed.length > 0 && <Inset><Alert role="status" variant={waiting ? 'warning' : 'default'} className={`px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto] ${waiting ? '' : 'border-info/30 bg-brand-soft'}`}>
       {waiting ? <TriangleAlert /> : <ArrowUpFromLine />}<AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
       <AlertDescription className="col-start-2 min-w-0">{reason && <p className="text-foreground/85 [overflow-wrap:anywhere]">{reason}</p>}
         <ul className="mt-1 flex flex-wrap gap-1" aria-label="Items not backed up">{unpushed.map(item => <li className="max-w-full truncate rounded border bg-background/40 px-1.5 py-0.5 font-mono text-xs text-foreground/85" key={item} title={item}>{itemLabel(item, unpushed)}</li>)}</ul></AlertDescription>
-      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && <Button size="sm" variant={data?.length ? 'outline' : 'default'} disabled={push.pending} onClick={pushNow}>Push now</Button>}</div></Alert></Inset>}
-    {pull?.state === 'updated' && !kept?.kept?.length && <Inset><Notice title="Pull complete">Baseline {pull.to}</Notice></Inset>}
-    {loading && !data && <Loading />}{data?.length === 0 && <Nothing className="rounded-none border-0" icon={Check} title="Draft is clean">This Machine has no Draft changes.</Nothing>}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && <Button size="sm" variant={data?.length ? 'outline' : 'default'} disabled={push.pending} onClick={pushNow}>Push to backup</Button>}</div></Alert></Inset>}
+    {pull?.state === 'updated' && !kept?.kept?.length && <Inset><Notice title="Pull complete">Now at commit <code className="font-mono text-xs">{pull.to}</code></Notice></Inset>}
+    {loading && !data && <Loading />}{data?.length === 0 && <Nothing className="rounded-none border-0" icon={Check} title="No changes">Everything on this Machine is committed.</Nothing>}
     {!!data?.length && <FieldSet className="min-w-0 w-full max-w-full gap-0"><FieldLegend className="sr-only">Draft items</FieldLegend>
       <div ref={list} className="divide-y divide-border">
         <div className="flex items-center gap-3 bg-muted/50 px-3.5 py-2 text-sm">
@@ -285,13 +301,13 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     </FieldSet>}</Panel>
     <Dialog open={!!commit} onOpenChange={open => { if (!open && !committing.pending) closeCommit(); }}>
       <DialogContent className="sm:max-w-2xl" finalFocus={() => { if (!completion.current) return commitTrigger.current; completion.current.focus(); return false; }} busy={committing.pending}
-        onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>Commit to Baseline</DialogTitle>
-        <DialogDescription>{commitReview?.items.length ? `${plural(commitReview.items.length, 'Draft item')} selected. Expand an item to review its diff.${linked ? ' Linked Machines get the commit and apply it.' : ''}` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
+        onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>Commit changes</DialogTitle>
+        <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
         {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled || loading} accept={acceptCommit} />}
         <ErrorNotice error={error} title="Could not read the Draft" />
         <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message"
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
-        {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push after commit</FieldLabel></Field>}
+        {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
         <ErrorNotice error={prefill.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
           <span className="mr-auto hidden self-center text-xs text-muted-foreground sm:inline"><kbd className="rounded border px-1 font-mono text-[10px]">Ctrl Enter</kbd> to commit</span>
           <Button variant="outline" disabled={committing.pending} onClick={closeCommit}>Cancel</Button>
@@ -300,9 +316,9 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     <Dialog open={!!keep} onOpenChange={open => { if (!open && !keeping.pending) setKeep(undefined); }}>
       <DialogContent finalFocus={keepTrigger} busy={keeping.pending}><DialogHeader>
         <DialogTitle className="[overflow-wrap:anywhere]">Keep your version of {keep?.all ? 'every clashing item' : itemLabels(keepItems)}?</DialogTitle>
-        <DialogDescription className="[overflow-wrap:anywhere]">Apply the new Baseline from {incoming}, then put your version of {itemLabels(keepItems)} back on top as a Draft change. The whole file wins: the change from there to {keep?.all || keepItems.length > 1 ? 'these items' : 'this item'} is overwritten in your Draft. Review the diff (or <code className="font-mono text-xs">sk1ll diff</code>) before you Commit.</DialogDescription>
+        <DialogDescription className="[overflow-wrap:anywhere]">This applies the update from {incoming}, then puts your whole version of {itemLabels(keepItems)} back into the Draft. It replaces the change from {incoming} to {keep?.all || keepItems.length > 1 ? 'these items' : 'this item'}. Review the diff before you commit: linked Machines get your version once you do.</DialogDescription>
       </DialogHeader>
-        <ErrorNotice error={keeping.error} title="Keep mine failed" /><DialogFooter>
+        <ErrorNotice error={keeping.error} title="Your version was not kept" /><DialogFooter>
           <Button variant="outline" disabled={keeping.pending} onClick={() => setKeep(undefined)}>Cancel</Button>
           <Button variant="destructive" disabled={keeping.pending} onClick={() => {
             if (keep) void keeping.run(() => api.pullKeep(keep), value => {
@@ -310,19 +326,19 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
               if (value.kept?.length) { setExpanded(previous => [...new Set([...previous, ...value.kept ?? []])]); toast({ title: 'Kept your version' }); }
               else toast(pullToast(value.pull));
             });
-          }}><Pending pending={keeping.pending}>Keep mine</Pending></Button>
+          }}><Pending pending={keeping.pending}>Keep my version</Pending></Button>
         </DialogFooter></DialogContent>
     </Dialog>
     <Dialog open={!!restore} onOpenChange={open => { if (!open && !restoring.pending) setRestore(undefined); }}>
       <DialogContent className="sm:max-w-2xl" finalFocus={restoreTrigger} busy={restoring.pending}><DialogHeader>
-        <DialogTitle>Restore {plural(restoreCount, 'Draft item')}?</DialogTitle>
-        <DialogDescription className="[overflow-wrap:anywhere]">Return {restoreReview && restoreCount ? itemLabels(restoreReview.items) : 'no items'} to Baseline. Your {restoreCount === 1 ? 'version is' : 'versions are'} kept in Recovery, where you can still Adopt {restoreCount === 1 ? 'it' : 'them'}.</DialogDescription>
+        <DialogTitle>Discard changes to {plural(restoreCount, 'item')}?</DialogTitle>
+        <DialogDescription className="[overflow-wrap:anywhere]">{restoreReview && restoreCount ? discardEffect(restoreReview) : 'No selected items remain in Draft.'}</DialogDescription>
       </DialogHeader>
         {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled || loading}
           accept={() => setRestore({ review: confirmReview(restoreReview) })} />}
-        <ErrorNotice error={error} title="Could not read the Draft" /><ErrorNotice error={restoring.error} title="Restore failed" /><DialogFooter>
+        <ErrorNotice error={error} title="Could not read the Draft" /><ErrorNotice error={restoring.error} title="Changes not discarded" /><DialogFooter>
           <Button variant="outline" disabled={restoring.pending} onClick={() => setRestore(undefined)}>Cancel</Button>
-          <Button variant="destructive" disabled={!restoreCount || !!restoreReview?.changes.length || reviewDisabled} onClick={submitRestore}><Pending pending={restoring.pending}>Restore {restoreCount > 0 ? plural(restoreCount, 'item') : ''}</Pending></Button>
+          <Button variant="destructive" disabled={!restoreCount || !!restoreReview?.changes.length || reviewDisabled} onClick={submitRestore}><Pending pending={restoring.pending}>Discard changes</Pending></Button>
         </DialogFooter></DialogContent>
     </Dialog>
   </>;

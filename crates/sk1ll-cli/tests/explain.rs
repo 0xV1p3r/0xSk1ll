@@ -23,7 +23,7 @@ fn text_says_where_an_item_stands_and_what_to_run() {
         "skill:pdf (Item ID pdf-id)\n\n\
          h\n  off: set for this item\n  not placed\n\n\
          t\n  on: the default for a harness without an Assignment\n  conflict, sync leaves it alone: {0} (copy)\n  \
-         ! It was edited by hand in the harness, so sync leaves {0} alone.\n    \
+         ! It was edited by hand in the Harness, so sync leaves {0} alone.\n    \
          Adopt the edit into the repo, or force a sync, which keeps it in recovery.\n    \
          $ sk1ll adopt t skill:pdf\n",
         root.join("t/pdf").display()

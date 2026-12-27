@@ -366,9 +366,16 @@ impl Daemon {
                         }
                         actions.into_iter().map(|(action, _)| action).collect()
                     };
+                    let forced = if remaining.iter().any(|a| a.kind == ActionKind::Conflict) {
+                        let opts = PlanOptions { force: true };
+                        sync::plan_cached(&repo, &harnesses, &snapshot.assignment, opts, &self.hashes).ok()
+                    } else {
+                        None
+                    };
                     for action in remaining.iter().filter(|a| a.kind == ActionKind::Conflict) {
                         if let Ok(views) = &mut conflict_views {
-                            views.push(conflict_view(action));
+                            let overwritable = forced.as_deref().map(|forced| overwritable(forced, action));
+                            views.push(ConflictView { overwritable, ..conflict_view(action) });
                         }
                         for item in conflict_items(action) {
                             let conflict = ConflictRef { item, harness: action.harness.clone() };
@@ -462,8 +469,8 @@ impl Daemon {
             },
         );
         if let Err(e) = saved {
-            outcome.errors.push(format!("saving the daemon state: {e:#}"));
-            self.update(|v| v.last_error = Some(format!("saving the daemon state: {e:#}")));
+            outcome.errors.push(format!("saving the Daemon state: {e:#}"));
+            self.update(|v| v.last_error = Some(format!("saving the Daemon state: {e:#}")));
         }
         for e in &outcome.errors {
             tracing::warn!("{}", crate::auth::redact(e));

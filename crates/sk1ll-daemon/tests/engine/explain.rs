@@ -73,7 +73,7 @@ fn a_machine_explains_its_items_without_writing_even_an_item_id() {
     for (item, harness, status, message) in [
         ("loose", None, 404, "adopt it there with `sk1ll adopt agent loose`"),
         ("nope", None, 404, "no skill or rule `nope`"),
-        ("pdf", Some("nope"), 404, "no harness `nope`"),
+        ("pdf", Some("nope"), 404, "no Harness `nope`"),
         ("skill:", None, 400, ""),
     ] {
         let error = explain(&m, &cfg, item, harness).unwrap_err();

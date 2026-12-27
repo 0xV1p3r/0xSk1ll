@@ -30,7 +30,7 @@ export function InstructionsDialog({ harness, onClose }: { harness: string; onCl
           <p className="break-all font-mono text-xs text-muted-foreground">{file.path}</p>
           <h3 className="font-medium">Rendered file</h3>
           <pre className="max-h-64 overflow-auto rounded-md border bg-card p-3 font-mono text-xs leading-5">{file.next_content}</pre>
-          <h3 className="font-medium">On disk vs next sync</h3>
+          <h3 className="font-medium">On disk vs next update</h3>
           {file.differs ? <DiffView diff={file.diff} label="Instruction diff" className="max-h-64" />
             : <p className="text-muted-foreground">Matches the file on disk.</p>}
         </Tabs.Panel>)}
@@ -40,6 +40,8 @@ export function InstructionsDialog({ harness, onClose }: { harness: string; onCl
 }
 
 const actionKinds = ['create', 'update', 'remove', 'conflict'] as const;
+const actionLabels: Record<(typeof actionKinds)[number], string> = { create: 'Add', update: 'Update', remove: 'Remove', conflict: 'Conflict' };
+const itemKinds: Record<string, string> = { skill: 'Skill', rule: 'Rule', instructions: 'instructions' };
 
 export function SyncDialog({ onClose, changed }: { onClose: () => void; changed: () => void }) {
   const preview = useResource(api.previewSync, 0);
@@ -51,14 +53,14 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
   const { close, ...exit } = useDialogExit(onClose);
   return <Dialog {...exit} onOpenChange={open => { if (!open && !apply.pending) close(); }}>
     <DialogContent busy={apply.pending} className="sm:max-w-2xl">
-      <DialogHeader><DialogTitle>Sync now</DialogTitle>
-        <DialogDescription>Review the changes before syncing. Resolve any remaining conflicts in Conflicts.</DialogDescription></DialogHeader>
+      <DialogHeader><DialogTitle>Update Harnesses</DialogTitle>
+        <DialogDescription>Writes your Skills and Rules into this Machine's Harnesses. It doesn't contact linked Machines or the backup.</DialogDescription></DialogHeader>
       <ErrorNotice error={preview.error} />
       {preview.error && <Button variant="outline" size="sm" className="justify-self-start" aria-disabled={preview.loading} onClick={() => { if (!preview.loading) void preview.refresh(); }}><Pending pending={preview.loading}>Preview again</Pending></Button>}
       {preview.loading && <Loading rows={2} />}
       {replanned && <p role="status">{changedPlacement
-        ? `${completed} ${completed === 1 ? 'change was' : 'changes were'} applied, then ${changedPlacement.name} changed — review the remaining plan.`
-        : 'The sync plan changed. Review the new plan before applying.'}</p>}
+        ? `${completed} ${completed === 1 ? 'change was' : 'changes were'} applied, then ${changedPlacement.name} changed. Review what is left.`
+        : 'Something changed since this list was made. Review the new list before you apply it.'}</p>}
       {!!preview.data?.errors?.length && <ul aria-label="Placement errors" className="text-destructive">
         {preview.data.errors.map((error, index) => <li key={index}>{error}</li>)}
       </ul>}
@@ -67,18 +69,18 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
           {actionKinds.map(kind => {
             const count = actions.filter(action => action.kind === kind).length;
             return <div key={kind} className="rounded-md border p-2">
-              <dt className="capitalize text-muted-foreground">{kind}</dt>
+              <dt className="text-muted-foreground">{actionLabels[kind]}</dt>
               <dd className={cn('font-medium tabular-nums', !count ? 'text-muted-foreground' : kind === 'conflict' ? 'text-warning-foreground' : kind === 'remove' && 'text-destructive-foreground')}>{count}</dd>
             </div>;
           })}
         </dl>
         {actions.length ? <ul className="max-h-72 divide-y overflow-auto rounded-md border">
           {actions.map(action => <li key={JSON.stringify([action.harness, action.item, action.dest])} className="space-y-1 p-3">
-            <p><span className="capitalize font-medium">{action.kind}</span> {action.item} {action.name} in {action.harness}</p>
+            <p><span className="font-medium">{actionLabels[action.kind]}</span> {itemKinds[action.item]} {action.name} in {action.harness}</p>
             <p className="break-all font-mono text-xs text-muted-foreground">{action.dest}</p>
-            {action.kind === 'conflict' && <p className="text-muted-foreground">Review in Conflicts.</p>}
+            {action.kind === 'conflict' && <p className="text-muted-foreground">Left as it is. Choose a version in Conflicts.</p>}
           </li>)}
-        </ul> : <p>No changes to sync.</p>}
+        </ul> : <p>Every Harness is up to date.</p>}
       </>}
       <DialogFooter>
         <Button variant="outline" disabled={apply.pending} onClick={close}>Cancel</Button>
@@ -93,10 +95,10 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
                 return;
               }
               toast(result.errors?.length
-                ? { title: 'Sync completed with errors', description: result.errors.join('\n'), tone: 'destructive' }
-                : { title: 'Sync complete', description: result.conflicts.length ? `${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict' : 'conflicts'} remaining.` : undefined });
+                ? { title: 'Harnesses updated with errors', description: result.errors.join('\n'), tone: 'destructive' }
+                : { title: 'Harnesses updated', description: result.conflicts.length ? `${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict' : 'conflicts'} remaining.` : undefined });
             } catch (error) {
-              toast({ title: 'Sync failed', description: errorMessage(error), tone: 'destructive' });
+              toast({ title: 'Harnesses not updated', description: errorMessage(error), tone: 'destructive' });
               return;
             }
             changed();

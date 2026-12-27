@@ -87,7 +87,7 @@ export function FilterBar({ filters, change, tags, harnesses, withDiagnostics, c
     {tags.length > 0 && choice('skill-tag', 'Tag', 'All tags', filters.tag, tags, tag => change({ tag }))}
     {harnesses.length > 0 && choice('skill-harness', 'Harness', 'All Harnesses', filters.harness, harnesses, harness => change({ harness }))}
     {(withDiagnostics > 0 || filters.diagnostics) && <Button variant="outline" aria-pressed={filters.diagnostics} className="aria-pressed:border-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-      title={`${plural(withDiagnostics, 'item')} with diagnostics`} onClick={() => change({ diagnostics: !filters.diagnostics })}>Has diagnostics</Button>}
+      title={`${plural(withDiagnostics, 'item')} with findings`} onClick={() => change({ diagnostics: !filters.diagnostics })}>Has findings</Button>}
     {isFiltered(filters) && <Button variant="link" className="px-1" onClick={clear}>Clear filters</Button>}
   </>;
 }

@@ -28,7 +28,7 @@ impl Snapshot {
     /// What readers see before the first reconcile.
     pub(super) fn initial() -> Arc<Self> {
         fn pending<T>() -> Part<T> {
-            Err(Error::Unavailable("the daemon has not read the repo yet; try again".into()))
+            Err(Error::Unavailable("the Daemon has not read the repo yet; try again".into()))
         }
         Arc::new(Self { generation: 0, draft: pending(), items: pending(), conflicts: pending(), recovered: pending() })
     }

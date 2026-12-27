@@ -113,7 +113,7 @@ impl ItemRef {
         match (found.next(), found.next()) {
             (Some(item), None) => Ok(item.clone()),
             (Some(a), Some(b)) => Err(Error::Invalid(format!("`{input}` is ambiguous ({a}, {b}); use kind:name"))),
-            (None, _) => Err(Error::Invalid(format!("`{input}` is not in the draft (see `sk1ll draft`)"))),
+            (None, _) => Err(Error::Invalid(format!("`{input}` is not in the Draft (see `sk1ll draft`)"))),
         }
     }
 }
@@ -258,7 +258,7 @@ impl Repo {
         let mut paths = Vec::new();
         for path in &selected[0].paths {
             match self.nested_repo(std::slice::from_ref(path))? {
-                Some(nested) => out.push_str(&format!("{nested}, so its files aren't part of the draft\n")),
+                Some(nested) => out.push_str(&format!("{nested}, so its files aren't part of the Draft\n")),
                 None => paths.push(path),
             }
         }
@@ -401,7 +401,7 @@ impl Repo {
         if let Some(h) = &st.head
             && self.git()?.args(["rev-parse", &format!("{h}^{{tree}}")]).text()? == tree
         {
-            return Err(Error::Invalid("nothing to commit: those items already match the baseline".into()));
+            return Err(Error::Invalid("nothing to commit: those items already match the last commit".into()));
         }
         // What no Machine could use is never committed.
         // An Import's Item ID is the manifest's: it counts only with the manifest.
@@ -411,7 +411,7 @@ impl Repo {
         };
         if let Some(reason) = crate::baseline_check::check_tree(self.root(), &tree, committed)? {
             return Err(Error::Invalid(format!(
-                "can't commit {}: no Machine could use a baseline like that: {reason}",
+                "can't commit {}: no Machine could use a commit like that: {reason}",
                 items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
             )));
         }
@@ -512,7 +512,7 @@ impl Repo {
         self.refuse_nested_repos(&selected, "restored")?;
         if selected.iter().any(|d| d.item == ItemRef::Manifest) && !st.head_paths.contains(Path::new(MANIFEST_FILE)) {
             return Err(Error::Invalid(format!(
-                "there is no baseline to restore the manifest to; commit it first (it would delete {MANIFEST_FILE})"
+                "there is no commit to restore the manifest from yet; commit it first (it would delete {MANIFEST_FILE})"
             )));
         }
         self.check_id_transitions(st.head.as_deref(), items, "restore")?;
@@ -806,7 +806,7 @@ impl Repo {
                 let manifest = !selected.contains(&ItemRef::Manifest);
                 claims_at_only(self.root(), head, |path| !replaced(path), manifest).map_err(|e| {
                     Error::Invalid(format!(
-                        "can't {operation}: the baseline has Item ID metadata that can't be read ({e}). Fix it and \
+                        "can't {operation}: the last commit has Item ID metadata that can't be read ({e}). Fix it and \
                          {operation} it together with these items"
                     ))
                 })?
@@ -1433,7 +1433,7 @@ fn pick(draft: &[DraftItem], items: &[ItemRef]) -> Result<Vec<DraftItem>> {
         match draft.iter().find(|d| d.item == *item) {
             Some(d) if !selected.contains(d) => selected.push(d.clone()),
             Some(_) => {}
-            None => return Err(Error::Invalid(format!("`{item}` is not in the draft"))),
+            None => return Err(Error::Invalid(format!("`{item}` is not in the Draft"))),
         }
     }
     Ok(selected)

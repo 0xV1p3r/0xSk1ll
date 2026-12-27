@@ -48,7 +48,7 @@ impl EngineLock {
     pub fn acquire(root: &Path) -> Result<Self> {
         Self::try_acquire(root)?.ok_or_else(|| {
             Error::Invalid(format!(
-                "another sk1ll process (usually the daemon) is managing {}; run this through the daemon",
+                "another sk1ll process (usually the Daemon) is managing {}; run this through the Daemon",
                 root.display()
             ))
         })

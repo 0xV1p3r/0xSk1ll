@@ -112,7 +112,7 @@ impl Repo {
             taken.extend(new);
             if taken.is_empty() && !missing.is_empty() {
                 return Err(Error::Invalid(format!(
-                    "git couldn't write the baseline's {}: {}. Your version is in recovery (see `sk1ll recover list`); \
+                    "git couldn't write the last commit's {}: {}. Your version is in recovery (see `sk1ll recover list`); \
                      restore again to finish",
                     names(&missing),
                     String::from_utf8_lossy(&out.stderr).trim()

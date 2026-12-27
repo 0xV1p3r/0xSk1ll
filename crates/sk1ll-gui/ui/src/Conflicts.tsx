@@ -13,14 +13,15 @@ import { plural } from './model';
 import { reverseUnified } from './textDiff';
 import { Details, DiffView, ErrorNotice, Loading, Nothing, Notice, Pending, SectionTitle, When } from './shared';
 import type { ConflictView, DiffView as DiffResponse, RecoveryState } from './types';
+import { forApp } from './wording';
 
 type Adopted = { name: string; item?: string };
 
 // The Daemon's diff turns the Harness content into the Draft's. Here the other content is what's new: green, against the Draft in red.
-function ConflictDiff({ diff: { data, error, loading }, displaced, adoptable }: { diff: Resource<DiffResponse>; displaced: boolean; adoptable: boolean }) {
+function ConflictDiff({ diff: { data, error, loading }, displaced }: { diff: Resource<DiffResponse>; displaced: boolean }) {
   return <div className="mt-1.5 flex flex-col gap-1.5"><div className="text-xs">
-    <p className="text-success-foreground">+ {displaced ? 'Recovered content' : 'Harness edit'}{adoptable && ' (Adopt keeps this)'}</p>
-    <p className="text-destructive-foreground">− Draft ({displaced ? 'Discard' : 'Overwrite'} keeps this)</p></div>
+    <p className="text-success-foreground">+ {displaced ? 'Recovered copy' : 'Harness version'}</p>
+    <p className="text-destructive-foreground">− Draft version</p></div>
     <ErrorNotice error={error} title="Could not read the diff" />{loading && !data && <Loading rows={2} />}
     {data?.target && <p className="text-xs break-all">Draft destination <code className="font-mono">{data.target}</code></p>}
     {data && <DiffView diff={reverseUnified(data.diff)} label="Conflict diff" />}</div>;
@@ -63,12 +64,12 @@ function itemAt(path: string): string | undefined {
   const rule = /(?:^|[/\\])instructions[/\\]([^/\\]+)\.md$/.exec(path), skill = /(?:^|[/\\])(?:personal|imported)[/\\]([^/\\]+)[/\\]?$/.exec(path);
   return rule ? `rule:${rule[1]}` : skill ? `skill:${skill[1]}` : undefined;
 }
-const STATE_LABEL: Record<RecoveryState, string> = { unchanged: 'Unchanged', changed: 'Changed', overwritten: 'Overwritten' };
+const STATE_LABEL: Record<RecoveryState, string> = { unchanged: 'Automatic copy', changed: 'Needs a decision', overwritten: 'Your replaced edit' };
 const STATE_BADGE = { unchanged: 'secondary', changed: 'warning', overwritten: 'info' } as const satisfies Record<RecoveryState, string>;
 const STATE_NOTE: Record<RecoveryState, string> = {
-  overwritten: 'Overwritten: your edit is kept here. Adopt it to bring it back into the Draft, or Discard it once you no longer need it.',
-  changed: 'It holds a change no other copy may have. Adopt it, or Discard it once you no longer need it.',
-  unchanged: 'Unchanged since sk1ll set it aside. A routine copy is removed on its own after a while.',
+  overwritten: 'You chose to replace or discard this edit. The copy stays until you bring it back or delete it.',
+  changed: 'This may be the only copy of a change. Bring it back into the Draft, or delete it if you no longer need it.',
+  unchanged: 'sk1ll kept this when it replaced the file. It may be deleted automatically after 10 minutes.',
 };
 // A Daemon older than `state` sends only the flags it is made from.
 const stateOf = (entry: ConflictView): RecoveryState => entry.state ?? (entry.overwritten ? 'overwritten' : entry.changed ? 'changed' : 'unchanged');
@@ -85,9 +86,10 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
   const load = useCallback(() => api.conflictDiff(displaced ? { id: entry.id! } : { harness, name, kind: kind! }), [entry.id, harness, name, kind, displaced]);
   // Read only while it matters, also behind a closed diff once a dialog asks about it.
   const diff = useResource(load, revision, undefined, open || deciding);
-  const view = <ConflictDiff diff={diff} displaced={displaced} adoptable={entry.adoptable} />;
+  // sk1ll never replaces what it didn't put there. Such a rule file can still go into the Draft; a skill can't.
+  const overwritable = entry.overwritable !== false, canAdopt = entry.adoptable && (displaced || overwritable || kind === 'rule');
+  const view = <ConflictDiff diff={diff} displaced={displaced} />;
   const attention = !displaced || state === 'changed';
-  const canAdopt = entry.adoptable;
   return <Card size="default" className="relative border pt-0 ring-0">
     {attention && <span aria-hidden className="absolute inset-y-0 left-0 w-1 bg-warning" />}
     <CardHeader className="border-b border-border bg-muted/40 py-3">
@@ -98,38 +100,39 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
       {!displaced && typeof entry.detected_at === 'number' && <p className="text-xs text-muted-foreground">Edited <When seconds={entry.detected_at} /></p>}
     </CardHeader>
     <CardContent className="flex flex-col gap-2">
-      {entry.reason && <p>{entry.reason}</p>}
+      {entry.reason && <p>{forApp(entry.reason)}</p>}
       {displaced && <p className="text-xs text-muted-foreground">{STATE_NOTE[state]}</p>}
       {(entry.path || entry.displaced_at !== undefined) && <Details className="text-xs" rows={[
-        ...entry.path ? [['Recovery path', <code className="font-mono break-all">{entry.path}</code>] as [string, ReactNode]] : [],
-        ...entry.displaced_at !== undefined ? [['Recovered', <When seconds={entry.displaced_at} />] as [string, ReactNode]] : [],
+        ...entry.path ? [['Kept at', <code className="font-mono break-all">{entry.path}</code>] as [string, ReactNode]] : [],
+        ...entry.displaced_at !== undefined ? [['Kept since', <When seconds={entry.displaced_at} />] as [string, ReactNode]] : [],
       ]} />}
       <Collapsible open={open} onOpenChange={setOpen}><CollapsibleTrigger render={<Button variant="ghost" className="group/diff" aria-label={`${open ? 'Hide' : 'Show'} diff for ${entry.name} in ${entry.harness}`} />}><ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />{open ? 'Hide diff' : 'Show diff'}</CollapsibleTrigger><CollapsibleContent>{open && view}</CollapsibleContent></Collapsible>
-      {!entry.adoptable && <p className="text-xs text-muted-foreground">{displaced
-        ? 'sk1ll can\'t tell which item this came from, so it can\'t be adopted. Copy what you need from the recovery path by hand.'
-        : 'This Harness combines Rules in one file. Move its edits into the Draft by hand before Overwrite.'}</p>}
+      {!canAdopt && (displaced || overwritable) && <p className="text-xs text-muted-foreground">{displaced
+        ? 'sk1ll can\'t tell which item this came from, so it can\'t bring it back. Copy what you need from the path above by hand.'
+        : 'This Harness combines Rules in one file, so its version can\'t be kept from here. Copy the edits you want into the Rules in the Library first.'}</p>}
+      {!displaced && !overwritable && <p className="text-xs text-muted-foreground">sk1ll didn't put this here, so it won't replace it. To use the Draft version, move or rename what is at this path.</p>}
     </CardContent>
     <CardFooter className="flex-wrap gap-2 border-t">
-      {canAdopt && <Decision label="Adopt" variant="default" triggerVariant="outline" confirmLabel="Adopt into Draft" ariaLabel={`Adopt ${entry.name} from ${entry.harness}`}
-        disabled={!entry.adoptable || (displaced && !entry.id)} failure="Adopt failed" diff={{ data: diff.data, view }} onOpenChange={setDeciding}
-        title={`Adopt ${entry.name} into the Draft?`}
-        description={<>{displaced ? 'The recovered content' : `The ${entry.harness} Harness edit`} at <code className="font-mono break-all">{displaced ? entry.path ?? entry.dest : entry.dest}</code> replaces
-          this item in this Machine's Draft. Any existing Draft changes to {entry.items.length ? itemLabels(entry.items) : entry.name} are overwritten.</>}
+      {canAdopt && <Decision label={displaced ? 'Bring back into Draft' : 'Keep Harness version'} variant="default" triggerVariant="outline" ariaLabel={displaced ? `Bring back ${entry.name} from ${entry.harness}` : `Keep Harness version of ${entry.name} in ${entry.harness}`}
+        disabled={displaced && !entry.id} failure={displaced ? 'Not brought back' : 'Harness version not kept'} diff={{ data: diff.data, view }} onOpenChange={setDeciding}
+        title={displaced ? `Bring ${entry.name} back into the Draft?` : `Keep the version of ${entry.name} from ${entry.harness}?`}
+        description={<>{displaced ? 'The copy' : `The ${entry.harness} version`} at <code className="font-mono break-all">{displaced ? entry.path ?? entry.dest : entry.dest}</code> replaces
+          {entry.items.length ? itemLabels(entry.items) : entry.name} in this Machine's Draft, and goes into every Harness where it is on. If the item has uncommitted changes, they are kept as a copy in Recovered content.</>}
         action={async () => {
           const path = displaced ? await api.adoptDisplaced(entry.id!) : undefined;
           if (!displaced) await api.adopt(target);
           const name = path?.split(/[/\\]/).at(-1) ?? entry.name;
-          return () => { adopted({ name, item: (path && itemAt(path)) ?? entry.item ?? entry.items[0] }); toast({ title: `${name} adopted into Draft`, description: path }); };
+          return () => { adopted({ name, item: (path && itemAt(path)) ?? entry.item ?? entry.items[0] }); toast({ title: displaced ? `${name} is back in the Draft` : `Harness version of ${name} is in the Draft`, description: path }); };
         }} done={changed} />}
-      <Decision label={displaced ? 'Discard' : 'Overwrite'} variant="destructive" triggerVariant="destructive-outline" failure={displaced ? 'Discard failed' : 'Overwrite failed'}
+      {(displaced || overwritable) && <Decision label={displaced ? 'Delete copy' : 'Use Draft version'} variant="destructive" triggerVariant="destructive-outline" failure={displaced ? 'Copy not deleted' : 'Harness version not replaced'}
         diff={displaced ? undefined : { data: diff.data, view }} onOpenChange={displaced ? undefined : setDeciding}
-        ariaLabel={`${displaced ? 'Discard' : 'Overwrite'} ${entry.name} in ${entry.harness}`} title={`${displaced ? 'Discard' : 'Overwrite'} ${entry.name} in ${entry.harness}?`}
-        description={displaced ? <>Permanently remove recovered content for {entry.name} from {entry.harness} at <code className="font-mono break-all">{entry.path ?? entry.dest}</code>. The Draft is unchanged.</>
-          : <>Replace {entry.name} in {entry.harness} at <code className="font-mono break-all">{entry.dest}</code> with the content in this Machine's Draft and Baseline. Your Harness edit moves to Recovered content, where you can still Adopt it.</>}
+        ariaLabel={displaced ? `Delete copy of ${entry.name} from ${entry.harness}` : `Use Draft version of ${entry.name} in ${entry.harness}`} title={displaced ? `Delete the copy of ${entry.name}?` : `Use the Draft version of ${entry.name} in ${entry.harness}?`}
+        description={displaced ? <>This can't be undone. It deletes the copy kept at <code className="font-mono break-all">{entry.path ?? entry.dest}</code>; the Draft and your Harnesses stay as they are.</>
+          : <>This replaces the edit at <code className="font-mono break-all">{entry.dest}</code> with the version in this Machine's Draft. A copy of the edit is kept under Recovered content.</>}
         action={async () => {
           await (displaced ? api.discardDisplaced(entry.id!) : api.overwrite(target));
-          return () => { toast({ title: `${entry.name} ${displaced ? 'discarded' : 'overwritten'}`, description: displaced ? undefined : 'Your edit is kept in Recovered content.' }); };
-        }} done={changed} disabled={displaced && !entry.id} />
+          return () => { toast(displaced ? { title: `Copy of ${entry.name} deleted` } : { title: `${entry.harness} has the Draft version of ${entry.name}`, description: 'A copy of the edit is kept under Recovered content.' }); };
+        }} done={changed} disabled={displaced && !entry.id} />}
     </CardFooter>
   </Card>;
 }
@@ -137,15 +140,15 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
 function DiscardAll({ entries, changed }: { entries: ConflictView[]; changed: () => void }) {
   const [listed, setListed] = useState(entries);
   const undecided = listed.filter(entry => stateOf(entry) === 'changed').length;
-  return <Decision label="Discard all" ariaLabel="Discard all recovered content" variant="destructive" triggerVariant="destructive-outline" failure="Discard failed" disabled={false}
-    title={`Discard ${plural(listed.length, 'recovered entry', 'recovered entries')}?`} onOpenChange={open => { if (open) setListed(entries); }}
-    description={<>Permanently remove everything listed under Recovered content. The Draft is unchanged.{undecided > 0
-      && <> <strong>{undecided === 1 ? '1 entry holds a change' : `${undecided} entries hold changes`} no other copy may have.</strong></>}</>}
+  return <Decision label="Delete all copies" ariaLabel="Delete all recovered copies" variant="destructive" triggerVariant="destructive-outline" failure="Copies not deleted" disabled={false}
+    title={`Delete ${plural(listed.length, 'copy', 'copies')}?`} onOpenChange={open => { if (open) setListed(entries); }}
+    description={<>This can't be undone. It deletes everything listed under Recovered content; the Draft and your Harnesses stay as they are.{undecided > 0
+      && <> <strong>{undecided === 1 ? '1 of them may be the only copy of a change' : `${undecided} of them may be the only copies of a change`}.</strong></>}</>}
     action={async () => {
       const { left } = await api.discardRecovered({ ids: listed.flatMap(entry => entry.id ?? []) });
       return () => left.length
-        ? toast({ title: `${plural(left.length, 'entry', 'entries')} not discarded`, description: [...new Set(left.map(entry => entry.error))].join('\n'), tone: 'warning' })
-        : toast({ title: 'Recovered content discarded' });
+        ? toast({ title: `${plural(left.length, 'copy', 'copies')} not deleted`, description: [...new Set(left.map(entry => entry.error))].join('\n'), tone: 'warning' })
+        : toast({ title: 'Copies deleted' });
     }} done={changed} />;
 }
 function Section({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) {
@@ -153,7 +156,7 @@ function Section({ title, description, action, children }: { title: string; desc
     <p className="text-sm text-muted-foreground">{description}</p></div>{action && <div className="shrink-0">{action}</div>}</div>{children}</section>;
 }
 export function InDraft({ name, item, reviewDraft }: { name?: string; item?: string; reviewDraft: (item?: string) => void }) {
-  return name ? <Notice title={`${name} is in the Draft`}>Review it in the Draft, then Commit it to the Baseline.
+  return name ? <Notice title={`${name} is in the Draft`}>Review it, then commit.
     <div><Button variant="outline" size="default" onClick={() => reviewDraft(item)}>Review Draft</Button></div></Notice> : null;
 }
 export function Conflicts({ revision, changed, reviewDraft }: { revision: number; changed: () => void; reviewDraft: (item?: string) => void }) {
@@ -166,11 +169,11 @@ export function Conflicts({ revision, changed, reviewDraft }: { revision: number
     <InDraft {...adopted} reviewDraft={reviewDraft} />
     <ErrorNotice error={conflicts.error} /><ErrorNotice error={displaced.error} />
     {!ready && <Loading rows={2} />}
-    {ready && conflicts.data?.length === 0 && displaced.data?.length === 0 && <Nothing icon={Check} title="No Conflicts">Every Harness matches this Machine's Draft.</Nothing>}
-    {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="Adopt copies a Harness edit into the Draft. Overwrite replaces it with the Draft.">
+    {ready && conflicts.data?.length === 0 && displaced.data?.length === 0 && <Nothing icon={Check} title="No Conflicts">Every Harness has what this Machine's Draft says.</Nothing>}
+    {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="These were changed outside sk1ll, so it left them alone. Choose which version to keep.">
       {conflicts.data.map(entry => <Conflict key={`${entry.harness}/${entry.name}/${entry.dest}`} entry={entry} revision={revision} expanded={total <= 3} displaced={false} changed={changed} adopted={setAdopted} />)}
     </Section>}
-    {ready && !!displaced.data?.length && <Section title="Recovered content" description="Content saved when a Harness file was replaced or a Draft item was restored. Changed content needs your decision; an edit you overwrote or restored waits here until you adopt or discard it. Adopt copies it into the Draft. Discard permanently removes the saved content."
+    {ready && !!displaced.data?.length && <Section title="Recovered content" description="Copies sk1ll kept when it replaced a file or you discarded changes. Bring one back into the Draft, or delete it for good."
       action={displaced.data.length > 1 && <DiscardAll entries={displaced.data} changed={changed} />}>
       {displaced.data.map(entry => <Conflict key={entry.id} entry={entry} revision={revision} expanded={total <= 3} displaced changed={changed} adopted={setAdopted} />)}
     </Section>}

@@ -7,9 +7,10 @@ import { Action, ErrorNotice, Loading, When } from './shared';
 import { shortSha, splitItem } from './model';
 import { membersOf, type Member } from './machines';
 import type { ContentEntry, Explanation, HarnessExplanation, PeersView, PlacementState, StatusView } from './types';
+import { forApp } from './wording';
 
 const placements: Record<PlacementState, { label: string; tone: 'success' | 'info' | 'warning' | 'secondary' | 'outline' }> = {
-  placed: { label: 'Placed', tone: 'success' }, pending: { label: 'Placed at next sync', tone: 'info' }, pending_removal: { label: 'Removed at next sync', tone: 'info' },
+  placed: { label: 'Placed', tone: 'success' }, pending: { label: 'About to be added', tone: 'info' }, pending_removal: { label: 'About to be removed', tone: 'info' },
   conflict: { label: 'Conflict', tone: 'warning' }, not_placed: { label: 'Not placed', tone: 'secondary' }, unknown: { label: 'Unknown', tone: 'outline' },
 };
 function settingReason({ source }: HarnessExplanation['setting'], rule: boolean) {
@@ -31,7 +32,7 @@ function HarnessRow({ value, rule }: { value: HarnessExplanation; rule: boolean 
         {value.placement.mode && <span className="text-muted-foreground">{value.placement.mode}</span>}</div>
     </div>
     {value.issues.length > 0 && <ul aria-label={`Issues in ${value.harness}`} className="flex flex-col gap-2 border-l-2 border-warning/60 pl-2.5">{value.issues.map((issue, i) => <li key={i} className="flex flex-col gap-1">
-      <p>{issue.message}{issue.action && <span className="text-muted-foreground"> {issue.action}</span>}</p>
+      <p>{forApp(issue.message)}{issue.action && <span className="text-muted-foreground"> {forApp(issue.action)}</span>}</p>
       {issue.command && <div className="flex flex-wrap items-center gap-2"><code className="rounded-md border bg-muted px-2 py-1 font-mono break-all select-all">{issue.command}</code>
         <Action size="xs" label="Copy" ariaLabel={`Copy command ${issue.command}`} doneLabel="Copied" action={() => navigator.clipboard.writeText(issue.command!)} /></div>}
     </li>)}</ul>}
@@ -66,11 +67,11 @@ function MachineReportRow({ entry, row, baseline }: { entry: ContentEntry; row: 
   const empty = !report ? 'Unknown · No report yet' : report.inventory_complete !== true ? 'Unknown · Report incomplete' : unknown ? 'Unknown'
     : !match ? old ? 'Not in its last report' : 'Not in repo' : old ? 'None in its last report' : 'None';
   const advice = local ? '' : old ? 'It updates its report once it is connected.'
-    : !report ? 'It reports once its Daemon has synced.'
+    : !report ? 'It reports once its Daemon has updated its Harnesses.'
     : !report.inventory_complete ? 'Check the Daemon on this Machine; it could not read every placement.'
-    : clashes ? 'An update is Blocked there. Keep or restore its Draft of this item on that Machine.'
+    : clashes ? 'An update is blocked there. On that Machine, choose which version of this item to keep.'
     : conflicts.length ? 'Resolve the Conflict on that Machine.'
-    : report.blocked ? 'An update is Blocked there. Resolve its Draft on that Machine first.' : '';
+    : report.blocked ? 'An update is blocked there. Open Draft on that Machine to continue it.' : '';
   return <li aria-label={row.name} className="flex flex-col gap-1 px-3 py-2 [overflow-wrap:anywhere]">
     <div className={reportColumns}>
       <div className="min-w-0"><span className="font-medium">{row.name}</span>
@@ -78,7 +79,7 @@ function MachineReportRow({ entry, row, baseline }: { entry: ContentEntry; row: 
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
         {match && match.item !== entry.item && <span title={`Named ${splitItem(match.item).name} there`}>as {splitItem(match.item).name}</span>}
         {report?.baseline ? <code title={report.baseline} className="text-muted-foreground">{shortSha(report.baseline)}</code> : <span className="text-muted-foreground">—</span>}
-        {differs && <Badge variant="info" title="On another Baseline than this Machine">Other Baseline</Badge>}
+        {differs && <Badge variant="info" title="It is on another commit than this Machine">Different commit</Badge>}
         {match && report?.drafts.includes(match.item) && <Badge variant="drafting">Draft</Badge>}
         {local && match && report?.unpushed.includes(match.item) && <Badge variant="info">Not backed up</Badge>}
         {clashes && <Badge variant="warning">Blocked</Badge>}
@@ -102,7 +103,7 @@ export function Usage({ entry, item, missing, status, peers, revision }: { entry
   const [self, ...others] = membersOf(status, peers.data);
   const read = [self, ...others].map(row => readReport(entry, row));
   const placed = read.filter(({ match }) => match?.placed_in?.length).length, unknown = read.filter(value => value.unknown).length;
-  const summary = unknown ? `${placed} confirmed · ${unknown} unknown at last sync` : `Placed on ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'} at last sync`;
+  const summary = unknown ? `On ${placed} of ${read.length} Machines · ${unknown} unknown` : `On ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'}`;
   const row = (value: Member) => <MachineReportRow key={value.key} entry={entry} row={value} baseline={status.report.baseline} />;
   return <details open={open} className="shrink-0 rounded-lg border text-xs">
     <summary onClick={event => { event.preventDefault(); setOpen(!open); }} className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">

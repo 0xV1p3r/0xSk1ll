@@ -12,19 +12,19 @@ it('shows each linked Machine as it is, or as it last was, and lets one change t
   expect(screen.getByRole('status', { name: '2 of 3 Machines connected' })).toBeTruthy();
   expect(nav().getByLabelText('1 linked Machine to look at')).toBeTruthy();
   expect(machine('laptop').getByText('Connected')).toBeTruthy();
-  expect(machine('laptop').getByText(/Lacks commits of this Machine's/)).toBeTruthy();
-  expect(machine('build-box').getByText(/Blocked on deploy/)).toBeTruthy();
+  expect(machine('laptop').getByText(/Missing commits from this Machine/)).toBeTruthy();
+  expect(machine('build-box').getByText(/Update blocked by deploy/)).toBeTruthy();
   expect(machine('ci-runner').getByText('Offline')).toBeTruthy();
   expect(machine('ci-runner').getByText(/Last seen/).textContent).toMatch(/shown as it was then/);
   expect(machine('ci-runner').getByText(/No route to host/)).toBeTruthy();
 
-  const permission = machine('build-box').getByRole('checkbox', { name: "Let build-box change this Machine's Assignment" });
+  const permission = machine('build-box').getByRole('checkbox', { name: "Let build-box choose which Skills and Rules this Machine's Harnesses get" });
   expect(checked(permission)).toBe(false);
   await user.click(permission);
   await waitFor(() => expect(checked(permission)).toBe(true));
   expect(daemon.sent('let_peer_manage')).toEqual([{ id: 'peer-build-box', allow: true }]);
 
-  await user.click(machine('ci-runner').getByRole('button', { name: 'Remove ci-runner' }));
+  await user.click(machine('ci-runner').getByRole('button', { name: 'End link to ci-runner' }));
   const confirm = await dialog('End the link to ci-runner?');
   expect(confirm.getByText(/SSH access isn't touched/)).toBeTruthy();
   await user.click(confirm.getByRole('button', { name: 'End link' }));
@@ -162,7 +162,7 @@ it('shows which destination is in use, and changes their order or takes one away
   const list = () => within(machine('laptop').getByRole('list', { name: 'Destinations of laptop' })).getAllByRole('listitem');
   expect(list().map(row => !!within(row).queryByText('In use'))).toEqual([false, true]);
   expect(within(list()[0]).getByText(/No route to host/)).toBeTruthy();
-  await user.click(machine('laptop').getByRole('button', { name: 'Prefer dev@laptop.tail1234.ts.net' }));
+  await user.click(machine('laptop').getByRole('button', { name: 'Try dev@laptop.tail1234.ts.net first' }));
   await waitFor(() => expect(within(list()[0]).getByText('In use')).toBeTruthy());
   await user.click(machine('laptop').getByRole('button', { name: 'Remove dev@laptop.lan' }));
   await waitFor(() => expect(list()).toHaveLength(1));
@@ -215,40 +215,40 @@ it('tells of a Machine that asks to be linked on every screen, and links it once
   expect(screen.queryByText('482 913')).toBeNull();
 });
 
-it('integrates a history that went apart: every file both sides changed is settled first, and again if a side moves on', async () => {
+it('merges a history that diverged: every file both sides changed is decided first, and again if a side moves on', async () => {
   const { daemon, user } = launch('diverged');
   daemon.merge.draft_clashes = ['rule:style'];
-  await user.click(await screen.findByRole('button', { name: 'Review both sides: laptop' }));
-  let review = await dialog('Integrate laptop');
+  await user.click(await screen.findByRole('button', { name: 'Review and merge: laptop' }));
+  let review = await dialog('Merge changes from laptop');
   expect(await review.findByText('Add a rollback step')).toBeTruthy();
-  const commit = () => review.getByRole('button', { name: 'Commit both together' });
+  const commit = () => review.getByRole('button', { name: 'Merge and commit' });
   // The Draft comes first: the merge would change what it changes.
-  expect(review.getByText(/Commit or Restore style first/)).toBeTruthy();
+  expect(review.getByText(/Commit or discard your changes to style first/)).toBeTruthy();
   await user.click(review.getByRole('button', { name: 'This Machine' }));
   expect(isDisabled(commit())).toBe(true);
   await user.click(review.getByRole('button', { name: 'Review Draft' }));
   await heading('Draft');
   daemon.merge.draft_clashes = [];
 
-  await user.click(await screen.findByRole('button', { name: 'Review both sides: laptop' }));
-  review = await dialog('Integrate laptop');
-  expect(await review.findByText('1 file to settle')).toBeTruthy();
+  await user.click(await screen.findByRole('button', { name: 'Review and merge: laptop' }));
+  review = await dialog('Merge changes from laptop');
+  expect(await review.findByText('1 file left to decide')).toBeTruthy();
   await user.click(review.getByRole('button', { name: 'Edit' }));
   const text = review.getByLabelText('Merged text');
-  expect(review.getByText('Conflict markers are left in the text.')).toBeTruthy();
+  expect(review.getByText(/mark where the versions differ/)).toBeTruthy();
   expect(isDisabled(commit())).toBe(true);
   await user.clear(text); await user.type(text, 'Both.');
   // The other side moved on meanwhile, in the same file.
   Object.assign(daemon.merge, { theirs: 'ffee' }); daemon.merge.overlaps[0].theirs = 'Newer.\n';
   await user.click(commit());
-  expect(await review.findByText('One side moved on')).toBeTruthy();
+  expect(await review.findByText('New commits arrived')).toBeTruthy();
   expect(isDisabled(commit())).toBe(true);
   await user.click(review.getByRole('button', { name: 'Laptop' }));
   await user.click(commit());
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Integrate laptop' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge changes from laptop' })).toBeNull());
   expect(daemon.sent('resolve_divergence').map(sent => (sent.request as { settled: unknown }).settled)).toEqual([
     { 'personal/code-review/SKILL.md': { take: 'content', text: 'Both.' } }, { 'personal/code-review/SKILL.md': { take: 'theirs' } }]);
-  await waitFor(() => expect(screen.queryByRole('button', { name: 'Review both sides: laptop' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Review and merge: laptop' })).toBeNull());
 });
 
 it('sets up a Git backup, says what it is known to have, and stops it', async () => {
@@ -260,10 +260,10 @@ it('sets up a Git backup, says what it is known to have, and stops it', async ()
   expect(await (await backup()).findByText('it holds another repo')).toBeTruthy();
   daemon.restore('change_backup');
   await user.click((await backup()).getByRole('button', { name: 'Set up backup' }));
-  expect(await (await backup()).findByText("This Machine has commits it doesn't have yet")).toBeTruthy();
+  expect(await (await backup()).findByText('Missing commits from this Machine')).toBeTruthy();
   await user.click((await backup()).getByRole('checkbox', { name: 'Back up every commit automatically' }));
-  await user.click((await backup()).getByRole('button', { name: 'Push now' }));
-  expect(await (await backup()).findByText('It has every commit of this Machine')).toBeTruthy();
+  await user.click((await backup()).getByRole('button', { name: 'Push to backup' }));
+  expect(await (await backup()).findByText('Has every commit from this Machine')).toBeTruthy();
   expect((await backup()).getByText('9f3c2a17')).toBeTruthy();
   daemon.status.backup!.error = 'Could not resolve host';
   await notify('status');

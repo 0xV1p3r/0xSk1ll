@@ -137,8 +137,8 @@ impl MachineLock {
 /// Why the lock can't be had now.
 pub(crate) fn held_message(cfg: &Config) -> String {
     format!(
-        "another sk1ll process (the daemon, or a command running without it) is managing this Machine ({}); \
-         run this through the daemon, or once that command has finished",
+        "another sk1ll process (the Daemon, or a command running without it) is managing this Machine ({}); \
+         run this through the Daemon, or once that command has finished",
         cfg.machine_config.display()
     )
 }
