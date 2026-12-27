@@ -78,7 +78,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
     {data && (!rows.length ? <Nothing className="rounded-none border-0" title="No Imports yet">Add an Import to bring Skills from a git source into the Draft.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
       <TableHeader><TableRow>{['Import'].map(label => <TableHead key={label}>{label}</TableHead>)}<TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
       <TableBody>{rows.map(entry => {
-        const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name), skipped = data.skipped?.find(s => s.name === entry.name);
+        const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name);
         const modified = entry.state === 'modified';
         const refusal = update && (modified || refused[entry.name] === update.locked || localEdits(results.find(r => r.name === entry.name)?.error));
         const done = () => {
@@ -89,7 +89,6 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
         };
         return <TableRow className="h-14" key={entry.name}><TableCell className="whitespace-normal"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{entry.name}</span>{modified && <Badge variant="secondary">Modified locally</Badge>}{failure ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="destructive">Check failed</Badge><span className="break-words text-xs text-muted-foreground" title={failure.message}>{failure.message}</span></div>
             : update ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="info">Update available</Badge><code className="font-mono text-xs text-muted-foreground">{shortSha(update.locked)} → {shortSha(update.upstream)}</code></div>
-            : skipped ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="secondary">Not checked by Server</Badge><span className="break-words text-xs text-muted-foreground" title={skipped.reason}>{skipped.reason}. Check now checks it from this Machine.</span></div>
             : <Badge variant={data.checked_at === null ? 'secondary' : 'success'}>{data.checked_at === null ? 'Not checked' : 'Up to date'}</Badge>}</div>
           <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Source: {entry.source} · Ref: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Locked commit: <code className="whitespace-nowrap" title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
           {update && <UpstreamChanges key={`${update.locked}:${update.upstream}`} update={update} />}
@@ -110,7 +109,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
             <Confirm key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Discard edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
               ? 'This Import is marked as modified. Removing it discards its local files, including edits. Cancel and fork the Import to keep them.'
               : `Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
-              action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name), skipped: previous.skipped?.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
+              action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
       })}</TableBody></Table></div>)}
     </Panel>
   </>;

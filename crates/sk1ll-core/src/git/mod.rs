@@ -29,7 +29,9 @@ pub mod config_env;
 mod filters;
 pub use filters::{RepoGit, filtered_paths};
 pub(crate) use filters::{configured_drivers, driver_paths};
-/// Unix only, like the daemon and the fleet that use it.
+#[cfg(unix)]
+pub mod exchange;
+/// Unix only, like the daemon that uses it.
 #[cfg(unix)]
 pub mod plumbing;
 

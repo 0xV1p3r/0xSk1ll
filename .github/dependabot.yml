@@ -14,7 +14,6 @@ updates:
       actions:
         patterns: ["*"]
 
-  # A toolchain bump also needs Dockerfile.server's rust tag bumped in the same PR.
   - package-ecosystem: rust-toolchain
     directory: /
     schedule:
@@ -39,15 +38,3 @@ updates:
     groups:
       ui-minor-and-patch:
         update-types: [minor, patch]
-
-  # Dockerfile.server's base images, pinned by digest.
-  - package-ecosystem: docker
-    directory: /
-    schedule:
-      interval: weekly
-    cooldown:
-      default-days: 7
-    ignore:
-      # The Rust version follows rust-toolchain.toml; bump it in the toolchain PR.
-      - dependency-name: rust
-        update-types: [version-update:semver-major, version-update:semver-minor]

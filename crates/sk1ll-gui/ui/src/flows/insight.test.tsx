@@ -9,7 +9,7 @@ import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 const searchBox = () => screen.getByRole('searchbox', { name: 'Search names, descriptions, tags and file contents' }) as HTMLInputElement;
 const names = () => screen.queryAllByRole('row', { name: /^View / }).map(row => /^View \w+ ([\w-]+)/.exec(row.getAttribute('aria-label')!)![1]);
 const select = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
-async function library(options: Parameters<typeof launch>[1] = {}, scenario = 'fleet') {
+async function library(options: Parameters<typeof launch>[1] = {}, scenario = 'linked') {
   const app = launch(scenario, { hash: '#/library', ...options });
   await screen.findByRole('table', { name: 'Skills' });
   return app;
@@ -162,12 +162,6 @@ it('combines the filters, keeps them for the next visit and clears them together
   await notify('draft');
   await waitFor(() => expect(names()).toHaveLength(5));
   expect([select('Tag').value, select('Harness').value]).toEqual(['', 'claude']);
-  // Another screen's request starts from no filters but its own.
-  await user.click(nav().getByRole('button', { name: 'Fleet' }));
-  await user.click(await screen.findByRole('button', { name: /unmanaged/i }));
-  await screen.findByRole('table', { name: 'Skills' });
-  expect(names()).toEqual(['notes']);
-  expect([select('Type').value, select('Harness').value]).toEqual(['unmanaged', '']);
 });
 
 it('adds, refuses, suggests and removes tags as a Draft change, and filters by one', async () => {
@@ -177,7 +171,7 @@ it('adds, refuses, suggests and removes tags as a Draft change, and filters by o
   await user.click(detail.getByRole('button', { name: 'Add tag' }));
   const input = detail.getByRole('textbox', { name: 'New tag' });
   expect(document.activeElement).toBe(input);
-  expect(detail.getByText(/Other Machines get them after you Commit/).textContent).toContain('tags.toml');
+  expect(detail.getByText(/Linked Machines get them after you Commit/).textContent).toContain('tags.toml');
   for (const [text, problem] of [['a,b', /can't contain a comma/], ['x'.repeat(41), /at most 40 characters/], [' Documents ', /already has this tag/]] as const) {
     await user.clear(input); await user.type(input, text);
     expect(detail.getByRole('alert').textContent).toMatch(problem);
@@ -287,7 +281,7 @@ it('explains each Harness of this Machine, and follows its Assignment', async ()
   const copy = vi.spyOn(navigator.clipboard, 'writeText');
   await user.click(first.getByRole('button', { name: 'Copy command sk1ll adopt codex code-review' }));
   expect(copy).toHaveBeenCalledWith('sk1ll adopt codex code-review');
-  daemon.assignments.workstation.harnesses.claude.skills['id-code-review'] = false;
+  daemon.assignments.here.harnesses.claude.skills['id-code-review'] = false;
   await notify('assignment');
   await waitFor(async () => expect(await row('claude')).toMatch(/Off · set for this item.*Not placed/));
   await user.keyboard('{Escape}');
@@ -300,17 +294,7 @@ it('explains each Harness of this Machine, and follows its Assignment', async ()
   expect(daemon.sent('explain')).toHaveLength(count);
 });
 
-it('says when this Machine goes by an old Assignment, has none yet, or cannot be explained', async () => {
-  for (const [change, notice, state] of [
-    [(d: MockDaemon) => { d.status.connection = 'offline'; }, /last Assignment the Server sent/, /On.*Placed/],
-    [(d: MockDaemon) => { d.status.awaiting_assignment = true; }, /hasn't received its Assignment from the Server yet\. Its Harnesses/, /Unknown · no Assignment to read.*Unknown/],
-  ] as const) {
-    const { user, view } = await library({ setup: change });
-    const { detail, row } = await places(user, 'code-review');
-    expect(await detail.findByText(notice)).toBeTruthy();
-    expect(await row('claude')).toMatch(state);
-    view.unmount();
-  }
+it('says when this Machine cannot be explained', async () => {
   const { user } = await library({ setup: d => d.override('explain', () => Promise.reject({ message: 'Repo is busy' })) });
   const { detail, row } = await places(user, 'code-review');
   expect(await detail.findByText('Repo is busy')).toBeTruthy();
@@ -319,28 +303,21 @@ it('says when this Machine goes by an old Assignment, has none yet, or cannot be
 
 it('tells old and missing reports of other Machines from what is known now', async () => {
   const setup = (d: MockDaemon) => {
-    const [, laptop, runner, build] = d.machines;
+    const [laptop, build, runner] = d.peers.peers;
     runner.report!.items = [];
     build.report = { ...build.report!, inventory_complete: false };
     laptop.report!.items.find(value => value.id === 'id-code-review')!.placed_in = [];
   };
   const online = await library({ setup });
-  let { row } = await places(online.user, 'code-review');
-  expect(await row('laptop')).toMatch(/Behind.*None.*Pull on that Machine/);
-  expect(await row('ci-runner')).toMatch(/Offline · last report, last seen 2 hours ago.*Not in its last report.*Bring this Machine online/);
+  const { row } = await places(online.user, 'code-review');
+  expect(await row('laptop')).toMatch(/Other Baseline.*None/);
+  expect(await row('ci-runner')).toMatch(/Offline · last seen 2 hours ago.*Not in its last report.*once it is connected/);
   expect(await row('build-box')).toMatch(/Unknown · Report incomplete.*Check the Daemon/);
   online.view.unmount();
 
-  const away = await library({ setup: d => { setup(d); d.status.connection = 'offline'; } });
-  const saved = await places(away.user, 'code-review');
-  row = saved.row;
-  expect(saved.detail.getByText(/These are saved reports and may be out of date/)).toBeTruthy();
-  expect(await row('laptop')).toMatch(/Saved report · last report, last seen .*None in its last report/);
-  away.view.unmount();
-
-  const none = await library({ setup: d => d.override('fleet', () => Promise.reject({ message: 'Server is down' })) });
+  const none = await library({ setup: d => d.override('peers', () => Promise.reject({ message: 'State unreadable' })) });
   const { detail } = await places(none.user, 'code-review');
-  expect(detail.getByText(/so other Machines are unknown/)).toBeTruthy();
+  expect(detail.getByText(/linked Machines unknown/)).toBeTruthy();
 });
 
 it('searches again once an Unmanaged skill changed in its Harness', async () => {
@@ -366,7 +343,7 @@ it('shows what is wrong with a repo whose Library cannot be listed', async () =>
   expect(screen.getByText('Unknown key `harness`.', { exact: false })).toBeTruthy();
 });
 
-it('drops settings of an Assignment that is gone, and marks an answer it could not renew', async () => {
+it('marks an answer it could not renew', async () => {
   const { daemon, user } = await library();
   const { detail, row } = await places(user, 'code-review');
   expect(await row('claude')).toMatch(/On.*Placed/);
@@ -374,8 +351,4 @@ it('drops settings of an Assignment that is gone, and marks an answer it could n
   await notify('draft');
   expect(await detail.findByText('This is the last answer and may be out of date.')).toBeTruthy();
   expect(await row('claude')).toMatch(/On.*Placed/);
-  daemon.status.awaiting_assignment = true;
-  await notify('status');
-  await waitFor(() => expect(detail.queryByRole('listitem', { name: 'claude' })).toBeNull());
-  expect(detail.getByText('Enabled on this Machine: Unknown')).toBeTruthy();
 });

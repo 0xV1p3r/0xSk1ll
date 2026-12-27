@@ -1,5 +1,7 @@
 # Join codes grant a scope: the whole fleet or only the machine itself
 
+Status: superseded by [ADR 0011](0011-machines-are-autonomous-peers.md). The Server described here no longer exists.
+
 Every joined machine used to manage the whole fleet. That suits one person's machines, but not a shared or less trusted machine, such as a CI runner or a colleague's laptop. A join code now grants one of two scopes, stored per machine at the server and checked in every handler:
 
 - `fleet` (the default, and what every machine had before) may create join codes, change any machine's assignment, undo any log entry and remove any machine.

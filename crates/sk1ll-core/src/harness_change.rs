@@ -46,12 +46,12 @@ pub struct ChangePlan {
     snapshot: Snapshot,
 }
 
-/// What `change` to the `machine.toml` at `path` would do. Without an
-/// `assignment` (a joined machine still waiting for its own), `sync` is empty.
-pub fn plan(repo: &Repo, path: &Path, change: &HarnessChange, assignment: Option<&Assignment>) -> Result<ChangePlan> {
-    plan_snapshot(repo, change, assignment, Snapshot::take(path)?)
+/// What `change` to the `machine.toml` at `path` would do.
+pub fn plan(repo: &Repo, path: &Path, change: &HarnessChange, assignment: &Assignment) -> Result<ChangePlan> {
+    plan_snapshot(repo, change, Some(assignment), Snapshot::take(path)?)
 }
 
+/// Without an `assignment`, `sync` is empty.
 fn plan_snapshot(
     repo: &Repo,
     change: &HarnessChange,

@@ -1,4 +1,3 @@
-import { isTauri } from '@tauri-apps/api/core';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, Check, ChevronRight, LoaderCircle } from 'lucide-react';
@@ -7,18 +6,18 @@ import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
+import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { ThemeSelector } from '@/components/theme-selector';
 import wordmarkDark from '@branding/wordmark-dark.svg';
 import wordmarkLight from '@branding/wordmark-light.svg';
 import { cn } from '@/lib/utils';
 import { api, errorMessage } from './api';
-import { useMutation, useResource } from './hooks';
-import { insecureHttp, plural } from './model';
-import { JoinCodeButton } from './Settings';
+import { useMutation, useResource, type Resource } from './hooks';
+import { ConnectMachine, MachinesDocs, PeerRequests } from './Machines';
+import { plural } from './model';
 import { Details, ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
-import type { AdoptedCandidate, ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, Scope, ServiceManager, StatusView } from './types';
+import type { AdoptedCandidate, ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, PeersView, ServiceManager, StatusView } from './types';
 
 export function Wordmark() {
   return <div className="mb-3 w-44"><img src={wordmarkLight} alt="0xSk1ll" className="block h-auto w-full dark:hidden" /><img src={wordmarkDark} alt="0xSk1ll" className="hidden h-auto w-full dark:block" /></div>;
@@ -117,41 +116,31 @@ export function ConnectionPage({ socket, error, apiMismatch = false, covers = fa
   </Frame>;
 }
 
-export function RestartingPage() {
-  return <Frame focusTitle title="Joining the Fleet" description="The Daemon is restarting with this Machine's Fleet credentials.">
-    <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />Restarting the Daemon…</Badge>
-  </Frame>;
-}
-
-type SetupPath = 'local' | 'join' | 'create';
+type SetupPath = 'local' | 'clone' | 'machine';
 const setupPaths: { value: SetupPath; title: string; description: string }[] = [
-  { value: 'local', title: 'Only this Machine', description: 'Keep Skills and Rules in a local repo. You can join a Fleet later in Settings.' },
-  { value: 'join', title: 'Join a Fleet', description: 'Another Machine already syncs with a Server. Create a join code on it in Settings.' },
-  { value: 'create', title: 'Start a new Fleet', description: 'Connect the first Machine to a Server you have deployed. Needs its admin token.' },
+  { value: 'local', title: 'Start a new skills repo', description: 'Begin on this Machine. You can connect other Machines or add a Git backup later.' },
+  { value: 'machine', title: 'Connect to another Machine', description: 'Get the Skills and Rules of a Machine that already runs 0xSk1ll, directly over SSH.' },
+  { value: 'clone', title: 'Restore from a Git remote', description: 'Clone a skills repo you keep on GitHub, another Git host or a drive.' },
 ];
-type JoinForm = { server: string; secret: string; id: string; copyFrom: string };
-export type SetupResult = { joined: false } | { joined: true; copied: boolean };
 
-// First run: there is no skills repo yet, so the Daemon runs standalone.
-export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (result: SetupResult) => void }) {
-  const [step, setStep] = useState<'path' | 'harnesses' | 'details'>('path');
-  const docs = useMutation();
+// The Harness choice, saved as it is made. `next` also adds the found config folders that were kept.
+function useHarnessChoice() {
   // Owned here so Back and Continue wait for a Harness choice to save. A failed save stays visible but never traps the wizard.
-  const harnessSave = useMutation();
+  const save = useMutation();
   // Config folders this app's environment points at: kept ones are added as Harnesses on Continue.
   const [found, setFound] = useState<HarnessCandidate[]>([]);
   // Unchecked ones, by variable and home: a name may go to another folder when the list is read again.
   const [declined, setDeclined] = useState<string[]>([]);
   const kept = found.filter(c => !c.warning && !declined.includes(reviewedKey(c)));
   // Bumped after a save that stopped part way: the step lists again what is a Harness now and what is still found.
-  const [harnessRevision, setHarnessRevision] = useState(0);
+  const [revision, setRevision] = useState(0);
   // Until that list is back, Continue would add again what was just saved.
   const [stale, setStale] = useState(false);
   const onFound = useCallback((list: HarnessCandidate[]) => { setFound(list); setStale(false); }, []);
   // The Daemon adds the kept ones in one step, and says why it didn't add any: refused (one overlapping a folder added
   // before it, say), or skipped for what it overlaps now (a Harness turned on meanwhile).
-  const continueToDetails = () => void harnessSave.run(async () => {
-    const relist = () => { setStale(true); setHarnessRevision(n => n + 1); };
+  const next = (then: () => Promise<void>, done: () => void) => void save.run(async () => {
+    const relist = () => { setStale(true); setRevision(n => n + 1); };
     let adopted: AdoptedCandidate[] = [];
     try {
       // Only what was shown and kept, as it was shown: the Daemon leaves out anything else it finds now.
@@ -166,32 +155,66 @@ export function SetupWizard({ status, onDone }: { status: StatusView; onDone: (r
       relist();
       throw new Error(notAdded.join(' '));
     }
-  }, () => setStep('details'));
+    await then();
+  }, done);
+  return { next, busy: save.pending || stale, pending: save.pending, step: <HarnessStep revision={revision} toggle={save} onFound={onFound} declined={declined} setDeclined={setDeclined} /> };
+}
+
+// First run: there is no skills repo yet. One that comes from elsewhere is followed by the Harness review.
+export function SetupWizard({ status, peers, onDone }: { status: StatusView; peers: Resource<PeersView>; onDone: () => void }) {
+  const [step, setStep] = useState<'path' | 'harnesses' | 'details'>('path');
   const [path, setPath] = useState<SetupPath>('local');
-  // Kept here so the fields survive Back and Continue.
-  const [form, setForm] = useState<JoinForm>({ server: '', secret: '', id: '', copyFrom: '' });
-  // A join code is not an admin token: never offer one as the other.
-  const choosePath = (next: SetupPath) => { setPath(next); setForm(value => ({ ...value, secret: '' })); };
-  // Joining ends with the starting Assignment.
-  const steps = path === 'local' ? 3 : 4;
-  if (step === 'path') return <Frame wide step={`Step 1 of ${steps}`} title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
-    <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setStep('harnesses'); }}>
-    <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine is used</legend>
-      {setupPaths.map(option => <div key={option.value} className="flex flex-col rounded-lg border has-checked:border-primary has-checked:bg-accent/50 has-[input:focus-visible]:ring-3 has-[input:focus-visible]:ring-ring"><label className="flex cursor-pointer gap-3 p-3">
-        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => choosePath(option.value)} className="mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-control-border bg-card outline-none checked:border-[5px] checked:border-primary" />
+  const [url, setUrl] = useState('');
+  const harnesses = useHarnessChoice(), run = useMutation();
+  const requests = peers.data?.requests ?? [];
+  const asking = requests.length > 0 && <PeerRequests requests={requests} answered={view => { peers.setData(view); showGettingStarted(); }} />;
+  const last = 'Step 3 of 3';
+  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
+    {asking}
+    <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); run.reset(); setStep(path === 'local' ? 'harnesses' : 'details'); }}>
+    <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine starts</legend>
+      {setupPaths.map(option => <label key={option.value} className="flex cursor-pointer gap-3 rounded-lg border p-3 has-checked:border-primary has-checked:bg-accent/50 has-[input:focus-visible]:ring-3 has-[input:focus-visible]:ring-ring">
+        <input type="radio" name="setup-path" value={option.value} checked={path === option.value} onChange={() => setPath(option.value)} className="mt-0.5 size-4 shrink-0 appearance-none rounded-full border border-control-border bg-card outline-none checked:border-[5px] checked:border-primary" />
         <span className="flex flex-col gap-0.5"><span className="font-medium">{option.title}</span><span className="text-muted-foreground">{option.description}</span></span>
-      </label>{option.value === 'create' && <a className="mb-3 ml-10 self-start underline underline-offset-4" href="https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server" target="_blank" rel="noreferrer"
-        onClick={event => { if (isTauri()) { event.preventDefault(); void docs.run(api.openFleetDeploymentDocs); } }}>How to deploy a Server</a>}</div>)}
+      </label>)}
     </fieldset>
-    <ErrorNotice error={docs.error} />
     <div><Button type="submit">Continue</Button></div>
     </form>
   </Frame>;
-  if (step === 'harnesses') return <Frame wide step={`Step 2 of ${steps}`} title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
-    <HarnessStep revision={harnessRevision} toggle={harnessSave} onFound={onFound} declined={declined} setDeclined={setDeclined} />
-    <div className="flex gap-2"><Button variant="outline" disabled={harnessSave.pending} onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button><Button disabled={harnessSave.pending || stale} onClick={continueToDetails}>Continue</Button></div>
+  if (step === 'harnesses') return <Frame wide step="Step 2 of 3" title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
+    {harnesses.step}
+    <div className="flex gap-2"><Button variant="outline" disabled={harnesses.pending} onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button><Button disabled={harnesses.busy} onClick={() => harnesses.next(async () => {}, () => setStep('details'))}>Continue</Button></div>
   </Frame>;
-  return <DetailsStep path={path} form={form} setForm={setForm} status={status} back={() => setStep('harnesses')} onDone={onDone} />;
+  const back = <Button type="button" variant="outline" disabled={run.pending} onClick={() => setStep(path === 'local' ? 'harnesses' : 'path')}><ArrowLeft data-icon="inline-start" />Back</Button>;
+  if (path === 'local') return <Frame wide step={last} title="Create the skills repo" description="An empty git repo for this Machine's Skills and Rules. Commits stay on this Machine until you connect another one or add a Git backup.">
+    <Details rows={[['Repository', <code className="font-mono text-xs break-all">{status.repo}</code>]]} />
+    <ErrorNotice error={run.error} />
+    <div className="flex gap-2">{back}<Button disabled={run.pending} onClick={() => void run.run(api.init, onDone)}><Pending pending={run.pending}>Create skills repo</Pending></Button></div>
+  </Frame>;
+  if (path === 'machine') return <Frame wide step="Step 2 of 3" title="Connect to another Machine" description="Both Machines agree once. Then this one gets a copy of the other's skills repo, and you choose its Harnesses.">
+    {asking}
+    <ConnectMachine peers={peers} forRepo footer={<Button type="button" variant="outline" onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button>} />
+    <p className="text-xs text-muted-foreground">If only the other Machine can reach this one, connect from there instead; its request shows here. <MachinesDocs>How to connect two Machines</MachinesDocs></p>
+  </Frame>;
+  return <Frame wide step="Step 2 of 3" title="Restore from a Git remote" description="Clones the repo and keeps the remote as this Machine's Git backup. You choose the Harnesses next.">
+    <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void run.run(() => api.cloneRepo(url.trim()), onDone); }}>
+      <Field><FieldLabel htmlFor="clone-url">Git remote</FieldLabel><Input id="clone-url" required autoComplete="off" spellCheck={false} placeholder="git@github.com:me/skills.git" value={url} disabled={run.pending} aria-describedby="clone-url-hint" onChange={event => setUrl(event.target.value)} />
+        <FieldDescription id="clone-url-hint">Any URL or path that <code className="font-mono">git clone</code> takes. It brings the committed Skills and Rules, not another Machine's Draft, Assignment or Harness settings.</FieldDescription></Field>
+      <ErrorNotice error={run.error} title="Could not clone the repo" />
+      <div className="flex gap-2">{back}<Button type="submit" disabled={run.pending}><Pending pending={run.pending}>Clone</Pending></Button></div>
+    </form>
+  </Frame>;
+}
+
+/** After a repo came from elsewhere: nothing goes into a Harness until the user agrees which ones get it. */
+export function HarnessReview({ entries, onDone }: { entries: ContentEntry[] | undefined; onDone: () => void }) {
+  const harnesses = useHarnessChoice();
+  const count = entries?.filter(entry => entry.type !== 'unmanaged').length;
+  return <Frame wide step="Last step" title="Choose Harnesses" description={`The skills repo is here${count ? `, with ${plural(count, 'Skill or Rule', 'Skills and Rules')}` : ''}. Nothing was placed yet. Its Skills and Rules go into each Harness you keep on.`}>
+    {harnesses.step}
+    <p className="text-muted-foreground">Everything is on in those Harnesses at first. Turn single items off under Assignment.</p>
+    <div><Button disabled={harnesses.busy} onClick={() => harnesses.next(api.confirmHarnesses, onDone)}><Pending pending={harnesses.pending}>Place Skills and Rules</Pending></Button></div>
+  </Frame>;
 }
 
 const loadSetupCandidates = () => api.harnessCandidates();
@@ -233,103 +256,34 @@ function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
   </div>;
 }
 
-function DetailsStep({ path, form, setForm, status, back, onDone }: { path: SetupPath; form: JoinForm; setForm: (form: JoinForm) => void; status: StatusView; back: () => void; onDone: (result: SetupResult) => void }) {
-  const run = useMutation();
-  const { server, secret, id } = form;
-  const [showSecret, setShowSecret] = useState(false);
-  const backButton = <Button type="button" variant="outline" disabled={run.pending} onClick={back}><ArrowLeft data-icon="inline-start" />Back</Button>;
-  if (path === 'local') return <Frame wide step="Step 3 of 3" title="Create the skills repo" description="An empty git repo for this Machine's Skills and Rules. Commits stay on this Machine until you add an origin or join a Fleet.">
-    <Details rows={[['Repository', <code className="font-mono text-xs break-all">{status.repo}</code>]]} />
-    <ErrorNotice error={run.error} />
-    <div className="flex gap-2">{backButton}<Button disabled={run.pending} onClick={() => void run.run(api.init, () => onDone({ joined: false }))}><Pending pending={run.pending}>Create skills repo</Pending></Button></div>
-  </Frame>;
-  const create = path === 'create';
-  // Offered only when joining an existing Fleet, but kept when the user goes back and picks another way.
-  const copyFrom = create ? '' : form.copyFrom;
-  const secretLabel = create ? 'Admin token' : 'Join code';
-  return <Frame wide step={`Step 3 of ${copyFrom.trim() ? 3 : 4}`} title={create ? 'Start a new Fleet' : 'Join a Fleet'} description={create
-    ? 'Registers this Machine as the first one on the Server. The admin token is used once to create a join code and is not saved.'
-    : 'Registers this Machine with the Server and clones the Fleet\'s repo. The join code works once.'}>
-    <form onSubmit={e => { e.preventDefault(); void run.run(() => api.join({
-      server_url: server.trim(), code: create ? '' : secret.trim(), admin_token: create ? secret.trim() : undefined,
-      machine_id: id.trim() || undefined, copy_from: copyFrom.trim() || undefined,
-    }), () => onDone({ joined: true, copied: !!copyFrom.trim() })); }}><FieldGroup>
-      <Field><FieldLabel htmlFor="setup-server">Server URL</FieldLabel><Input id="setup-server" type="url" required value={server} disabled={run.pending}
-        onChange={e => setForm({ ...form, server: e.target.value })} placeholder="https://skills.example.com" aria-describedby={insecureHttp(server) ? 'setup-http' : undefined} />
-        {insecureHttp(server) && <FieldDescription id="setup-http">Plain HTTP sends this Machine's token unencrypted. Use https:// unless the network is trusted.</FieldDescription>}</Field>
-      <Field><FieldLabel htmlFor="setup-secret">{secretLabel}</FieldLabel><div className="flex items-center gap-2"><Input id="setup-secret" autoComplete="off" required
-        type={showSecret ? 'text' : 'password'} value={secret} disabled={run.pending} onChange={e => setForm({ ...form, secret: e.target.value })} />
-        <Button type="button" variant="outline" aria-label={`${showSecret ? 'Hide' : 'Show'} ${secretLabel.toLowerCase()}`} aria-pressed={showSecret} onClick={() => setShowSecret(value => !value)}>{showSecret ? 'Hide' : 'Show'}</Button></div>
-        {create && <FieldDescription>The value of SK1LL_SERVER_ADMIN_TOKEN on the Server.</FieldDescription>}</Field>
-      <Field><FieldLabel htmlFor="setup-machine-id">Machine id</FieldLabel><Input id="setup-machine-id" value={id} placeholder={status.machine_id} disabled={run.pending} onChange={e => setForm({ ...form, id: e.target.value })} aria-describedby="setup-machine-id-hint" />
-        <FieldDescription id="setup-machine-id-hint">Optional. Defaults to {status.machine_id}.</FieldDescription></Field>
-      {!create && <Field><FieldLabel htmlFor="setup-copy-from">Copy Assignment from Machine</FieldLabel><Input id="setup-copy-from" value={copyFrom} placeholder="Machine id" disabled={run.pending} onChange={e => setForm({ ...form, copyFrom: e.target.value })} aria-describedby="setup-copy-from-hint" />
-        <FieldDescription id="setup-copy-from-hint">Optional. Otherwise this Machine starts with everything off, and the next step offers to turn it on.</FieldDescription></Field>}
-      <FieldError>{run.error}</FieldError>
-      <div className="flex gap-2">{backButton}<Button type="submit" disabled={run.pending}><Pending pending={run.pending}>Join Fleet</Pending></Button></div>
-    </FieldGroup></form>
-  </Frame>;
-}
-
-// After joining without --copy-from, the Server gives this Machine an all-off Assignment.
-export function StartingAssignment({ status, onDone, openMatrix }: { status: StatusView; onDone: () => void; openMatrix: () => void }) {
-  const run = useMutation();
-  // What turning everything on could not do, shown before leaving this screen. A retry that fails before writing keeps it.
-  const [left, setLeft] = useState<{ errors: string[]; empty: boolean }>();
-  const connected = status.connection === 'connected';
-  return <Frame wide step="Last step" title="Choose the starting Assignment" description={`${status.machine_id} joined the Fleet. Its Harnesses start with every Skill and Rule off.`}>
-    {!connected && <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />Connecting to the Server…</Badge>}
-    <div className="flex flex-col gap-2">
-      <Button className="self-start" disabled={!connected || run.pending} onClick={() => void run.run(async () => {
-        // The Daemon sets every Baseline item and both defaults per Harness, including items this Machine hasn't pulled yet.
-        const errors: string[] = [], harnesses = await api.harnesses();
-        for (const { name } of harnesses) {
-          try {
-            const result = await api.setHarnessAssignment(name, true);
-            errors.push(...(result.errors ?? []).map(error => `${name}: ${error}`));
-          } catch (e) { errors.push(`${name}: ${errorMessage(e)}`); }
-        }
-        return { errors, empty: !harnesses.length };
-      }, value => { if (value.errors.length || value.empty) setLeft(value); else onDone(); })}><Pending pending={run.pending}>Turn everything on</Pending></Button>
-      <p className="text-xs text-muted-foreground">Every Skill and Rule in every Harness on this Machine, including ones added later.</p>
-    </div>
-    <ErrorNotice error={run.error} />
-    {left?.empty && <Notice title="No Harness is on">There was nothing to turn on. Turn Harnesses on in Settings, then set the Assignment in the matrix.</Notice>}
-    {!!left?.errors.length && <Notice title="Not everything was turned on" tone="destructive">
-      <ul className="list-disc pl-5">{left.errors.map(line => <li key={line} className="break-words">{line}</li>)}</ul></Notice>}
-    <div className="flex flex-wrap gap-2">{left && <Button onClick={onDone}>Continue</Button>}<Button variant="outline" disabled={run.pending} onClick={openMatrix}>Choose in the Assignment matrix</Button>
-      {!left && <Button variant="ghost" disabled={run.pending} onClick={onDone}>Leave everything off</Button>}</div>
-  </Frame>;
-}
-
 const gettingStartedKey = 'sk1ll-getting-started';
 export const showGettingStarted = () => { try { localStorage.setItem(gettingStartedKey, 'show'); } catch { /* Storage may be unavailable. */ } };
 export const gettingStartedShown = () => { try { return localStorage.getItem(gettingStartedKey) === 'show'; } catch { return false; } };
 const hideGettingStarted = () => { try { localStorage.removeItem(gettingStartedKey); } catch { /* Storage may be unavailable. */ } };
 
 // Shown in the Library after the setup wizard until every step is done or it is dismissed.
-export function GettingStarted({ status, entries, machines, scope, addImport, newSkill, newRule, showUnmanaged, reviewDraft, reopened, onDismiss, onShown }: {
-  status: StatusView; entries: ContentEntry[] | undefined; machines: number | undefined; scope?: Scope;
+export function GettingStarted({ status, entries, linked, connect, setUpBackup, addImport, newSkill, newRule, showUnmanaged, reviewDraft, reopened, onDismiss, onShown }: {
+  status: StatusView; entries: ContentEntry[] | undefined; linked: boolean; connect: () => void; setUpBackup: () => void;
   reopened: boolean; onDismiss: () => void; onShown: (shown: boolean) => void; addImport: () => void; newSkill: () => void; newRule: () => void; showUnmanaged: () => void; reviewDraft: () => void;
 }) {
   const [visible, setVisible] = useState(() => reopened || gettingStartedShown());
-  const standalone = status.mode === 'standalone';
   const unmanaged = entries?.filter(entry => entry.type === 'unmanaged').length ?? 0;
   const added = !!entries?.some(entry => entry.type !== 'unmanaged');
-  const { unpushed, blocked, clashes } = status.report;
+  const { blocked, clashes } = status.report;
   const committed = status.draft_commit_complete;
-  const waiting = standalone || committed ? '' : blocked || clashes.length ? 'Blocked by the new Baseline' : unpushed.length ? `${plural(unpushed.length, 'item')} not pushed` : '';
+  const waiting = !committed && (blocked || clashes.length) ? 'Blocked by the new Baseline' : '';
   // Optional steps never keep the checklist open: some Unmanaged skills are meant to stay that way.
   const steps: { title: string; done: boolean; optional?: boolean; note?: string; action?: ReactNode }[] = [
     { title: 'Add a Skill or Rule', done: added,
       action: <><Button size="sm" onClick={addImport}>Add Import</Button><Button size="sm" variant="outline" onClick={newSkill}>New Skill</Button><Button size="sm" variant="outline" onClick={newRule}>New Rule</Button></> },
     ...(unmanaged ? [{ title: `Adopt ${plural(unmanaged, 'Unmanaged skill')} already in your Harnesses`, done: false, optional: true,
       action: <Button size="sm" variant="outline" onClick={showUnmanaged}>Show</Button> }] : []),
-    { title: standalone ? 'Commit your Draft' : 'Commit your Draft to the Fleet', done: committed, note: waiting || undefined,
+    { title: 'Commit your Draft', done: committed, note: waiting || undefined,
       action: <Button size="sm" variant="outline" onClick={reviewDraft}>Review Draft</Button> },
-    ...(standalone ? [] : [{ title: 'Add another Machine', done: (machines ?? 0) > 1, action: <JoinCodeButton label="Create join code" serverUrl={status.server_url} scope={scope} /> }]),
+    { title: 'Connect another Machine', done: linked, optional: true, action: <Button size="sm" variant="outline" onClick={connect}>Connect</Button> },
+    { title: 'Set up a Git backup', done: !!status.backup, optional: true, action: <Button size="sm" variant="outline" onClick={setUpBackup}>Set up</Button> },
   ];
-  const known = !!entries && (standalone || machines !== undefined);
+  const known = !!entries;
   const required = steps.filter(step => !step.optional);
   const finished = known && required.every(step => step.done);
   // Reopening a finished checklist keeps it open; one with steps left still closes when they're done.

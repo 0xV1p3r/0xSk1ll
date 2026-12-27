@@ -16,7 +16,7 @@ fn ids_at_head(repo: &Repo) -> std::collections::BTreeMap<ItemRef, Option<sk1ll_
 
 #[test]
 fn the_draft_lists_each_changed_item_once_with_its_paths_and_diff() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     assert!(r.draft().unwrap().is_empty());
     write(&f.a.join("personal/pdf/SKILL.md"), "changed\n");
@@ -56,7 +56,7 @@ fn the_draft_lists_each_changed_item_once_with_its_paths_and_diff() {
 
 #[test]
 fn a_partial_commit_records_only_the_chosen_items_and_leaves_the_rest_in_the_draft() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.b(); // b has no git identity
     assert!(!r.has_git_identity().unwrap());
     write(&f.b.join("personal/pdf/SKILL.md"), "committed\n");
@@ -87,7 +87,7 @@ fn a_partial_commit_records_only_the_chosen_items_and_leaves_the_rest_in_the_dra
 
 #[test]
 fn restoring_items_returns_them_and_only_them_to_the_baseline() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     let before = snapshot(&f.a);
     write(&f.a.join("personal/pdf/SKILL.md"), "changed\n");
@@ -108,7 +108,7 @@ fn restoring_items_returns_them_and_only_them_to_the_baseline() {
 
 #[test]
 fn restore_and_commit_refuse_to_split_a_path_that_changed_between_file_and_directory() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     write(&f.a.join("notes"), "baseline file\n");
     write(&f.a.join("docs/private"), "baseline\n");
@@ -138,7 +138,7 @@ fn restore_and_commit_refuse_to_split_a_path_that_changed_between_file_and_direc
 
 #[test]
 fn restore_never_deletes_ignored_content_and_commit_never_touches_it() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     write(&f.a.join("notes"), "baseline file\n");
     write(&f.a.join("docs/private"), "baseline\n");
@@ -253,7 +253,7 @@ fn a_git_repository_inside_the_skills_repo_is_never_committed_or_deleted() {
         ),
     ];
     for (n, (setup, name, path, says)) in cases.into_iter().enumerate() {
-        let f = Fleet::new();
+        let f = Clones::new();
         let r = f.a();
         setup(&f.a);
         let (nested, says) = (item(name), format!("{path} is {says}"));
@@ -287,7 +287,7 @@ fn a_git_repository_inside_the_skills_repo_is_never_committed_or_deleted() {
 /// Following the refusal's advice makes the files ordinary ones.
 #[test]
 fn a_nested_repository_without_its_git_directory_is_an_ordinary_skill() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     let cl = f.a.join("personal/cl");
     nested_repo(&cl);
@@ -303,7 +303,7 @@ fn a_nested_repository_without_its_git_directory_is_an_ordinary_skill() {
 
 #[test]
 fn restoring_a_new_path_that_became_a_directory_removes_only_draft_files() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     let notes = f.a.join("personal/new/notes");
     write(&notes, "staged\n");
@@ -333,7 +333,7 @@ fn an_edit_saved_during_a_restore_is_never_lost() {
     for (rel, name) in [("instructions/git.md", "rule:git"), ("instructions/new.md", "rule:new")] {
         for (at, state) in rows {
             let label = format!("{rel} at {}", at.name());
-            let f = Fleet::new();
+            let f = Clones::new();
             let r = f.a();
             let path = f.a.join(rel);
             let baseline = path.exists().then(|| read(&path));
@@ -377,7 +377,7 @@ fn an_edit_saved_during_a_restore_is_never_lost() {
 fn discarding_several_entries_leaves_only_those_of_another_repo() {
     use sk1ll_core::recovery;
 
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     for (r, root) in [(&a, &f.a), (&b, &f.b)] {
         write(&root.join("instructions/git.md"), "edited\n");
@@ -402,7 +402,7 @@ fn discarding_several_entries_leaves_only_those_of_another_repo() {
 fn a_restore_that_cannot_keep_a_file_changes_nothing() {
     use sk1ll_core::failpoints::{Action, Point, scoped};
 
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     write(&f.a.join("instructions/git.md"), "edited\n");
     write(&f.a.join("personal/pdf/SKILL.md"), "edited\n");
@@ -436,7 +436,7 @@ fn a_commit_needs_a_manifest_and_lockfile_machines_can_read() {
         ("sk1ll.lock", Some("[skills.web]\nsource = 'x'\n"), "no Machine can read sk1ll.lock"),
     ];
     for (file, text, says) in broken {
-        let f = Fleet::new();
+        let f = Clones::new();
         let r = f.a();
         let (path, head_before) = (f.a.join(file), head(&f.a));
         let original = read(&path);
@@ -458,14 +458,14 @@ fn a_commit_needs_a_manifest_and_lockfile_machines_can_read() {
         Repo::open(&f.a).unwrap();
     }
     // The lockfile may be missing.
-    let f = Fleet::new();
+    let f = Clones::new();
     fs::remove_file(f.a.join("sk1ll.lock")).unwrap();
     f.a().commit(&[ItemRef::Manifest], "no lockfile", None).unwrap();
 }
 
 #[test]
 fn commit_and_push_refuse_a_detached_head_and_change_nothing() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let r = f.a();
     git(&f.a, &["checkout", "--quiet", "--detach"]);
     write(&f.a.join("personal/pdf/SKILL.md"), "changed\n");
@@ -594,7 +594,7 @@ mod byte_paths {
 
     #[test]
     fn paths_that_are_not_utf_8_or_hold_backslashes_are_listed_and_restored_byte_exactly() {
-        let f = Fleet::new();
+        let f = Clones::new();
         let r = f.a();
         write(&f.a.join("notes/b"), "tracked\n");
         commit_all(&f.a, "notes/b");
@@ -621,7 +621,7 @@ mod byte_paths {
 
     #[test]
     fn a_quoted_name_and_the_literal_name_it_spells_are_two_items() {
-        let f = Fleet::new();
+        let f = Clones::new();
         let r = f.a();
         let bad = OsStr::from_bytes(b"bad\xff.txt");
         let literal = r#""bad\377.txt""#;

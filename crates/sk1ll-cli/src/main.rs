@@ -1,7 +1,7 @@
 //! `sk1ll`: a client of the daemon's local API (see ADR 0008). Every
 //! command that reads or changes the repo, the harnesses or the Assignment
 //! goes through the running daemon when it manages the repo, else through an
-//! engine started in this process for the command ([`fleet::Session`]):
+//! engine started in this process for the command ([`session::Session`]):
 //! the same engine, reconcile and local API, bound to no socket.
 
 #[cfg(not(unix))]
@@ -16,15 +16,13 @@ use sk1ll_core::recovery::{Source, State};
 use sk1ll_core::{ImportState, MachineConfig, Origin, Repo};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddImportRequest, ChangeKind, CommitRequest, ConflictKind, ConflictTarget, ConflictView, ContentEntry, ContentType,
-    CreateItemRequest, DaemonMode, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName, ImportsUpdated, ItemQuery,
-    PlacementView, PullKeepRequest, PullResult, RemoveImportRequest, RenameItemRequest, RepoContent,
-    ResolveImportRequest, RestoreRequest, ReviewedDraftItem, SetHarnessAssignment, SyncPreviewQuery, SyncRequest,
-    UpdateImportsRequest,
+    AddImportRequest, ChangeKind, CloneRequest, CommitRequest, ConflictKind, ConflictTarget, ConflictView,
+    ContentEntry, ContentType, CreateItemRequest, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName,
+    ImportsUpdated, ItemQuery, PlacementView, PullKeepRequest, PullResult, RemoveImportRequest, RenameItemRequest,
+    ResolveImportRequest, RestoreRequest, ReviewedDraftItem, SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
 };
-use sk1ll_proto::{AssignmentChanges, AssignmentWrite, ToggleChange, ToggleKind};
 
-use fleet::Session;
+use session::Session;
 
 // A closed output pipe must not unwind or terminate an in-process engine.
 macro_rules! print {
@@ -38,12 +36,16 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::write_output(std::io::stderr().lock(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+mod assign;
+mod backup;
 mod explain;
-mod fleet;
 mod harnesses;
 mod lint;
+mod peer;
 mod release_check;
+mod resolve;
 mod search;
+mod session;
 mod setup;
 mod tag;
 
@@ -66,7 +68,7 @@ struct Cli {
     /// The daemon's local API socket (default: $XDG_RUNTIME_DIR/sk1ll/daemon.sock)
     #[arg(long, global = true, hide = true, env = "SK1LL_DAEMON_SOCKET")]
     daemon_socket: Option<PathBuf>,
-    /// Persisted fleet identity and credentials
+    /// What the daemon remembers across restarts; its identity and links are kept beside it
     #[arg(long, global = true, hide = true, env = "SK1LL_DAEMON_STATE")]
     daemon_state: Option<PathBuf>,
     #[command(subcommand)]
@@ -84,6 +86,13 @@ enum Cmd {
     },
     /// Create a new skills repo
     Init { path: Option<PathBuf> },
+    /// Take the skills repo from a Git remote, which becomes this Machine's backup
+    #[command(after_help = "What a clone brings back: every pushed commit. What it can't: Drafts, unpushed commits, \
+                            Assignments, linked Machines and recovery entries of the Machine that pushed them.")]
+    Clone {
+        /// Any URL or path `git clone` takes
+        url: String,
+    },
     /// List skills and instruction rules in the repo
     List {
         /// List unmanaged skills in this machine's harnesses
@@ -198,13 +207,13 @@ enum Cmd {
         /// Commit author, "Name <email>" (default: git's identity, else the machine id)
         #[arg(long)]
         author: Option<String>,
-        /// Push to origin afterwards
+        /// Push to the backup afterwards
         #[arg(long)]
         push: bool,
     },
     /// Give each item that shares an Item ID, or has none, a fresh one in the Draft
     RepairIds,
-    /// Push committed commits to origin
+    /// Push commits to the Git backup
     Push,
     /// Discard draft items, returning them to the baseline
     Restore {
@@ -217,7 +226,7 @@ enum Cmd {
         #[arg(long, short)]
         yes: bool,
     },
-    /// Fetch the latest baseline from origin, keeping the draft on top
+    /// Fetch newer commits from the Git backup and apply them, keeping the draft on top
     Pull {
         /// When Blocked: keep your version of these clashing items (each whole file, over the other change)
         #[arg(long, num_args = 1.., value_name = "ITEM", conflicts_with = "keep_all")]
@@ -226,6 +235,18 @@ enum Cmd {
         #[arg(long)]
         keep_all: bool,
     },
+    /// Show or change the optional Git backup
+    Backup {
+        #[command(subcommand)]
+        command: Option<backup::BackupCmd>,
+    },
+    /// Link other Machines over SSH, or list the linked ones
+    Peer {
+        #[command(subcommand)]
+        command: Option<peer::PeerCmd>,
+    },
+    /// Integrate a history that went apart from this Machine's
+    Resolve(resolve::ResolveArgs),
     /// Copy a conflicting harness copy back into the repo as a draft change
     Adopt { harness: String, name: String },
     /// Print the instruction files a harness would receive
@@ -242,7 +263,8 @@ enum Cmd {
     #[command(
         after_help = "Examples:\n  sk1ll assign claude skill pdf off\n  sk1ll assign codex --default-skills off\n  \
                       sk1ll assign kiro --all off   # then `sk1ll sync` takes out what sk1ll placed there\n  \
-                      sk1ll assign claude_2 --copy-from claude   # both defaults and every toggle"
+                      sk1ll assign claude_2 --copy-from claude   # both defaults and every toggle\n  \
+                      sk1ll assign claude skill pdf on --machine laptop"
     )]
     Assign {
         harness: String,
@@ -258,103 +280,22 @@ enum Cmd {
         /// Every skill and rule in the repo, and both defaults
         #[arg(long, value_name = "on|off", conflicts_with_all = ["kind", "default_skills", "default_rules"])]
         all: Option<Switch>,
-        /// Give the harness this other harness's Assignment on the same Machine: both defaults and every toggle,
-        /// replacing its own
+        /// Give the harness this other harness's Assignment: both defaults and every toggle, replacing its own
         #[arg(long, value_name = "HARNESS", conflicts_with_all = ["kind", "default_skills", "default_rules", "all"])]
         copy_from: Option<String>,
-        /// Another fleet Machine's Assignment (needs `fleet` scope; default: this Machine)
-        #[arg(long, value_name = "ID")]
+        /// With --copy-from: the linked Machine that harness is on (default: the one changed)
+        #[arg(long, value_name = "MACHINE", requires = "copy_from")]
+        from: Option<String>,
+        /// A linked Machine, connected and allowing it, whose Assignment to change (default: this Machine)
+        #[arg(long)]
         machine: Option<String>,
     },
-    /// Set up this machine step by step: a standalone repo, joining a fleet or starting one
+    /// Set up this machine step by step: a new repo, one from a Git remote, or another Machine's
     Setup,
-    /// Join a fleet: register with the server and clone its repo into --repo (default ~/.local/share/sk1ll/repo)
-    Join {
-        /// The server's base URL, e.g. https://server.example
-        server_url: String,
-        /// Single-use join code from `sk1ll fleet invite` on a joined machine
-        #[arg(required_unless_present = "admin_token")]
-        code: Option<String>,
-        /// The server's admin token: creates a join code for the first machine of a new fleet (a given code wins)
-        #[arg(long, env = "SK1LL_SERVER_ADMIN_TOKEN", hide_env_values = true)]
-        admin_token: Option<String>,
-        /// Machine id (default: machine.toml's id, else the hostname)
-        #[arg(long)]
-        id: Option<String>,
-        /// Start from this machine's assignment instead of everything off
-        #[arg(long)]
-        copy_from: Option<String>,
-    },
     /// Run the daemon in the foreground (what systemd runs)
     Daemon,
-    /// Show every machine in the fleet or administer it through the daemon
-    Fleet {
-        #[command(subcommand)]
-        command: Option<FleetCmd>,
-    },
     /// Generate shell completions
     Completions { shell: clap_complete::Shell },
-}
-
-#[derive(Subcommand)]
-enum FleetCmd {
-    /// Create a single-use join code
-    #[command(after_help = "Examples:\n  sk1ll fleet invite\n  sk1ll fleet invite --scope self")]
-    Invite {
-        /// What the joining Machine may manage: the whole Fleet, or only itself
-        #[arg(long, value_enum, default_value_t = InviteScope::Fleet, value_name = "fleet|self")]
-        scope: InviteScope,
-    },
-    /// Remove a machine from the fleet
-    Remove {
-        /// Machine id (put `--` before an id that starts with `-`)
-        machine: String,
-        /// Remove without asking for confirmation
-        #[arg(long)]
-        yes: bool,
-    },
-    /// Copy a joined Machine's Assignment to another Machine
-    CopyAssignment {
-        source: String,
-        target: String,
-        /// Fill only unset toggles and keep the target defaults
-        #[arg(long)]
-        merge: bool,
-        /// Map a source Harness to a target Harness (repeatable)
-        #[arg(long = "map", value_name = "FROM=TO")]
-        maps: Vec<String>,
-        /// Apply without asking for confirmation
-        #[arg(long)]
-        yes: bool,
-    },
-    /// List toggles for items absent from the Baseline and every Machine's last report
-    Orphans,
-    /// Clear orphan toggles in your scope
-    PruneOrphans {
-        /// Clear only this Machine's orphan toggles
-        #[arg(long)]
-        machine: Option<String>,
-    },
-    /// Show the Assignment log, newest first
-    Log {
-        #[arg(long)]
-        machine: Option<String>,
-        #[arg(long)]
-        harness: Option<String>,
-        #[arg(long)]
-        author: Option<String>,
-        /// Match part of the item key, such as skill:pdf (case-insensitive)
-        #[arg(long)]
-        item: Option<String>,
-        /// Show entries below this entry id
-        #[arg(long)]
-        before: Option<i64>,
-        /// Maximum entries to show (server default 100, maximum 1000)
-        #[arg(long)]
-        limit: Option<u32>,
-    },
-    /// Undo an Assignment log entry
-    Undo { entry_id: i64 },
 }
 
 #[derive(Subcommand)]
@@ -390,7 +331,7 @@ enum RecoverCmd {
 impl Cmd {
     /// Only reads: a preview or a listing, which changes nothing on disk,
     /// not even what a reconcile would bring in line, so it runs beside
-    /// another engine (see [`fleet::Session`]). Without a daemon, the
+    /// another engine (see [`session::Session`]). Without a daemon, the
     /// Draft, the conflicts and the recovery area are planned in memory.
     fn reads_only(&self) -> bool {
         matches!(
@@ -405,10 +346,12 @@ impl Cmd {
                 | Self::Diff { .. }
                 | Self::Edit { .. }
                 | Self::Harnesses { command: None, .. }
+                | Self::Backup { command: None }
                 | Self::Draft
                 | Self::Conflicts
                 | Self::Recover { command: RecoverCmd::List { .. } }
         ) || matches!(self, Self::Tag(args) if args.only_lists())
+            || matches!(self, Self::Peer { command } if peer::PeerCmd::only_lists(command.as_ref()))
     }
 
     /// Works on a repo whose configuration is damaged: it needs only git
@@ -430,13 +373,6 @@ impl Cmd {
 enum Kind {
     Skill,
     Rule,
-}
-
-#[derive(Clone, Copy, ValueEnum)]
-enum InviteScope {
-    Fleet,
-    #[value(name = "self")]
-    SelfOnly,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -501,9 +437,20 @@ fn command_main() -> Result<()> {
     // Single-threaded here, before any runtime starts: the only safe place to
     // change the environment. The engine, in a daemon or in this process,
     // runs git without prompts and with the machine's credentials.
-    let cfg = fleet::daemon_config(&cli)?;
+    let cfg = session::daemon_config(&cli)?;
     // SAFETY: no other thread runs yet.
     unsafe { sk1ll_daemon::prepare_process(&cfg)? };
+    match cli.cmd {
+        // Its stdout carries the connection, and it starts a runtime of its own.
+        Cmd::Peer { command: Some(peer::PeerCmd::Serve) } => {
+            return sk1ll_daemon::serve_peer(&cfg.running_peer_socket());
+        }
+        Cmd::Daemon => {
+            sk1ll_daemon::init_logging();
+            return tokio::runtime::Runtime::new()?.block_on(sk1ll_daemon::run(cfg));
+        }
+        _ => {}
+    }
     run(cli).map_err(repair_hint)
 }
 
@@ -518,15 +465,24 @@ fn repair_hint(e: anyhow::Error) -> anyhow::Error {
 }
 
 fn run(cli: Cli) -> Result<()> {
-    if matches!(cli.cmd, Cmd::Join { .. } | Cmd::Setup | Cmd::Daemon | Cmd::Fleet { .. }) {
-        return fleet::command(cli);
+    if matches!(cli.cmd, Cmd::Setup) {
+        return setup::run(&cli);
     }
     let repo = sk1ll_daemon::locate_repo(cli.repo.as_deref(), cli.cmd.git_only())?;
     if let Cmd::Init { path } = &cli.cmd {
         let root = path.as_deref().map_or_else(|| Ok(repo.clone()), std::path::absolute)?;
         return init(&cli, &root);
     }
-    let access = if cli.cmd.reads_only() { fleet::Access::Read } else { fleet::Access::Write };
+    let access = if cli.cmd.reads_only() { session::Access::Read } else { session::Access::Write };
+    if let Cmd::Clone { url } = &cli.cmd {
+        return clone(&cli, &repo, url);
+    }
+    // The links are the Machine's, whatever repo is selected.
+    if matches!(cli.cmd, Cmd::Peer { .. }) {
+        let session = Session::any(&cli, access)?;
+        let Cmd::Peer { command } = cli.cmd else { unreachable!() };
+        return peer::run(&session, command);
+    }
     let session = Session::open(&cli, &repo, access)?;
     match cli.cmd {
         Cmd::Harnesses { all, command } => harnesses::run(&session, all, command),
@@ -541,7 +497,7 @@ fn run(cli: Cli) -> Result<()> {
 fn init(cli: &Cli, root: &Path) -> Result<()> {
     sk1ll_core::git::require_git(sk1ll_core::git::MIN_VERSION)?;
     if let Some(repo) = Session::daemon_repo(cli)?
-        && !fleet::same_path(&repo, root)
+        && !session::same_path(&repo, root)
     {
         bail!(
             "the sk1ll daemon manages {} on this Machine, and one engine manages a Machine at a time; stop the \
@@ -567,7 +523,7 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
         drop(session);
         bail!("{} is already a skills repo", root.display());
     } else {
-        let cfg = fleet::daemon_config(cli)?;
+        let cfg = session::daemon_config(cli)?;
         // A machine without machine.toml is set up for the first time here,
         // by an engine in this process (which holds the machine lock).
         let machine_path = cfg.machine_config.clone();
@@ -585,7 +541,7 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
             // The config directories this environment points at, added as
             // first-run setup adds them; then the opt-in presets it finds
             // (see MachineConfig::adopt_detected_presets), as Init does.
-            if !session.status.repo_ready && fleet::same_path(&session.status.repo, root) {
+            if !session.status.repo_ready && session::same_path(&session.status.repo, root) {
                 harnesses::adopt_candidates(session)?;
             }
             for warning in MachineConfig::adopt_detected_presets(&machine_path, root)? {
@@ -599,6 +555,50 @@ fn init(cli: &Cli, root: &Path) -> Result<()> {
     println!("To let agents add skills: sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll");
     Ok(())
 }
+
+/// `sk1ll clone`: the engine takes the repo from a Git remote. Nothing goes
+/// into a Harness until the user confirms which ones.
+fn clone(cli: &Cli, root: &Path, url: &str) -> Result<()> {
+    let session = match Session::daemon_repo(cli)? {
+        Some(_) => Session::any(cli, session::Access::Write)?,
+        None => Session::for_new_repo(cli, root)?,
+    };
+    if session.status.repo_ready {
+        bail!("{} is already a skills repo; `sk1ll backup set <url>` gives it a backup", session.status.repo.display());
+    }
+    let url = local_path(url)?;
+    take_repo(&session, &url)?;
+    let status = session.block(session.client.status())?;
+    println!("cloned the skills repo into {}", status.repo.display());
+    if status.review_harnesses {
+        println!("{REVIEW}");
+    }
+    Ok(())
+}
+
+/// Clones `url`, after adding the config directories this environment
+/// points at on a Machine set up for the first time.
+fn take_repo(s: &Session, url: &str) -> Result<()> {
+    let config = s.block(s.client.call::<ep::MachineConfigPath>((), &()))?;
+    if std::fs::symlink_metadata(&config).is_err() {
+        harnesses::adopt_candidates(s)?;
+    }
+    s.block(s.client.call::<ep::Clone>((), &CloneRequest { url: url.into() })).map_err(fetch_hint)
+}
+
+/// A relative local path means the user's cwd, which the daemon doesn't share.
+fn local_path(url: &str) -> Result<String> {
+    let path = Path::new(url);
+    Ok(if path.is_relative() && path.exists() {
+        std::fs::canonicalize(path)?.to_string_lossy().into_owned()
+    } else {
+        url.to_string()
+    })
+}
+
+/// What a Machine with a repo from elsewhere has to do first.
+const REVIEW: &str = "nothing goes into your harnesses yet: look at them with `sk1ll harnesses`, then run `sk1ll \
+                      harnesses confirm` (or go through both with `sk1ll setup`)";
 
 /// Every other command, as a request to the engine.
 fn command(s: &Session, cmd: Cmd) -> Result<()> {
@@ -725,18 +725,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Edit { name } => {
             let path = s.block(c.call::<ep::Editable>(&ItemQuery { item: name.to_string() }, &()))?;
-            let editor = std::env::var("VISUAL")
-                .ok()
-                .filter(|e| !e.trim().is_empty())
-                .or_else(|| std::env::var("EDITOR").ok().filter(|e| !e.trim().is_empty()))
-                .context("set $VISUAL or $EDITOR to edit a Skill or Rule")?;
-            let status = std::process::Command::new("sh")
-                .args(["-c", &format!("{editor} \"$1\""), "sk1ll-edit"])
-                .arg(&path)
-                .status()?;
-            if !status.success() {
-                bail!("editor exited with {status}");
-            }
+            open_editor(&path)?;
         }
         Cmd::Add { source, path, git_ref, list: true, .. } => {
             let request = ResolveImportRequest {
@@ -798,7 +787,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             for r in &updated {
                 print_update(&r.name, r.old_commit.as_deref(), &r.new_commit, r.changed);
             }
-            let changed: Vec<_> = updated.iter().filter(|r| r.changed).map(|r| fleet::shell_arg(&r.name)).collect();
+            let changed: Vec<_> = updated.iter().filter(|r| r.changed).map(|r| session::shell_arg(&r.name)).collect();
             match &changed[..] {
                 [] => {}
                 [name] => println!("review with `sk1ll diff {name}`, then `sk1ll commit {name}`"),
@@ -847,7 +836,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             let path = s.block(c.call::<ep::Editable>(&ItemQuery { item: item.to_string() }, &()))?;
             println!("created the personal {} {name} at {}", kind.label(), path.display());
             // The bare name, unless a skill and a rule share it.
-            let edit = if personal_item(s, &name).is_ok() { fleet::shell_arg(&name) } else { item };
+            let edit = if personal_item(s, &name).is_ok() { session::shell_arg(&name) } else { item };
             println!("write it with `sk1ll edit {edit}`");
         }
         Cmd::Delete { item, yes } => {
@@ -898,7 +887,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         }
         Cmd::Status => {
             let repo = s.block(c.repo(false))?;
-            print_machine_state(&s.status);
+            print_machine_state(s)?;
             if repo.pull_pending {
                 println!("pull pending. Run `sk1ll pull` to finish");
                 return Ok(());
@@ -1023,30 +1012,14 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             };
             let resp = s.block(c.call::<ep::Commit>((), &CommitRequest { items, message, author, reviewed: None }))?;
             println!("committed {} as {}", names(&resp.items), short(&resp.sha));
-            if s.status.mode == DaemonMode::Standalone {
-                if push {
-                    s.block(c.push())?;
-                    println!("pushed to origin");
-                } else if s.status.has_origin {
-                    println!("run `sk1ll push` to push it to origin");
+            if push {
+                s.block(c.push())?;
+                println!("pushed to the backup");
+            } else if let Some(backup) = &s.status.backup {
+                match backup.automatic && !s.in_process() {
+                    true => println!("the daemon pushes it to the backup"),
+                    false => println!("run `sk1ll push` to push it to the backup"),
                 }
-                return Ok(());
-            }
-            let later = match s.in_process() {
-                true => "run `sk1ll push` once the server is reachable, or start the daemon to push it",
-                false => "the daemon pushes it when it can",
-            };
-            match (resp.pushed, resp.push_error) {
-                (true, _) => println!("pushed to the server"),
-                (false, Some(_)) if resp.uncommitted => bail!(
-                    "the server's baseline conflicts with this commit, so the pull before the push turned it back into \
-                     Draft changes (nothing is lost): {}",
-                    sk1ll_daemon::local_api::blocked_hint(&resp.items)
-                ),
-                (false, Some(e)) if resp.push_refused => bail!("not pushed: {e}"),
-                (false, Some(e)) if push => bail!("not pushed yet ({e}); {later}"),
-                (false, Some(e)) => println!("not pushed yet ({e}); {later}"),
-                (false, None) => println!("not pushed yet; {later}"),
             }
         }
         Cmd::RepairIds => match s.block(c.call::<ep::RepairIds>((), &()))? {
@@ -1058,9 +1031,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             ),
         },
         Cmd::Push => match s.block(c.push())?.pushed {
-            true => {
-                println!("pushed to {}", if s.status.mode == DaemonMode::Standalone { "origin" } else { "the server" })
-            }
+            true => println!("pushed to the backup"),
             false => println!("nothing to push"),
         },
         Cmd::Restore { items, all, yes } => {
@@ -1134,7 +1105,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 PullResult::Updated { from, to } => {
                     println!("baseline {} -> {}", from.as_deref().map_or("(none)", short), short(&to));
                 }
-                PullResult::Blocked { baseline, items, pending: true, .. } => bail!(
+                PullResult::Blocked { baseline, items, pending: true } => bail!(
                     "pull pending at {}: {} changed while it was updating them. Keep your version with `sk1ll pull \
                      --keep {}`, or take the new baseline's with `sk1ll restore {}` and then `sk1ll pull`",
                     short(&baseline),
@@ -1142,20 +1113,13 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                     spaced(&items),
                     spaced(&items)
                 ),
-                PullResult::Blocked { baseline, items, pending: false, uncommitted } => {
-                    if !uncommitted.is_empty() {
-                        eprintln!(
-                            "turned {} back into Draft, nothing lost: {} with baseline {}",
-                            plural(uncommitted.len(), "unpushed commit", "unpushed commits"),
-                            if uncommitted.len() == 1 { "it conflicts" } else { "they conflict" },
-                            short(&baseline)
-                        );
-                        for commit in &uncommitted {
-                            eprintln!("  {commit}");
-                        }
-                    }
+                PullResult::Blocked { items, pending: false, .. } => {
                     bail!("blocked: {}", sk1ll_daemon::local_api::blocked_hint(&items))
                 }
+                PullResult::Diverged { .. } => bail!(
+                    "this Machine and the backup each have commits the other lacks; nothing was changed. Integrate \
+                     them with `sk1ll resolve backup`"
+                ),
             }
             if !kept.is_empty() {
                 println!(
@@ -1170,27 +1134,53 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             require_harness(s, &harness)?;
             let target = adopt_target(s, harness, &name)?;
             s.block(c.call::<ep::Adopt>((), &target))?;
-            let item = fleet::shell_arg(&format!("{}:{}", target.kind.as_str(), target.name));
+            let item = session::shell_arg(&format!("{}:{}", target.kind.as_str(), target.name));
             println!("adopted {} from {} into the draft; review with `sk1ll diff {item}`", target.name, target.harness);
         }
-        Cmd::Assign { harness, copy_from: Some(from), machine, .. } => copy_assignment(s, machine, &from, &harness)?,
-        Cmd::Assign { harness, kind, name, state, default_skills, default_rules, all, machine, copy_from: None } => {
-            assign(s, machine, &harness, kind, name, state, default_skills, default_rules, all)?;
+        Cmd::Backup { command } => backup::run(
+            s,
+            match command {
+                Some(backup::BackupCmd::Set { url }) => Some(backup::BackupCmd::Set { url: local_path(&url)? }),
+                command => command,
+            },
+        )?,
+        Cmd::Resolve(args) => resolve::run(s, args)?,
+        Cmd::Assign { harness, copy_from: Some(source), from, machine, .. } => {
+            assign::copy(s, machine.as_deref(), from.as_deref(), &source, &harness)?;
+        }
+        Cmd::Assign { harness, kind, name, state, default_skills, default_rules, all, machine, .. } => {
+            let change = assign::Change { kind, name, state, default_skills, default_rules, all };
+            assign::assign(s, machine.as_deref(), &harness, change)?;
         }
         Cmd::Init { .. }
         | Cmd::Harnesses { .. }
-        | Cmd::Join { .. }
+        | Cmd::Clone { .. }
+        | Cmd::Peer { .. }
         | Cmd::Setup
         | Cmd::Daemon
-        | Cmd::Fleet { .. }
         | Cmd::Completions { .. } => unreachable!(),
+    }
+    Ok(())
+}
+
+/// Opens `path` in the user's editor and waits for it.
+fn open_editor(path: &Path) -> Result<()> {
+    let editor = std::env::var("VISUAL")
+        .ok()
+        .filter(|e| !e.trim().is_empty())
+        .or_else(|| std::env::var("EDITOR").ok().filter(|e| !e.trim().is_empty()))
+        .context("set $VISUAL or $EDITOR to edit a Skill or Rule")?;
+    let status =
+        std::process::Command::new("sh").args(["-c", &format!("{editor} \"$1\""), "sk1ll-edit"]).arg(path).status()?;
+    if !status.success() {
+        bail!("editor exited with {status}");
     }
     Ok(())
 }
 
 /// `skill:<name>` or `rule:<name>`, quoted for a shell where it needs it.
 fn item_arg(kind: Kind, name: &str) -> String {
-    fleet::shell_arg(&format!("{}:{name}", kind.label()))
+    session::shell_arg(&format!("{}:{name}", kind.label()))
 }
 
 /// Resolves a bare name against the current Harness conflicts and unmanaged skills.
@@ -1246,7 +1236,7 @@ fn personal_item(s: &Session, item: &str) -> Result<(Kind, String)> {
         [_, _] => bail!("both a skill and a rule are named `{name}`; say `skill:{name}` or `rule:{name}`"),
         _ if kinds.contains(&Kind::Skill) && skill.is_some_and(|skill| skill.origin == Origin::Imported) => bail!(
             "`{name}` is an import; remove it with `sk1ll remove {0}`, or make it a personal skill with `sk1ll fork {0}`",
-            fleet::shell_arg(name)
+            session::shell_arg(name)
         ),
         _ => bail!("no personal skill or rule named `{name}` (see `sk1ll list`)"),
     }
@@ -1259,241 +1249,6 @@ fn require_harness(s: &Session, harness: &str) -> Result<()> {
     Ok(())
 }
 
-/// `sk1ll assign`: one write where this Machine's Assignment lives.
-#[allow(clippy::too_many_arguments)]
-fn assign(
-    s: &Session,
-    machine: Option<String>,
-    harness: &str,
-    kind: Option<Kind>,
-    name: Option<String>,
-    state: Option<Switch>,
-    default_skills: Option<Switch>,
-    default_rules: Option<Switch>,
-    all: Option<Switch>,
-) -> Result<()> {
-    let own = s.status.machine_id.clone();
-    let machine = match machine {
-        Some(_) if s.status.mode == DaemonMode::Standalone => bail!(
-            "this machine is standalone, so it has only its own Assignment; `--machine` needs a fleet (`sk1ll join`)"
-        ),
-        Some(machine) if machine != own => machine,
-        _ => own.clone(),
-    };
-    if machine == own {
-        require_harness(s, harness)?;
-    } else {
-        require_machine_harness(s, &machine, harness)?;
-    }
-    let target = assign_target(kind, name, state, default_skills, default_rules, all)?;
-    let write = if let Some(state) = all {
-        AssignmentWrite::Harness { harness: harness.into(), enabled: state.on() }
-    } else {
-        let mut changes = Vec::new();
-        let toggle =
-            |kind, item_id, name, on| ToggleChange { harness: harness.into(), kind, item_id, name, enabled: Some(on) };
-        if let Some((kind, name, state)) = target {
-            // As of now: missing Item IDs are written first.
-            let repo = s.block(s.client.repo(true))?;
-            let id = resolve_assignment_item(&repo, kind, &name)?;
-            let toggle_kind = match kind {
-                Kind::Skill => ToggleKind::Skill,
-                Kind::Rule => ToggleKind::Rule,
-            };
-            changes.push(toggle(toggle_kind, Some(id), Some(name), state.on()));
-        }
-        if let Some(state) = default_skills {
-            changes.push(toggle(ToggleKind::NewSkillsDefault, None, None, state.on()));
-        }
-        if let Some(state) = default_rules {
-            changes.push(toggle(ToggleKind::NewRulesDefault, None, None, state.on()));
-        }
-        if changes.is_empty() {
-            return Ok(());
-        }
-        AssignmentWrite::Changes(AssignmentChanges { changes, expected: None })
-    };
-    let requested = match &write {
-        AssignmentWrite::Changes(changes) => changes.changes.clone(),
-        _ => Vec::new(),
-    };
-    let update = match write {
-        AssignmentWrite::Harness { harness, enabled } if machine == own => {
-            s.block(s.client.set_harness_assignment(&harness, enabled))
-        }
-        AssignmentWrite::Harness { harness, enabled } => s.block(
-            s.client.call::<ep::SetMachineHarnessAssignment>((&machine, &harness), &SetHarnessAssignment { enabled }),
-        ),
-        AssignmentWrite::Changes(changes) => s.block(s.client.set_assignment(&machine, &changes)),
-        AssignmentWrite::RenameHarness(_) => unreachable!(),
-    }
-    .map_err(|e| scope_hint(e, &machine))?;
-    if !update.errors.is_empty() {
-        println!("Assignment of {machine} was saved at revision {}.", update.revision);
-        for error in &update.errors {
-            eprintln!("{error}");
-        }
-        bail!("Could not apply all placements");
-    }
-    if let Some(state) = all {
-        println!("{harness}: skills and rules {}, and both defaults", state.label());
-    }
-    let standalone = s.status.mode == DaemonMode::Standalone;
-    for e in &update.entries {
-        println!("{}: {}", e.harness, toggle_text(e.kind, e.name.as_deref(), e.after));
-    }
-    // A machine-local write logs nothing, and a fleet one logs only what changed:
-    // the toggles asked for are echoed either way.
-    let unchanged = match machine == own {
-        true => update.revision == s.status.assignment_revision,
-        false => update.entries.is_empty(),
-    };
-    if update.entries.is_empty() {
-        for c in &requested {
-            let already = if unchanged { " (already)" } else { "" };
-            println!("{}: {}{already}", c.harness, toggle_text(c.kind, c.name.as_deref(), c.enabled));
-        }
-    }
-    let whose = if standalone { "local" } else { "fleet" };
-    match unchanged {
-        true => println!("{whose} assignment of {machine} unchanged at revision {}", update.revision),
-        false => println!("{whose} assignment of {machine} is now revision {}", update.revision),
-    }
-    Ok(())
-}
-
-/// `sk1ll assign <to> --copy-from <from>`: `to` gets what `from` has on the
-/// same Machine. This Machine's is copied where its Assignment lives,
-/// another's at the server.
-fn copy_assignment(s: &Session, machine: Option<String>, from: &str, to: &str) -> Result<()> {
-    let own = s.status.machine_id.clone();
-    let update = match machine {
-        Some(_) if s.status.mode == DaemonMode::Standalone => bail!(
-            "this machine is standalone, so it has only its own Assignment; `--machine` needs a fleet (`sk1ll join`)"
-        ),
-        Some(machine) if machine != own => {
-            // Both names checked against one report, and the copy made only
-            // to the registration and revision that report belongs to.
-            let registration = require_machine_harnesses(s, &machine, &[from, to])?;
-            let mut copy = sk1ll_proto::MachineAssignmentCopy {
-                source: machine.clone(),
-                harnesses: Some(vec![sk1ll_proto::HarnessMapping { from: from.into(), to: to.into() }]),
-                mode: sk1ll_proto::CopyMode::Replace,
-                expected: None,
-                source_expected: None,
-            };
-            let preview = s
-                .block(s.client.call::<ep::PreviewAssignmentCopy>(&machine, &copy))
-                .map_err(|e| scope_hint(e, &machine))?;
-            if preview.target.registration.as_ref() != Some(&registration) {
-                bail!("{machine} joined the fleet again just now; run the command again");
-            }
-            copy.expected = Some(preview.target);
-            copy.source_expected = Some(preview.source);
-            let update = s
-                .block(s.client.call::<ep::CopyMachineAssignment>(&machine, &copy))
-                .map_err(|e| scope_hint(e, &machine))?;
-            (machine, update)
-        }
-        _ => {
-            let copy = sk1ll_daemon::local_api::HarnessCopyRequest { from: from.into(), to: to.into() };
-            (own.clone(), s.block(s.client.call::<ep::CopyHarnessAssignment>((), &copy))?)
-        }
-    };
-    let (machine, update) = update;
-    if !update.errors.is_empty() {
-        println!("Assignment of {machine} was saved at revision {}.", update.revision);
-        for error in &update.errors {
-            eprintln!("{error}");
-        }
-        bail!("Could not apply all placements");
-    }
-    for e in &update.entries {
-        println!("{}: {}", e.harness, toggle_text(e.kind, e.name.as_deref(), e.after));
-    }
-    println!("{to}: {from}'s Assignment, both defaults and every toggle");
-    let whose = if s.status.mode == DaemonMode::Standalone { "local" } else { "fleet" };
-    let unchanged = match machine == own {
-        true => update.revision == s.status.assignment_revision,
-        false => update.entries.is_empty(),
-    };
-    match unchanged {
-        true => println!("{whose} assignment of {machine} unchanged at revision {}", update.revision),
-        false => println!("{whose} assignment of {machine} is now revision {}", update.revision),
-    }
-    Ok(())
-}
-
-/// One Assignment toggle as `assign` echoes it: `skill pdf off`, `rules default on`.
-fn toggle_text(kind: ToggleKind, name: Option<&str>, value: Option<bool>) -> String {
-    let what = match (kind, name) {
-        (ToggleKind::NewSkillsDefault, _) => "skills default".to_string(),
-        (ToggleKind::NewRulesDefault, _) => "rules default".to_string(),
-        (ToggleKind::Skill, name) => format!("skill {}", name.unwrap_or("?")),
-        (ToggleKind::Rule, name) => format!("rule {}", name.unwrap_or("?")),
-    };
-    let value = match value {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => "default",
-    };
-    format!("{what} {value}")
-}
-
-/// Another Machine's harness, as its last report names them: the server
-/// refuses a harness the Machine doesn't have.
-fn require_machine_harness(s: &Session, machine: &str, harness: &str) -> Result<()> {
-    require_machine_harnesses(s, machine, &[harness]).map(drop)
-}
-
-/// Checks that `machine` reported each of `harnesses`, all in one report;
-/// returns the registration it belongs to.
-fn require_machine_harnesses(s: &Session, machine: &str, harnesses: &[&str]) -> Result<String> {
-    let fleet = s.block(s.client.call::<ep::Fleet>((), &()))?;
-    let Some(row) = fleet.machines.iter().find(|m| m.id == machine) else {
-        bail!("no machine `{machine}` in the fleet (see `sk1ll fleet`)");
-    };
-    if let Some(report) = &row.report
-        && !report.harnesses.is_empty()
-        && let Some(harness) = harnesses.iter().find(|name| !report.harnesses.iter().any(|h| h.name == **name))
-    {
-        bail!(
-            "{machine} has no harness `{harness}`; it has {}",
-            report.harnesses.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ")
-        );
-    }
-    Ok(row.registration.clone())
-}
-
-/// The server refuses a `self`-scope Machine another's Assignment: say what that means.
-fn scope_hint(e: anyhow::Error, machine: &str) -> anyhow::Error {
-    match e.downcast_ref::<sk1ll_daemon::client::ClientError>() {
-        Some(client) if client.status == Some(403) => anyhow::anyhow!(
-            "{client}; change {machine}'s Assignment on {machine} itself, or from a machine that joined with `fleet` scope"
-        ),
-        _ => e,
-    }
-}
-
-/// What `assign` toggles: an item (`None` when only defaults, or `--all`, change).
-fn assign_target(
-    kind: Option<Kind>,
-    name: Option<String>,
-    state: Option<Switch>,
-    default_skills: Option<Switch>,
-    default_rules: Option<Switch>,
-    all: Option<Switch>,
-) -> Result<Option<(Kind, String, Switch)>> {
-    match (kind, name, state) {
-        (Some(kind), Some(name), Some(state)) => Ok(Some((kind, name, state))),
-        (None, None, None) if default_skills.is_some() || default_rules.is_some() || all.is_some() => Ok(None),
-        _ => bail!(
-            "usage: sk1ll assign <harness> <skill|rule> <name> <on|off>, \
-             or sk1ll assign <harness> --default-skills|--default-rules|--all <on|off>"
-        ),
-    }
-}
-
 impl Kind {
     fn label(self) -> &'static str {
         match self {
@@ -1503,58 +1258,45 @@ impl Kind {
     }
 }
 
-/// The Item ID `assign` toggles.
-fn resolve_assignment_item(repo: &RepoContent, kind: Kind, name: &str) -> Result<sk1ll_core::ItemId> {
-    let found = match kind {
-        Kind::Skill => repo.skills.iter().find(|s| s.name == name).map(|s| &s.id),
-        Kind::Rule => repo.rules.iter().find(|r| r.name == name).map(|r| &r.id),
-    };
-    match found {
-        Some(Some(id)) => Ok(id.clone()),
-        // The engine writes missing IDs first, except into a pending pull.
-        Some(None) => {
-            bail!("{} {name} has no Item ID yet; finish the pending pull with `sk1ll pull` first", kind.label())
-        }
-        None => bail!("no {} named `{name}` in the repo", kind.label()),
-    }
-}
-
-/// What stands between this Machine and the latest Baseline, as `status`
-/// says it before the sync plan: Blocked (and on what), a pull to run, a
-/// push the server refused.
-fn print_machine_state(status: &sk1ll_daemon::local_api::StatusView) {
+/// What stands between this Machine and the others, as `status` says it
+/// before the sync plan: the harness review, Blocked (and on what),
+/// histories that went apart, the backup and the linked Machines.
+fn print_machine_state(s: &Session) -> Result<()> {
+    let status = &s.status;
     let report = &status.report;
+    if status.review_harnesses {
+        println!("{REVIEW}");
+    }
     if report.blocked {
-        let baseline = status.server_baseline.as_deref().map(short).unwrap_or("the new one");
-        println!("blocked: the pull of baseline {baseline} is pending; {}", report_hint(&report.clashes));
-    } else if report.behind {
-        println!("behind: a newer baseline is waiting; run `sk1ll pull`");
+        let commit = status.stopped.as_ref().map_or("the new one", |stopped| short(&stopped.commit));
+        println!("blocked: the update to {commit} is pending; {}", report_hint(&report.clashes));
     }
-    if let Some(reason) = &report.push_refused {
-        println!("push refused by the server: {reason}");
-        println!("pushing again won't help: fix what it names and commit the fix");
+    for divergence in &status.divergences {
+        println!(
+            "{} and this Machine each have commits the other lacks; integrate them with `sk1ll resolve {}`",
+            terminal_text(&divergence.name),
+            resolve::argument(divergence)
+        );
     }
-    print_keep_report(&status.keep_report);
-    if let Some(line) = server_version_line(status) {
+    if let Some(line) = status.backup.as_ref().and_then(backup::status_line) {
         println!("{line}");
     }
+    if let Some(reason) = &report.push_refused {
+        println!("push refused by the backup: {}", terminal_text(reason.trim()));
+        println!("pushing again won't help: fix what it names and commit the fix");
+    }
+    let peers = s.block(s.client.call::<ep::Peers>((), &()))?;
+    for request in &peers.requests {
+        println!("{} asks to be linked; see `sk1ll peer`", terminal_text(&request.machine.name));
+    }
+    for peer in &peers.peers {
+        println!("linked: {:<18} {}", terminal_text(&peer.name), peer::describe(peer));
+    }
+    print_keep_report(&status.keep_report);
     if let Some(error) = &status.last_error {
         println!("last error: {error}");
     }
-}
-
-/// The Server's release, once it named one, with a hint when it is older
-/// than this Machine's. A protocol mismatch is in `last_error` already.
-fn server_version_line(status: &sk1ll_daemon::local_api::StatusView) -> Option<String> {
-    let server = status.server.as_ref()?.version.as_deref()?;
-    let ours = env!("CARGO_PKG_VERSION");
-    let older = matches!(release_order(server, ours), Some(std::cmp::Ordering::Less));
-    let compatible = status.connection != sk1ll_daemon::local_api::Connection::Incompatible;
-    Some(if older && compatible {
-        format!("server: sk1ll {server}, older than this Machine's {ours}; upgrade the Server to get its fixes")
-    } else {
-        format!("server: sk1ll {server}")
-    })
+    Ok(())
 }
 
 /// Orders two `major.minor.patch[-pre]` releases; a pre-release comes
@@ -1608,7 +1350,7 @@ fn report_hint(items: &[sk1ll_core::ItemRef]) -> String {
 fn print_recovered(e: &ConflictView, paths: bool) {
     let item = e.item.as_ref().map(ToString::to_string).unwrap_or_else(|| e.name.clone());
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    let age = e.displaced_at.map(|at| fleet::ago(now.saturating_sub(at) as i64)).unwrap_or_default();
+    let age = e.displaced_at.map(|at| session::ago(now.saturating_sub(at) as i64)).unwrap_or_default();
     // Restore keeps the version a pull is Blocked on as a changed entry, and any
     // other as an overwritten one.
     // A pull, and `recover adopt` (only over a path with no Draft change),
@@ -1762,7 +1504,7 @@ fn adopt_command(harness: &str, kind: &str, name: &str, reason: Option<&str>, qu
         return None;
     }
     let name = if qualified { format!("{kind}:{name}") } else { name.to_string() };
-    Some(format!("sk1ll adopt {} {}", fleet::shell_arg(harness), fleet::shell_arg(&name)))
+    Some(format!("sk1ll adopt {} {}", session::shell_arg(harness), session::shell_arg(&name)))
 }
 
 fn placement_name<'a>(kind: &str, name: &'a str) -> &'a str {
@@ -1892,7 +1634,8 @@ mod tests {
             (&["harnesses", "add"], &["skills", "instructions", "format", "mode"]),
             (&["harnesses", "remove"], &["take-out"]),
             (&["harnesses", "rename"], &["replace"]),
-            (&["assign"], &["default-skills", "default-rules", "all", "machine"]),
+            (&["harnesses", "confirm"], &["yes"]),
+            (&["assign"], &["default-skills", "default-rules", "all", "machine", "copy-from", "from"]),
             (&["conflicts"], &[]),
             (&["adopt"], &[]),
             (&["recover", "list"], &["paths"]),
@@ -1905,15 +1648,21 @@ mod tests {
             (&["push"], &[]),
             (&["restore"], &["all"]),
             (&["pull"], &["keep", "keep-all"]),
-            (&["join"], &["admin-token"]),
+            (&["clone"], &[]),
+            (&["backup", "set"], &[]),
+            (&["backup", "remove"], &[]),
+            (&["backup", "auto"], &[]),
+            (&["backup", "check"], &[]),
+            (&["peer", "list"], &[]),
+            (&["peer", "add"], &["yes"]),
+            (&["peer", "accept"], &["yes"]),
+            (&["peer", "decline"], &[]),
+            (&["peer", "remove"], &[]),
+            (&["peer", "allow"], &[]),
+            (&["peer", "disallow"], &[]),
+            (&["peer", "serve"], &[]),
+            (&["resolve"], &["ours", "theirs", "file", "message", "dry-run", "yes"]),
             (&["daemon"], &[]),
-            (&["fleet", "invite"], &["scope"]),
-            (&["fleet", "remove"], &["yes"]),
-            (&["fleet", "orphans"], &[]),
-            (&["fleet", "prune-orphans"], &["machine"]),
-            (&["fleet", "copy-assignment"], &["merge", "map", "yes"]),
-            (&["fleet", "log"], &["machine", "harness", "author", "item", "before", "limit"]),
-            (&["fleet", "undo"], &[]),
             (&["completions"], &[]),
         ];
         for &(path, flags) in contracts {

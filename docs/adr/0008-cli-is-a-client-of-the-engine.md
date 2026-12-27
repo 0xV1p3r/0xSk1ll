@@ -9,17 +9,11 @@ one set of guards (the engine lock, the World re-check after network I/O, the
 pending Pull, Item IDs). The CLI used to carry a second implementation for
 working directly, which drifted from the daemon's.
 
-Where the Assignment lives and what the repo talks to are chosen once, by
-whether the Machine joined: an `AssignmentStore` (the server, or the
-machine-local file) and a `Remote` (the server, or the repo's own origin),
-with one code path over them (ADR 0001, 0002, 0004).
-
 ## Considered Options
 
-- Keep direct mode: two implementations of every change, and joined writes
-  that opened their own server session.
+- Keep direct mode: two implementations of every change.
 - Require a running daemon: every command would fail on a machine that runs
-  none, standalone ones included.
+  none.
 
 ## Consequences
 
@@ -36,14 +30,13 @@ with one code path over them (ADR 0001, 0002, 0004).
   half-way is finished in the plan only, and a hand edit of the
   machine-local Assignment is read, not applied. Only an engine holding the
   machine lock finishes a pending rename, under its engine mutex.
-- The engine in a command's process runs nothing in the background. A joined
-  one connects to the server only for a request that needs the session (an
-  Assignment write, a Harness rename, an unmanaged Adopt) and does not pull
-  when it connects; git's fetch and push need no session.
+- The engine in a command's process runs nothing in the background. It
+  doesn't connect to linked Machines, so linking one and changing its
+  Assignment need the daemon; Push and Pull don't.
 - One engine at a time manages a Machine, whatever repo it is for. What it
   changes is mostly the Machine's: `machine.toml` and a pending Harness
-  rename, the Assignment (the machine-local file and its revision, or a
-  joined Machine's snapshot and its mirror), the state file and the harness
+  rename, the Assignment file and its revision, the state file, the
+  Machine's identity and its links, and the harness
   directories with their ownership indexes. So an engine takes the machine
   lock before it reads any of that, and holds it for its life: the daemon
   until it exits, a command's engine for the command. It is one OS lock per
@@ -58,7 +51,7 @@ with one code path over them (ADR 0001, 0002, 0004).
   name an engine knows `machine.toml` by, and `machine.toml`'s lock covers
   it. A daemon starting
   while a command's engine runs waits for it (up to 30 seconds), so it
-  loads what that command saved. `join` and `init` hold it too.
+  loads what that command saved. `init` holds it too.
 - A command that changes something while another engine manages the
   Machine is refused: a daemon for another repo says it manages that repo
   (select it, or stop the daemon); a running command's engine, or one for
@@ -77,10 +70,6 @@ with one code path over them (ADR 0001, 0002, 0004).
   hand edit (at startup, or before a toggle or a reconcile) records only
   its revision, by the same compare-and-swap against the exact bytes it
   read, so a second edit landing in between is read again, not replaced.
-- A joined Machine's commands that change something work on the repo it
-  joined; another selected repo is refused. A preview of another repo
-  reads it as a standalone one.
 - `sk1ll init` creates a repo itself unless a daemon waits for one there: it
-  makes what an engine then manages. `join` and `setup` keep their own steps.
-- Fleet commands work without a daemon, through an engine for the joined repo.
+  makes what an engine then manages.
 - The CLI needs Unix, like the daemon.

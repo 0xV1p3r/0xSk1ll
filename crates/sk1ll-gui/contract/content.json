@@ -1,9 +1,4 @@
 {
-  "assignment_state": {
-    "awaiting": "awaiting",
-    "current": "current",
-    "stale": "stale"
-  },
   "content_query": {
     "harness": "claude",
     "hash": "sha256:one",
@@ -116,7 +111,6 @@
     "item": "skill:notes"
   },
   "explanation": {
-    "assignment": "current",
     "harnesses": [
       {
         "harness": "claude",
@@ -144,7 +138,7 @@
           {
             "action": null,
             "command": null,
-            "message": "waiting for the Server"
+            "message": "could not read the Harness"
           }
         ],
         "not_applicable": "codex has no skills directory",
@@ -154,8 +148,8 @@
           "state": "unknown"
         },
         "setting": {
-          "enabled": null,
-          "source": "unknown"
+          "enabled": false,
+          "source": "new_harness_default"
         }
       }
     ],
@@ -275,8 +269,7 @@
   "setting_source": {
     "explicit": "explicit",
     "harness_default": "harness_default",
-    "new_harness_default": "new_harness_default",
-    "unknown": "unknown"
+    "new_harness_default": "new_harness_default"
   },
   "severity": {
     "error": "error",

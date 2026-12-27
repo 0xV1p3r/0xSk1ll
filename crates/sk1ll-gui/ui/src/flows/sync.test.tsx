@@ -5,7 +5,7 @@ import { dialog, harnessAction, heading, isDisabled, launch } from './harness';
 import type { PlacementView } from '../types';
 
 it('applies the reviewed sync plan only after confirming, and asks again whenever the plan changed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   // The header offers it on every screen.
   daemon.override('preview_sync', () => Promise.reject({ message: 'sync is already running' }));
@@ -47,7 +47,7 @@ it('applies the reviewed sync plan only after confirming, and asks again wheneve
 });
 
 it('previews the instruction files a Harness would get, file by file', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await harnessAction(user, 'claude', 'Preview instructions');
   let preview = await dialog('Preview instructions for claude');

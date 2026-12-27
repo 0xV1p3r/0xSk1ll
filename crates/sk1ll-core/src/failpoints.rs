@@ -138,12 +138,8 @@ points! {
     ContentAccess,
 
     // Pull. The path is the skills repo unless noted.
-    /// Unpushed commits are replayed; the last checks against the Draft
-    /// are next.
+    /// The last checks against the Draft are next.
     PullChecks,
-    /// The branch moved back from unpushed commits that conflict; what the
-    /// un-commit staged is recorded next.
-    PullUncommitted,
     /// The last checks passed; the journal is written next.
     PullJournal,
     /// The journal is written; this path is next. Reached once per path,
@@ -164,13 +160,10 @@ points! {
     /// The branch moved; the journal is removed next.
     PullDone,
 
-    // Keeping the Draft's versions through a pull (`Repo::pull_keeping`).
+    // Keeping the Draft's versions through a pull (`Repo::apply_keeping`).
     // The path is the skills repo unless noted.
     /// The keep's journal is written; the restore is next.
     KeepRestore,
-    /// Inside the restore: this path's staging is journaled as the keep's
-    /// own; its index entry is reset next. Path: the file.
-    KeepOwned,
     /// Inside the restore: this file's recovery entry is journaled; the
     /// file has yet to move into it. Path: the file.
     KeepRecorded,
@@ -226,9 +219,6 @@ points! {
     // `machine.toml` unless noted.
     /// A reviewed sync: after the review matched the plan, before it applies.
     DaemonAfterSyncReview,
-    /// A rejoin: the old registration was found replaceable, before the new
-    /// one is stored.
-    DaemonBeforeRejoinPersist,
     /// `POST /harnesses/apply`: holding the harness-change lock, before the
     /// change is made.
     DaemonApplyEntered,
@@ -246,39 +236,6 @@ points! {
     /// The machine-local assignment store: before a write is swapped in.
     /// Path: the store file.
     DaemonStoreBeforeSwap,
-    /// A joined Machine storing an Assignment snapshot the Server sent or
-    /// confirmed. Path: the snapshot file. Failing it fails the save.
-    DaemonSnapshotSave => fault,
-    /// Joining: after the snapshot was taken, before the daemon state is
-    /// saved. Path: the daemon state file. Failing it fails the join there.
-    DaemonJoinAfterSnapshot => fault,
-    /// Joining: before the last of the credential files is written. Path:
-    /// that file.
-    DaemonJoinBeforeCredentials,
-    /// A Harness rename sent to the server: its answer is in, not applied
-    /// yet. A callback may block here; the daemon calls it off its async
-    /// runtime.
-    DaemonRenameAnswered,
-    /// The session's inbox: before a message from the server is handled. A
-    /// callback may block here; the daemon calls it off its async runtime.
-    DaemonServerMessage,
-    /// Before the daemon replaces itself with a fresh copy, as it does after
-    /// `POST /join`. Path: the daemon state file. A test's in-process engine
-    /// answers [`Action::Crash`] here, or the test process would be replaced.
-    DaemonRestart,
-
-    // Server (sk1ll-server's `failpoints` feature).
-    /// Confirming that a repo cleanup's git processes stopped. Path: the
-    /// repo. Failing it reports the cleanup unconfirmed.
-    ServerCleanupConfirmation => fault,
-    /// A request (a push, a Machine removal, an inventory read) found the
-    /// push lock held and is now in line for it: the lock hands over in
-    /// that order. Path: the repo.
-    ServerPushLockQueued,
-    /// A Machine removal: holding the push lock, on the blocking thread of
-    /// its database work, before it locks the database. Path: the repo. A
-    /// callback may block here.
-    ServerRemovalEntered,
 }
 
 /// What a callback has the operation do at a point.

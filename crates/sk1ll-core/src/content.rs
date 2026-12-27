@@ -135,7 +135,7 @@ pub(crate) fn tracked(root: &Path, revision: &str) -> Result<Vec<(String, String
 }
 
 /// Every repo Skill and Rule, including draft-deleted items, then unmanaged
-/// skills. `baseline` is the applied fleet revision, not an unpushed HEAD.
+/// skills. `baseline` is the commit the Machine is on.
 pub fn list(
     repo: &Repo,
     harnesses: &BTreeMap<String, Harness>,

@@ -13,6 +13,8 @@ const SK1LL_ENV: &[&str] = &[
     "SK1LL_DAEMON_STATE",
     "SK1LL_MACHINE_CONFIG",
     "SK1LL_ASSIGNMENT",
+    "SK1LL_SSH",
+    "SK1LL_TAILSCALE",
 ];
 
 /// An empty HOME of its own, with XDG directories inside it: what a spawned
@@ -49,7 +51,8 @@ impl Home {
     /// overrides from the test's own environment, none of the variables
     /// that point a tool at another config directory (which the CLI offers
     /// as harnesses, [`sk1ll_core::machine::HOME_VARS`]), isolated git
-    /// ([`crate::git::isolate`]). A test sets those itself.
+    /// ([`crate::git::isolate`]), and no Tailscale but a script the test may
+    /// put at `<home>/tailscale`. A test sets those itself.
     pub fn apply<'a>(&self, cmd: &'a mut Command) -> &'a mut Command {
         let h = self.path();
         for var in SK1LL_ENV.iter().chain(sk1ll_core::machine::HOME_VARS.iter().map(|(var, _)| var)) {
@@ -60,7 +63,8 @@ impl Home {
             .env("XDG_DATA_HOME", h.join(".local/share"))
             .env("XDG_STATE_HOME", h.join(".local/state"))
             .env("XDG_CACHE_HOME", h.join(".cache"))
-            .env("XDG_RUNTIME_DIR", h.join("run"));
+            .env("XDG_RUNTIME_DIR", h.join("run"))
+            .env("SK1LL_TAILSCALE", h.join("tailscale"));
         crate::git::isolate(cmd)
     }
 

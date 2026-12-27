@@ -1,6 +1,6 @@
 # 0xSk1ll
 
-Manages agent skills and instructions in one git repo and keeps every harness on every machine in step with it.
+Manages agent skills and instructions in one git repo and keeps every harness in step with it, on one machine or on several linked ones.
 
 ## Content
 
@@ -34,26 +34,24 @@ _Avoid_: Diagnostic, issue
 ## Where content goes
 
 **Machine**:
-One computer in the fleet, with a stable identity and its own harnesses.
-_Avoid_: Profile, host
+One computer that runs sk1ll, with an identity of its own, its own repo clone, Assignment and harnesses. It is complete by itself.
+_Avoid_: Profile, host, node
+
+**Linked Machine**:
+Another Machine that exchanges commits with this one directly, over SSH, after the user of each agreed to the **link**. In code and commands it is a `peer`.
+_Avoid_: Fleet, remote machine, client
 
 **Harness**:
 An agent tool on a machine (Claude Code, Codex, ...) that receives skills and/or instructions.
 _Avoid_: Target
 
-**Fleet**:
-All machines that share one repo.
-
 **Assignment**:
-Which skills and rules are enabled in which harness on which machine. It is live fleet state held by the server, not part of the repo, so it has no draft.
+Which skills and rules are enabled in which harness on a machine. Each Machine holds its own; it is not part of the repo, so it has no draft. Another Machine shows a copy of it, and may change it only where this one allows that.
 _Avoid_: Profile, selection, enablement
 
-**Orphan toggle**:
-An explicit Assignment toggle whose Item ID is absent from the Baseline and every Machine's last report. It is inert and can be cleared from the Assignment matrix or with `sk1ll fleet prune-orphans`.
-
-**Server**:
-The self-hosted fleet server: the fleet's git remote, which also holds its assignments and machine status and tells machines when to pull. Always means this one; the daemon's endpoint is its **local API**.
-_Avoid_: Hub, relay, coordinator
+**Backup**:
+The Git remote the user chose for the repo's history, reached with their own Git credentials. Optional, and independent of linked Machines.
+_Avoid_: Server, origin (in user-facing text), mirror
 
 **Preset instance**:
 A Harness built from a preset in another config directory of the same tool (its `home`), e.g. `claude_2` in `~/.claude_2`. Its **kind** is that preset; a preset's own kind is itself, and a custom Harness has none. A Rule's `harnesses:` matches a Harness's name or kind.
@@ -62,14 +60,15 @@ _Avoid_: Profile, account (for the Harness)
 **Opt-in preset**:
 A built-in Harness configuration that needs explicit enablement in `machine.toml` before sync uses it. Gemini’s skills directory is also opt-in.
 
-**Registration**:
-A Machine’s membership instance in the Fleet. Each join gets a new registration ID, even when the Machine ID is reused. Assignment writes can check that ID to guard against a concurrent rejoin. The daemon tags its stored Assignment snapshot with its registration and ignores one of another.
-
 ## State
 
 **Baseline**:
-The committed, pushed state of the repo; the same for every machine.
+The commit checked out on this Machine. Linked Machines have the same one once they are in step.
 _Avoid_: Git state, main
+
+**Diverged**:
+Two histories each have commits the other lacks. Both stay as they are until the user **resolves** them: reviews a merge on one Machine and commits it. In the UI, histories that *went apart*.
+_Avoid_: Conflict, fork
 
 **Draft**:
 Uncommitted changes to the repo on one machine; private to that machine and live in its harnesses.
@@ -83,14 +82,14 @@ A reconcile that plans and reads every tree again, whatever the fingerprint of i
 _Avoid_: Resync, rescan
 
 **Commit**:
-To record selected draft items as a new commit on the fleet branch. It reaches the fleet once it is pushed.
+To record selected draft items as a new commit, which becomes this Machine's Baseline. Linked Machines that are connected get it right away.
 _Avoid_: Promote, publish
 
 **Push**:
-To send commits to the server, making them the new baseline.
+To send commits to the Backup. It only ever adds to the Backup's history.
 
 **Pull**:
-To fetch the latest baseline and carry the draft on top; it never merges, it stops as **Blocked** instead.
+To apply newer commits from the Backup and carry the draft on top; it never merges, it stops as **Blocked** instead. Commits from a linked Machine are applied the same way, without asking.
 
 **Restore**:
 To discard (part of) a draft and return it to baseline. The discarded version stays in **Recovery**.
@@ -106,10 +105,10 @@ _Avoid_: Import (reserved for external git sources), take in
 
 **Recovery**:
 Where sk1ll sets aside content it moves out of a harness, out of the way of a Pull or out of the draft on Restore, so nobody's edit is lost. Each entry comes from a Harness or from the skills repo (a Pull or a Restore), and is unchanged, changed (it holds something only the user can decide on) or overwritten (an edit the user chose to replace, by a forced sync or a Restore). An unchanged entry is pruned after a grace period; the others stay until Adopted or discarded.
-_Avoid_: Displaced, backup, trash
+_Avoid_: Displaced, backup (reserved for the Git remote), trash
 
 **Daemon**:
-The background process on each machine that keeps its harnesses matching its draft and assignment, and talks to the server for it.
+The background process on each machine that keeps its harnesses matching its draft and assignment, connects to linked Machines and makes automatic backups. Its endpoint for the CLI and the GUI is the **local API**.
 _Avoid_: Agent (reserved for the AI tools that harnesses run)
 
 **Engine**:
@@ -120,29 +119,21 @@ _Avoid_: Direct mode
 A command that shows what a sync would do or what the repo holds (`status`, `render`, `sync --dry-run`, `list`, `draft`, `conflicts`, `recover list`) and changes nothing, not even what a reconcile would bring in line. It runs beside another engine.
 _Avoid_: Dry run (only for `sync --dry-run` itself)
 
-**Join code**:
-A single-use code that lets a new machine enter the fleet and receive its own credential.
-_Avoid_: Invite, fleet token
-
-**Scope**:
-What a machine may manage, set by the join code it joined with: `fleet` (the whole fleet) or `self` (only its own assignment, log entries and membership).
-_Avoid_: Role, permission level
-
 ## Machine status
 
-A machine has one headline status: the most severe that applies, in the order Offline, Blocked, Conflict, Behind, Drafting, In sync. **Conflict** is defined above.
+A machine has one headline status: the most severe that applies, in the order Offline, Blocked, Diverged, Conflict, Behind, Drafting, In sync. **Diverged** and **Conflict** are defined above.
 
 **Offline**:
-The server can't reach the machine; it shows a last-seen time.
+This Machine isn't connected to the linked one; it shows a last-seen time and the last report.
 
 **Blocked**:
-A new baseline clashes with the machine's draft, so the machine stays on its old baseline. Unpushed commits that conflict with it are turned back into Draft first, so they block the same way. Keep mine (`sk1ll pull --keep`) takes the new baseline and puts the machine's version of the clashing items back on top as Draft, each whole file; restoring them instead takes the new baseline's version and keeps the machine's in recovery. A pull also stops as Blocked when the new baseline writes a file through a git filter driver (Git LFS), which the skills repo doesn't support.
+A newer commit clashes with the machine's draft, so the machine stays on its old baseline. Keep mine (`sk1ll pull --keep`) takes the new baseline and puts the machine's version of the clashing items back on top as Draft, each whole file; restoring them instead takes the new baseline's version and keeps the machine's in recovery. A pull also stops as Blocked when the new baseline writes a file through a git filter driver (Git LFS), which the skills repo doesn't support.
 
 **Behind**:
-The machine hasn't picked up the latest baseline yet.
+The machine knows of a newer commit, from the Backup or a linked Machine, that it hasn't applied yet.
 
 **Drafting**:
 The machine has a draft.
 
 **In sync**:
-The machine is on the latest baseline, with no draft and no conflicts.
+None of the others: no newer commit it knows of, no draft and no conflicts.

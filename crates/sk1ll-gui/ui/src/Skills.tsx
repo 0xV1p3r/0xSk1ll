@@ -20,7 +20,7 @@ import { RowTags, TagEditor } from './Tags';
 import { Usage } from './Usage';
 import { SkillFile, canLeaveFile, type FileEditState, type FileLinks, type FileTarget } from './SkillFile';
 import { unifiedDiff } from './textDiff';
-import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, FleetView, StatusView } from './types';
+import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, PeersView, StatusView } from './types';
 
 const loadEditors = () => api.editors(true);
 const keyFor = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
@@ -61,8 +61,8 @@ const settleMs = 10000;
 // The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
 // come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
 type Selection = { key: string; visit: number; harness?: string; path?: string; line?: number | null; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
-export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, fleet, handoff = noHandoff, session, checklist = false, disconnected }: {
-  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; fleet: Resource<FleetView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
+export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, peers, handoff = noHandoff, session, checklist = false, disconnected }: {
+  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; peers: Resource<PeersView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
   /** The getting-started checklist shows, with its own buttons for an empty Library. */
   checklist?: boolean;
   /** Why nothing can be saved right now. */
@@ -235,7 +235,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'
         : isFiltered(filters) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
     <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
-      <DialogDescription>Added to this Machine's Draft.{status.mode !== 'standalone' && ' Other Machines get it after you Commit.'}</DialogDescription></DialogHeader>
+      <DialogDescription>Added to this Machine's Draft.{!!peers.data?.peers.length && ' Linked Machines get it after you Commit.'}</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
       <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} readOnly={createPending} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">{nameRule}</p>}</Field>
       <Field><FieldLabel htmlFor="new-description">Description (optional)</FieldLabel><Input id="new-description" value={description} readOnly={createPending} onChange={event => setDescription(event.target.value)} /></Field></FieldGroup>
@@ -244,7 +244,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} fleet={fleet} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
+        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} peers={peers} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
           assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
@@ -326,17 +326,11 @@ function VariantCompare({ item, base, variants, revision }: { item: string; base
   </div>;
 }
 
-function ServerRequired({ needed, children }: { needed: boolean; children: ReactNode }) {
-  return needed ? <Tooltip><TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>{children}</TooltipTrigger>
-    <TooltipContent>Needs a connection to the Server</TooltipContent></Tooltip> : children;
-}
-
-function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, fleet, assignment, guard, canLeave }: {
+function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, peers, assignment, guard, canLeave }: {
   findings: Finding[]; tags: string[]; filterTag: (tag: string) => void; initialPath?: string; initialLine?: number | null;
   missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
-  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; fleet: Resource<FleetView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
+  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; peers: Resource<PeersView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
-  const { connection } = status;
   const [location, setLocation] = useState(() => {
     const variant = entry.variants.find(value => value.locations.some(loc => loc.harness === initialHarness));
     return variant ? `${variant.hash}:${initialHarness}` : '';
@@ -382,16 +376,14 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
   const editorTrigger = useRef<HTMLButtonElement>(null);
   const preferred = editors.data?.editors.find(editor => editor.id === editors.data?.preferred_editor);
   const needsConversion = entry.type === 'import' || entry.type === 'unmanaged';
-  const needsServer = entry.type === 'unmanaged' && connection !== 'connected' && connection !== 'standalone';
   const resuming = !!choice?.resumable;
   const clash = entry.clashes_with_repo || (!resuming && entry.variants.some(variant => variant.resumable));
-  const canAdopt = !needsServer && !clash && !!choice;
+  const canAdopt = !clash && !!choice;
   const adoptLabel = resuming ? 'Resume adoption' : 'Adopt';
   const execute = (editorId?: string) => void mutation.run(async () => {
     let destination = entry.item;
     if (entry.type === 'import') { await api.fork(entry.name); destination = `skill:${entry.name}`; }
     if (entry.type === 'unmanaged') {
-      if (needsServer) throw new Error('Adopt needs a connection to the Server');
       if (!choice || clash) throw new Error('Choose a Harness variant with an available name before Adopt.');
       await api.adoptUnmanaged({ name: entry.name, harness: choice.harness, kind: 'skill' }); destination = `skill:${entry.name}`;
     }
@@ -415,7 +407,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
     }
     await editors.refresh();
   });
-  const disabledReason = needsServer ? 'Needs a connection to the Server' : entry.clashes_with_repo ? 'Name clashes with a repo Skill'
+  const disabledReason = entry.clashes_with_repo ? 'Name clashes with a repo Skill'
     : clash ? 'This variant differs from the personal copy of an interrupted Adopt' : !editors.data ? '' : !preferred ? 'No editors found' : '';
   // Adopt disables the button it was started from: focus goes on to Review in Draft, or back to the button if it failed.
   const adopting = useRef(false);
@@ -449,22 +441,22 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
         <DialogDescription>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning">Clashes with repo</Badge>}
-          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {status.awaiting_assignment ? 'Unknown' : entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>{status.mode === 'standalone' ? 'Open Assignment' : 'Open in Assignment matrix'}</Button></>}</div>
-        {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} standalone={status.mode === 'standalone'} disconnected={disconnected} changed={changed} filter={filterTag} />}
+          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Assigned on this Machine. Placement happens when it syncs.">Enabled on this Machine: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>Open Assignment</Button></>}</div>
+        {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} linked={!!peers.data?.peers.length} disconnected={disconnected} changed={changed} filter={filterTag} />}
       </DialogHeader>
       {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
           <Button variant="outline" onClick={() => { setRenameTo(entry.name); setRenameTouched(false); rename.reset(); setRenaming(true); }}>Rename…</Button>
           <Confirm label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `Your uncommitted edits will be lost. Restore ${renamedFrom} in Draft brings back the Baseline version.`
             : !restorable ? "This was never committed. Deleting it can't be undone." : entry.draft ? 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'
-            : connection === 'standalone' ? "This removes it from this Machine's Draft. Commit saves the deletion to the local repository." : "This removes it from this Machine's Draft. The deletion reaches other Machines after you commit and push it and they sync."} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
+            : `This removes it from this Machine's Draft. Commit makes the deletion part of the Baseline${peers.data?.peers.length ? ', which linked Machines get' : ''}.`} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
             toast({ title: `${entry.name} deleted in Draft`, ...restorable && { description: `Restore ${renamedFrom ?? 'it'} in Draft to bring back the Baseline version.`, action: { label: 'Review in Draft', run: () => reviewDraft(renamedFrom ? `${kind}:${renamedFrom}` : item) } } });
             close(); changed();
           }} />
         </>}
         {(entry.draft || fileSaved) && <Button ref={reviewButton} variant="outline" size="default" onClick={() => reviewDraft(item)}>Review in Draft</Button>}
         {entry.draft !== 'deleted' && <>
-          <ServerRequired needed={needsServer}><div className="flex" role="group" aria-label="Edit Skill">
+          <div className="flex" role="group" aria-label="Edit Skill">
             <Button variant="outline" size="default" className="rounded-r-none" disabled={(entry.type !== 'unmanaged' && !preferred) || mutation.pending || (entry.type === 'unmanaged' && !canAdopt)}
               onClick={event => { actionTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') execute(); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
                 {!mutation.pending && entry.type !== 'import' && entry.type !== 'unmanaged' && preferred && <EditorIcon editor={preferred} />}
@@ -478,7 +470,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
                 </DropdownMenuGroup>;
               })}<DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={() => void editors.refresh()}>Refresh editors</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent>
             </DropdownMenu>
-          </div></ServerRequired>
+          </div>
         </>}
       </div>
       {disabledReason && entry.draft !== 'deleted' && <p className="text-xs text-muted-foreground">{disabledReason}</p>}</div>}
@@ -487,7 +479,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
     {mutation.error && !confirmation && <div className="shrink-0 px-5 pt-4"><ErrorNotice error={mutation.error} /></div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
       <ItemFindings entry={entry} findings={findings} open={openFile} />
-      {entry.item && entry.type !== 'unmanaged' && <Usage entry={entry} item={entry.item} missing={missing} status={status} fleet={fleet} revision={revision} />}
+      {entry.item && entry.type !== 'unmanaged' && <Usage entry={entry} item={entry.item} missing={missing} status={status} peers={peers} revision={revision} />}
       <ErrorNotice error={editors.error} />
       {entry.draft === 'deleted' && <Notice title="Deleted in Draft">Browse the read-only Baseline files below.</Notice>}
       {entry.clashes_with_repo && <Notice title="Clashes with repo">A repo Skill already has this name. Adopt is unavailable.</Notice>}

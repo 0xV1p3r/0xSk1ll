@@ -268,7 +268,7 @@ pub(crate) fn target_path<'a>(editor: &Editor, target: &'a Target) -> &'a Path {
     }
 }
 const USER_ENV: &[&str] = &["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"];
-// A development Fleet sandboxes the GUI's HOME and XDG dirs but passes the user's own as SK1LL_EDITOR_*,
+// scripts/dev-machines.sh sandboxes the GUI's HOME and XDG dirs but passes the user's own as SK1LL_EDITOR_*,
 // so editors keep their settings. An empty value means the variable was unset.
 pub(crate) fn user_env(lookup: impl Fn(&str) -> Option<OsString>) -> Option<Vec<(&'static str, Option<OsString>)>> {
     lookup("SK1LL_EDITOR_HOME")?;

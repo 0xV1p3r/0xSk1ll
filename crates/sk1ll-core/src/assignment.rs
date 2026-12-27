@@ -5,18 +5,16 @@
 //! are kept apart: the new-items defaults are per kind, and a toggle's kind
 //! is known without looking up its item. Imports are skills.
 //!
-//! The fleet-wide assignment lives on the server (ADR 0001); this is one
-//! machine's slice of it, keyed by harness name and kept as a local file. A
-//! missing file means everything is enabled everywhere.
+//! Each machine owns its assignment (ADR 0004), keyed by harness name and
+//! kept as a local file. A missing file means everything is enabled
+//! everywhere.
 //!
-//! A harness without an entry follows [`Assignment::new_harnesses_default`]:
-//! everything enabled on a standalone Machine, everything off in a Fleet,
-//! where the server gives every harness a Machine reports an all-off entry.
-//! A Machine waiting for that entry plans with what it will get.
+//! A harness without an entry follows [`Assignment::new_harnesses_default`],
+//! everything enabled unless the file says otherwise.
 //!
 //! Every change of one value goes through [`Assignment::apply`], which
 //! validates it, materializes a flipped default and returns the earlier
-//! value, for the server's log and undo and the machine-local file alike.
+//! value.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -36,12 +34,12 @@ pub struct Assignment {
     #[serde(default)]
     pub harnesses: BTreeMap<String, HarnessAssignment>,
     /// What a harness without an entry has: everything enabled (`true`,
-    /// the standalone default) or everything off (`false`, a Fleet's).
+    /// unless set otherwise) or everything off (`false`).
     #[serde(default = "yes")]
     pub new_harnesses_default: bool,
 }
 
-/// The standalone Assignment: nothing set, everything enabled everywhere.
+/// A new Machine's Assignment: nothing set, everything enabled everywhere.
 impl Default for Assignment {
     fn default() -> Self {
         Self { harnesses: BTreeMap::new(), new_harnesses_default: true }
@@ -210,15 +208,9 @@ pub struct Materialized {
 }
 
 impl Assignment {
-    /// A Fleet Machine's Assignment before anything is set: every harness
-    /// starts all off.
-    pub fn fleet() -> Self {
-        Self { new_harnesses_default: false, ..Self::default() }
-    }
-
     /// `assignment.json` in sk1ll's state directory ([`crate::paths::state_dir`],
-    /// `$XDG_STATE_HOME/sk1ll` by default). A standalone Machine has it
-    /// nowhere else, so it is no cache.
+    /// `$XDG_STATE_HOME/sk1ll` by default). It is nowhere else, so it is no
+    /// cache.
     pub fn default_path() -> Result<PathBuf> {
         Ok(crate::paths::state_dir()?.join(ASSIGNMENT_FILE))
     }

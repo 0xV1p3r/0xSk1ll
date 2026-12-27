@@ -2,9 +2,7 @@
 //! against when no daemon is running. It is the daemon's engine, reconcile
 //! and local API, bound to no socket: a [`Client`] calls its router
 //! directly. It runs nothing in the background (no file watcher, periodic
-//! reconcile or pull), and connects to the server only for a request that
-//! needs the session (an Assignment write, a Harness rename); it does not
-//! catch up on connecting. Dropping it, or the runtime it runs on, ends it.
+//! reconcile). Dropping it, or the runtime it runs on, ends it.
 //!
 //! Like the daemon, it takes the machine lock ([`MachineLock`]) before it
 //! reads any of the Machine's state and holds it until it is dropped, so it
@@ -21,7 +19,7 @@ use anyhow::bail;
 
 use crate::client::Client;
 use crate::daemon::{Access, Daemon};
-use crate::{Config, DaemonState, MachineLock, PREPARED, api};
+use crate::{Config, MachineLock, PREPARED, api};
 
 /// The daemon's engine for one command, in this process.
 pub struct Engine {
@@ -30,8 +28,7 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// The engine for `cfg`'s Machine: joined if its state file says so,
-    /// else standalone on `cfg.repo` (located like the daemon's). Fails
+    /// The engine for `cfg`'s Machine, on `cfg.repo` (located like the daemon's). Fails
     /// while another process holds the machine lock. Must run within a
     /// Tokio runtime, after [`crate::prepare_process`].
     pub fn start(cfg: Config) -> anyhow::Result<Self> {
@@ -65,28 +62,14 @@ impl Engine {
         if !PREPARED.load(Ordering::SeqCst) {
             bail!("sk1ll_daemon::prepare_process must run before an engine starts");
         }
-        let engine = Self::build(cfg, writer, crate::daemon::RACY_WINDOW)?;
-        if writer {
-            // Read again under the machine lock: a join may have ended since.
-            crate::check_command_credentials(engine.daemon.ident.joined().ok())?;
-        }
-        Ok(engine)
+        Self::build(cfg, writer, crate::daemon::RACY_WINDOW)
     }
 
     fn build(cfg: Config, writer: bool, racy: std::time::Duration) -> anyhow::Result<Self> {
         sk1ll_core::git::require_git(sk1ll_core::git::MIN_VERSION)?;
         // Before anything of the Machine is read.
         let access = if writer { Access::OnDemand(MachineLock::acquire(&cfg)?) } else { Access::ReadOnly };
-        let mut state = DaemonState::load(&cfg.state)?;
-        // A read of another repo than the joined one reads it as a
-        // standalone repo: it is not the Fleet's.
-        let same = |a: &std::path::Path, b: &std::path::Path| {
-            a.canonicalize().unwrap_or_else(|_| a.to_path_buf()) == b.canonicalize().unwrap_or_else(|_| b.to_path_buf())
-        };
-        if !writer && state.as_ref().is_some_and(|s| cfg.repo.as_deref().is_some_and(|repo| !same(repo, &s.repo))) {
-            state = None;
-        }
-        let daemon = Daemon::for_machine(cfg, state, access, racy)?;
+        let daemon = Daemon::for_machine(cfg, access, racy)?;
         let client = Client::in_process(api::router(daemon.clone()));
         Ok(Self { daemon, client })
     }
@@ -98,6 +81,6 @@ impl Engine {
 
     /// The repo it manages.
     pub fn repo(&self) -> &std::path::Path {
-        self.daemon.ident.repo()
+        self.daemon.repo_root()
     }
 }

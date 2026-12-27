@@ -20,7 +20,7 @@ use tokio::net::UnixStream;
 use crate::local_api::endpoints as ep;
 use crate::local_api::*;
 
-/// The server's error, its response text, or the HTTP status.
+/// The daemon's error, its response text, or the HTTP status.
 fn failure_message(status: StatusCode, bytes: &[u8]) -> String {
     let message = serde_json::from_slice::<ErrorBody>(bytes)
         .map(|e| e.error)
@@ -90,9 +90,9 @@ impl Client {
         Self { transport: Transport::InProcess(router) }
     }
 
-    /// A client for the default socket (see [`crate::Config::default_socket`]).
+    /// A client for this Machine's daemon (see [`crate::Config::running_socket`]).
     pub fn default_socket() -> anyhow::Result<Self> {
-        Ok(Self::new(crate::Config::default_socket()?))
+        Ok(Self::new(crate::Config::paths_from_env()?.running_socket()))
     }
 
     /// The daemon's socket; empty for an engine in this process.
@@ -304,11 +304,6 @@ impl Client {
         self.call::<ep::Push>((), &()).await
     }
 
-    /// Joins again through the running daemon, which then restarts itself.
-    pub async fn join(&self, req: &JoinApiRequest) -> Result<crate::Joined> {
-        self.call::<ep::Join>((), req).await
-    }
-
     pub async fn harnesses(&self) -> Result<Vec<HarnessView>> {
         self.call::<ep::Harnesses>((), &()).await
     }
@@ -327,13 +322,13 @@ impl Client {
         self.call::<ep::SkillFile>(query, &()).await
     }
 
-    /// The Server's current assignment and revision, read together.
-    pub async fn assignment(&self, machine: &str) -> Result<AssignmentSnapshot> {
-        self.call::<ep::Assignment>(machine, &()).await
+    /// This Machine's Assignment and its revision, read together.
+    pub async fn assignment(&self) -> Result<AssignmentSnapshot> {
+        self.call::<ep::Assignment>((), &()).await
     }
 
-    pub async fn set_assignment(&self, machine: &str, changes: &AssignmentChanges) -> Result<AssignmentUpdate> {
-        self.call::<ep::SetAssignment>(machine, changes).await
+    pub async fn set_assignment(&self, changes: &AssignmentChanges) -> Result<AssignmentUpdate> {
+        self.call::<ep::SetAssignment>((), changes).await
     }
 
     pub async fn set_harness_assignment(&self, harness: &str, enabled: bool) -> Result<AssignmentUpdate> {

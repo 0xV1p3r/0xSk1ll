@@ -3,7 +3,7 @@
 Status: accepted and implemented.
 
 A **tag** is a label the user gives a Skill, Import or Rule to find it in the
-Library. Tags are shared by the Fleet, so they belong in the repo. They have
+Library. Tags are shared by all Machines, so they belong in the repo. They have
 to survive a rename and a fork, and an Import's files must stay exactly what
 its source has.
 
@@ -16,8 +16,8 @@ All tags are in `tags.toml` at the root of the skills repo:
 
 The key is the [Item ID](0006-items-have-stable-ids.md), so nothing has to
 move when an item is renamed, forked or updated. Editing tags is a Draft
-change to this one file, `other:tags.toml`, which is committed, pushed and
-pulled like any other.
+change to this one file, `other:tags.toml`, which is committed and
+sent to other Machines like any other.
 
 ## Considered Options
 
@@ -34,8 +34,8 @@ pulled like any other.
 
 ## Consequences
 
-- Two Machines that both edit tags before either pulls clash on the file, even
-  for different items. The Pull is Blocked and is resolved as for `sk1ll.toml`.
+- Two Machines that both edit tags before either has the other's clash on the
+  file, even for different items, and settle it as for `sk1ll.toml`.
 - Committing an item doesn't commit its tags. They are a Draft item of their
   own.
 - An entry for an Item ID that no item has is inert and stays, so restoring a

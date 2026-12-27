@@ -1,4 +1,4 @@
-// Getting a Machine going: the first-run wizard, joining a Fleet, and reaching a Daemon that isn't running.
+// Getting a Machine going: the first-run wizard, a repo from another Machine or a Git remote, and reaching a Daemon that isn't running.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
@@ -11,14 +11,8 @@ const toHarnesses = async (user: UserEvent, path?: RegExp) => {
   await user.click(await screen.findByRole('button', { name: 'Continue' }));
   return within(await screen.findByRole('list', { name: 'Harnesses' }));
 };
-const toJoin = async (user: UserEvent, path: RegExp) => {
-  await toHarnesses(user, path);
-  await user.click(screen.getByRole('button', { name: 'Continue' }));
-  return screen.findByLabelText('Server URL');
-};
-
-it('sets up a standalone Machine: chooses Harnesses before anything syncs, creates the repo, and follows the checklist', async () => {
-  const { daemon, user } = launch('standalone-first-run');
+it('sets up a new repo: chooses Harnesses before anything syncs, creates the repo, and follows the checklist', async () => {
+  const { daemon, user } = launch('first-run');
   const harnesses = await toHarnesses(user);
   expect(checked(harnesses.getByRole('checkbox', { name: 'Sync claude' }))).toBe(true);
   expect(harnesses.queryByRole('checkbox', { name: 'Sync gemini' })).toBeNull();
@@ -38,7 +32,7 @@ it('sets up a standalone Machine: chooses Harnesses before anything syncs, creat
   await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Sync codex' }))).toBe(false));
   expect(daemon.sent('set_setup_harness').at(-1)).toEqual({ name: 'codex', enabled: false });
   await user.click(screen.getByRole('button', { name: 'Back' }));
-  expect(await screen.findByRole('radio', { name: /Only this Machine/ })).toBeTruthy();
+  expect(await screen.findByRole('radio', { name: /Start a new skills repo/ })).toBeTruthy();
 
   await toHarnesses(user);
   await user.click(screen.getByRole('button', { name: 'Continue' }));
@@ -54,12 +48,11 @@ it('sets up a standalone Machine: chooses Harnesses before anything syncs, creat
   await user.click(checklist.getByRole('button', { name: 'Dismiss' }));
   expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull();
   expect(localStorage.getItem('sk1ll-getting-started')).toBeNull();
-  expect(daemon.sent('fleet')).toEqual([]);
 });
 
 it('offers config folders found in the environment as on, and adds the kept ones as Harnesses on Continue', async () => {
   const instance = (kind: string, home: string) => ({ kind, home, skills: `${home}/skills`, instructions: `${home}/rules`, instructions_format: 'rules' as const, mode: 'symlink' as const });
-  const { daemon, user } = launch('standalone-first-run', { setup: daemon => daemon.harnessCandidates.push(
+  const { daemon, user } = launch('first-run', { setup: daemon => daemon.harnessCandidates.push(
     { name: 'claude_2', var: 'CLAUDE_CONFIG_DIR', harness: instance('claude', '/home/dev/.claude_2') },
     { name: 'codex-2', var: 'CODEX_HOME', harness: instance('codex', '/home/dev/.codex-work') },
     { name: 'copilot-2', var: 'COPILOT_HOME', harness: instance('copilot', '/home/dev/.claude/skills'), warning: 'overlaps claude' }) });
@@ -92,7 +85,7 @@ it('offers config folders found in the environment as on, and adds the kept ones
 
 it('lists the found config folders again after the Daemon refused one, so Continue adds only what is left', async () => {
   const instance = (kind: string, home: string) => ({ kind, home, skills: `${home}/skills`, instructions: `${home}/rules`, instructions_format: 'rules' as const, mode: 'symlink' as const });
-  const { daemon, user } = launch('standalone-first-run', { setup: daemon => daemon.harnessCandidates.push(
+  const { daemon, user } = launch('first-run', { setup: daemon => daemon.harnessCandidates.push(
     { name: 'claude_2', var: 'CLAUDE_CONFIG_DIR', harness: instance('claude', '/home/dev/.claude_2') },
     { name: 'codex-2', var: 'CODEX_HOME', harness: instance('codex', '/home/dev/.codex-work') }) });
   // The Daemon adds claude_2 and refuses codex-2, once.
@@ -120,7 +113,7 @@ it('lists the found config folders again after the Daemon refused one, so Contin
 
 it('says why the Daemon skipped a kept config folder, as it says why it refused one', async () => {
   const instance = (kind: string, home: string) => ({ kind, home, skills: `${home}/skills`, instructions: `${home}/rules`, instructions_format: 'rules' as const, mode: 'symlink' as const });
-  const { daemon, user } = launch('standalone-first-run', { setup: daemon => daemon.harnessCandidates.push(
+  const { daemon, user } = launch('first-run', { setup: daemon => daemon.harnessCandidates.push(
     { name: 'claude_2', var: 'CLAUDE_CONFIG_DIR', harness: instance('claude', '/home/dev/.claude_2') },
     { name: 'codex-2', var: 'CODEX_HOME', harness: instance('codex', '/home/dev/.codex-work') }) });
   await toHarnesses(user);
@@ -140,88 +133,67 @@ it('says why the Daemon skipped a kept config folder, as it says why it refused 
   expect(daemon.sent('adopt_harness_candidates')).toHaveLength(1);
 });
 
-it('marks the checklist commit step done after pushing part of the Draft', async () => {
+it('marks the checklist commit step done after committing part of the Draft', async () => {
   localStorage.setItem('sk1ll-getting-started', 'show');
-  const { daemon, user } = launch('fleet', { hash: '#/library', setup: daemon => daemon.machines.splice(1) });
-  const step = () => within(screen.getByText(/^Commit your Draft to the Fleet/).closest('li')!);
+  const { daemon, user } = launch('alone', { hash: '#/library' });
+  const step = () => within(screen.getByText(/^Commit your Draft/).closest('li')!);
   await screen.findByRole('region', { name: 'Getting started' });
   expect(step().getByText(', to do')).toBeTruthy();
+  // The app never asks for more than one Machine.
+  expect(within(screen.getByText('Connect another Machine').closest('li')!).getByText('Optional')).toBeTruthy();
 
   await user.click(step().getByRole('button', { name: 'Review Draft' }));
   await user.click(await screen.findByRole('checkbox', { name: 'Select rule:style' }));
   await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
   await user.click((await dialog('Commit to Baseline')).getByRole('button', { name: 'Commit' }));
-  await screen.findByText('Pushed to the Server.');
+  await screen.findByText('Commit complete');
   expect(daemon.status.report.drafts).toEqual(['rule:style']);
 
   await user.click(nav().getByRole('button', { name: 'Library' }));
-  expect(await step().findByText(', done')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull());
 });
 
-it('joins a Fleet: warns about plain HTTP, waits out the Daemon restart, then turns everything on and reports what failed', async () => {
-  const { daemon, user } = launch('standalone-first-run');
-  const url = await toJoin(user, /Join a Fleet/);
-  await user.type(url, 'http://10.0.0.5:7878');
-  expect(screen.getByText(/Plain HTTP sends this Machine's token unencrypted/)).toBeTruthy();
-  await user.clear(url); await user.type(url, 'http://localhost:7878');
-  expect(screen.queryByText(/Plain HTTP/)).toBeNull();
-  await user.clear(url); await user.type(url, ' https://skills.example.com ');
-  await user.type(screen.getByLabelText('Join code'), 'ONCE');
-  await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
-
-  expect(await screen.findByRole('heading', { name: 'Choose the starting Assignment', level: 1 })).toBeTruthy();
-  expect(screen.getByText('Last step')).toBeTruthy();
-  expect(daemon.sent('join')).toEqual([{ request: { server_url: 'https://skills.example.com', code: 'ONCE' } }]);
-  daemon.override('set_harness_assignment', args => args.harness === 'codex' ? Promise.reject({ message: 'Server unreachable' }) : undefined);
-  await user.click(screen.getByRole('button', { name: 'Turn everything on' }));
-  const notice = within(await screen.findByRole('alert'));
-  expect(notice.getByText('Not everything was turned on')).toBeTruthy();
-  expect(notice.getByText('codex: Server unreachable')).toBeTruthy();
-  expect(daemon.sent('set_harness_assignment')).toEqual([{ harness: 'claude', enabled: true }, { harness: 'codex', enabled: true }]);
-  expect(screen.queryByRole('button', { name: 'Leave everything off' })).toBeNull();
+it('restores a repo from a Git remote, and places nothing before the Harnesses were reviewed', async () => {
+  const { daemon, user } = launch('first-run');
+  await user.click(await screen.findByRole('radio', { name: /Restore from a Git remote/ }));
   await user.click(screen.getByRole('button', { name: 'Continue' }));
+  await user.type(await screen.findByLabelText('Git remote'), ' /srv/skills.git ');
+  daemon.override('clone_repo', () => Promise.reject({ message: 'repository not found' }));
+  await user.click(screen.getByRole('button', { name: 'Clone' }));
+  expect(await screen.findByText('repository not found')).toBeTruthy();
+  daemon.restore('clone_repo');
+  await user.click(screen.getByRole('button', { name: 'Clone' }));
+  await screen.findByRole('button', { name: 'Place Skills and Rules' });
+  expect(daemon.sent('clone_repo').at(-1)).toEqual({ url: '/srv/skills.git' });
+  expect(daemon.sent('confirm_harnesses')).toEqual([]);
+  const harnesses = within(await screen.findByRole('list', { name: 'Harnesses' }));
+  await user.click(harnesses.getByRole('checkbox', { name: 'Sync codex' }));
+  await waitFor(() => expect(checked(harnesses.getByRole('checkbox', { name: 'Sync codex' }))).toBe(false));
+  await user.click(screen.getByRole('button', { name: 'Place Skills and Rules' }));
   await heading('Library');
+  expect(daemon.sent('confirm_harnesses')).toHaveLength(1);
 });
 
-it('joins with an Assignment copied from another Machine, skipping the starting Assignment', async () => {
-  const { daemon, user } = launch('standalone-first-run');
-  await user.type(await toJoin(user, /Join a Fleet/), 'https://skills.example.com');
-  await user.type(screen.getByLabelText('Join code'), 'ONCE');
-  await user.type(screen.getByLabelText('Copy Assignment from Machine'), 'laptop');
-  await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
-  await heading('Library');
-  expect(screen.queryByRole('button', { name: 'Turn everything on' })).toBeNull();
-  expect(daemon.sent('join')[0]).toMatchObject({ request: { copy_from: 'laptop' } });
-});
-
-it('starts a new Fleet as its first Machine with the admin token, keeping the wizard while the join fails', async () => {
-  const { daemon, user } = launch('standalone-first-run');
-  const back = async () => { await user.click(screen.getByRole('button', { name: 'Back' })); await screen.findByRole('heading', { name: 'Choose Harnesses', level: 1 }); };
-  await user.type(await toJoin(user, /Join a Fleet/), 'https://skills.example.com');
-  await user.type(screen.getByLabelText('Join code'), 'ONCE');
-  // Back and Continue keep the fields, except a join code when the admin token is asked for instead.
-  await back();
+it('gets its repo from another Machine, once both agreed', async () => {
+  const { daemon, user } = launch('first-run');
+  await user.click(await screen.findByRole('radio', { name: /Connect to another Machine/ }));
   await user.click(screen.getByRole('button', { name: 'Continue' }));
-  expect((await screen.findByLabelText('Join code') as HTMLInputElement).value).toBe('ONCE');
-  await back();
-  await user.click(screen.getByRole('button', { name: 'Back' }));
-  expect(await screen.findByRole('heading', { name: 'Set up this Machine', level: 1 })).toBeTruthy();
-  expect(screen.getByRole('link', { name: 'How to deploy a Server' })).toBeTruthy();
-  expect((await toJoin(user, /Start a new Fleet/) as HTMLInputElement).value).toBe('https://skills.example.com');
-  expect(screen.getByText('Step 3 of 4')).toBeTruthy();
-  expect((screen.getByLabelText('Admin token') as HTMLInputElement).value).toBe('');
-  await user.type(screen.getByLabelText('Admin token'), 'wrong');
-  await user.type(screen.getByLabelText('Machine id'), 'first');
-  expect(screen.queryByLabelText('Copy Assignment from Machine')).toBeNull();
-  daemon.override('join', () => Promise.reject({ message: 'the server rejected the admin token' }));
-  await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
-  expect(await screen.findByText('the server rejected the admin token')).toBeTruthy();
-  daemon.restore('join');
-  await user.click(screen.getByRole('button', { name: 'Join Fleet' }));
-  expect(daemon.sent('join').at(-1)).toEqual({ request: { server_url: 'https://skills.example.com', code: '', admin_token: 'wrong', machine_id: 'first' } });
-  await user.click(await screen.findByRole('button', { name: 'Choose in the Assignment matrix' }));
-  await heading('Assignment matrix');
-  expect(daemon.sent('set_harness_assignment')).toEqual([]);
+  // A Machine without a repo has nothing to give.
+  daemon.found.brings_repo = false;
+  await user.type(await screen.findByLabelText('SSH destination'), 'desktop');
+  await user.click(screen.getByRole('button', { name: 'Find Machine' }));
+  expect(await screen.findByText('desktop has no skills repo either')).toBeTruthy();
+  expect(isDisabled(screen.getByRole('button', { name: 'Ask desktop to link' }))).toBe(true);
+  daemon.found.brings_repo = true;
+  await user.type(screen.getByLabelText('SSH destination'), '.lan');
+  await user.click(screen.getByRole('button', { name: 'Find Machine' }));
+  await user.click(await screen.findByRole('button', { name: 'Ask desktop to link' }));
+  expect(await screen.findByText('482 913')).toBeTruthy();
+  Object.assign(daemon.peers.peers[0], { link: 'connected' });
+  Object.assign(daemon.status, { repo_ready: true, review_harnesses: true });
+  await notify('peers'); await notify('status');
+  await user.click(await screen.findByRole('button', { name: 'Place Skills and Rules' }));
+  await heading('Library');
 });
 
 const service = (overrides: Partial<ServiceInfo>): ServiceInfo => ({ default_socket: true, binary: '/home/dev/.cargo/bin/sk1ll', manager: 'systemd', available: true, active: false, restartable: false, unit: null, ...overrides });
@@ -251,7 +223,7 @@ it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: 
     expect(screen.queryByRole('button', { name: /Copy systemctl/ })).toBeNull();
   } },
 ])('connection screen $name', async ({ mismatch: incompatible, info, check }) => {
-  const { daemon, user } = launch(incompatible ? 'fleet' : 'unreachable', { setup: daemon => {
+  const { daemon, user } = launch(incompatible ? 'linked' : 'unreachable', { setup: daemon => {
     daemon.override('daemon_service', () => info === 'fails' ? Promise.reject({ message: 'service info unavailable' }) : info);
     if (incompatible) daemon.override('status', () => Promise.reject(mismatch));
   } });
@@ -263,7 +235,7 @@ it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: 
 
 it('leaves the restart screen once the incompatible Daemon stops answering', async () => {
   let calls = 0;
-  launch('fleet', { setup: daemon => daemon.override('status', () => Promise.reject(calls++ ? { message: 'connection refused', unreachable: true } : mismatch)) });
+  launch('linked', { setup: daemon => daemon.override('status', () => Promise.reject(calls++ ? { message: 'connection refused', unreachable: true } : mismatch)) });
   await screen.findByText('Restart the Daemon');
   await notify('daemon-connection', { reachable: false });
   expect(await screen.findByText('Daemon is not running')).toBeTruthy();

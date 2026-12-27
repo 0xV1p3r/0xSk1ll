@@ -1,10 +1,10 @@
 //! The contract between the local API types the GUI consumes and `ui/src/types.ts`.
 //!
 //! Representative values of every type (and every enum variant) are serialized and compared with the golden files
-//! in `crates/sk1ll-gui/contract/`, then read back to prove they round-trip. Wire bodies the Daemon passes through
-//! from the Server (`FleetView`, Assignment changes and updates, copy previews, orphans, log facets, join codes)
-//! have their sample in `crates/sk1ll-proto/tests/wire.json` instead, checked by that crate's `wire.rs`. `ui/src/apiContract.ts` assigns the
-//! same files to the `types.ts` types, so `pnpm tsc` fails when the two sides drift apart.
+//! in `crates/sk1ll-gui/contract/`, then read back to prove they round-trip. Assignment changes and updates, which
+//! linked Machines exchange too, have their sample in `crates/sk1ll-proto/tests/wire.json` instead, checked by that
+//! crate's `wire.rs`. `ui/src/apiContract.ts` assigns the same files to the `types.ts` types, so
+//! `pnpm tsc` fails when the two sides drift apart.
 //!
 //! Enums are written as objects keyed by their serialized name (a tagged enum by its tag), so the TypeScript side
 //! sees each variant name as a literal key and can compare the set with its union. `SK1LL_BLESS=1` rewrites the files.
@@ -17,12 +17,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 use sk1ll_core::draft::Unkept;
-use sk1ll_core::git::plumbing::Setup;
 use sk1ll_core::imports::{FileWarning, ImportCommit, ImportState, WarningKind};
 use sk1ll_core::recovery::{Source as RecoverySource, State as RecoveryState};
 use sk1ll_core::sync::unmanaged::{Location, Variant};
 use sk1ll_core::{Change, Harness, HarnessAssignment, InstructionsFormat, ItemId, LinkMode};
-use sk1ll_daemon::Joined;
 use sk1ll_daemon::local_api::*;
 use sk1ll_daemon::service::{Manager, Started};
 use sk1ll_gui::commands::CommandError;
@@ -30,10 +28,7 @@ use sk1ll_gui::editors::{EditorKind, EditorView, EditorsView};
 use sk1ll_gui::events::ConnectionEvent;
 use sk1ll_gui::service::ServiceInfo;
 use sk1ll_gui::updates::{AvailableUpdate, Progress};
-use sk1ll_proto::{
-    ConflictRef, CopyMode, Expected, HarnessMapping, ImportError, LogCause, ReportedHarness, ReportedItem,
-    ToggleChange, ToggleKind,
-};
+use sk1ll_proto::{ConflictRef, ImportError, ReportedHarness, ReportedItem, ToggleChange, ToggleKind};
 
 /// `value` as JSON, after checking that the JSON reads back as the same value.
 fn sample<T: Serialize + DeserializeOwned>(value: T) -> Value {
@@ -91,7 +86,6 @@ fn claude() -> Harness {
 
 fn report() -> MachineReport {
     MachineReport {
-        seq: 7,
         baseline: Some("9f3c2a17d4e1".into()),
         drafts: vec![item("skill:release-notes"), item("rule:style")],
         unpushed: vec![item("skill:release-notes")],
@@ -108,7 +102,8 @@ fn report() -> MachineReport {
         clashes: vec![item("skill:deploy")],
         pull_pending: None,
         behind: true,
-        push_refused: Some("the Server refused the push".into()),
+        diverged: true,
+        push_refused: Some("the backup refused the push".into()),
     }
 }
 
@@ -119,24 +114,7 @@ fn assignment() -> Assignment {
         skills: BTreeMap::from([(id("01J0DEPLOY"), false)]),
         rules: BTreeMap::from([(id("01J0STYLE"), true)]),
     };
-    Assignment { harnesses: BTreeMap::from([("claude".into(), claude)]), ..Assignment::fleet() }
-}
-
-fn log_entry(id_: i64, kind: ToggleKind, cause: LogCause) -> LogEntry {
-    let item = kind.has_item();
-    LogEntry {
-        id: id_,
-        at: 1_760_000_000,
-        author: "dev@workstation".into(),
-        machine: "workstation".into(),
-        harness: "claude".into(),
-        kind,
-        item_id: item.then(|| id("01J0DEPLOY")),
-        name: item.then(|| "deploy".into()),
-        before: Some(true),
-        after: None,
-        cause,
-    }
+    Assignment { harnesses: BTreeMap::from([("claude".into(), claude)]), new_harnesses_default: true }
 }
 
 fn placement(kind: &str, reason: Option<&str>) -> PlacementView {
@@ -185,10 +163,6 @@ fn conflict() -> ConflictView {
     }
 }
 
-fn expected(revision: u64) -> Expected {
-    Expected { revision, registration: Some("reg-workstation".into()) }
-}
-
 fn import_update() -> ImportUpdate {
     ImportUpdate {
         name: "pdf".into(),
@@ -200,78 +174,85 @@ fn import_update() -> ImportUpdate {
 }
 
 fn status_golden() -> Value {
-    use Connection::*;
-    let connections = [Standalone, Connecting, Connected, Offline, AuthRejected, Incompatible, Revoked];
-    let _every = |c: Connection| match c {
-        Standalone | Connecting | Connected | Offline | AuthRejected | Incompatible | Revoked => (),
-    };
     use MachineStatus as S;
-    let statuses = [S::Offline, S::Blocked, S::Conflict, S::Behind, S::Drafting, S::InSync];
+    let statuses = [S::Blocked, S::Diverged, S::Conflict, S::Behind, S::Drafting, S::InSync];
     let _every = |s: MachineStatus| match s {
-        S::Offline | S::Blocked | S::Conflict | S::Behind | S::Drafting | S::InSync => (),
+        S::Blocked | S::Diverged | S::Conflict | S::Behind | S::Drafting | S::InSync => (),
     };
     let events = [
         Event::Status,
         Event::Draft,
         Event::Assignment { revision: 43 },
         Event::Imports { updates: vec![import_update()] },
-        Event::Fleet,
+        Event::Peers,
     ];
     let _every = |e: &Event| match e {
-        Event::Status | Event::Draft | Event::Assignment { .. } | Event::Imports { .. } | Event::Fleet => (),
+        Event::Status | Event::Draft | Event::Assignment { .. } | Event::Imports { .. } | Event::Peers => (),
     };
-    let joined = StatusView {
+    use BackupState as B;
+    let states = [B::Current, B::Pending, B::Ahead, B::Diverged, B::Unrelated, B::Refused];
+    let _every = |b: BackupState| match b {
+        B::Current | B::Pending | B::Ahead | B::Diverged | B::Unrelated | B::Refused => (),
+    };
+    let backup = |state| BackupView {
+        url: "git@github.com:dev/skills.git".into(),
+        automatic: true,
+        state,
+        confirmed: Some(Confirmed { commit: "9f3c2a17d4e1".into(), at: 1_760_000_000 }),
+        error: Some("could not resolve host github.com".into()),
+    };
+    let changes = [
+        BackupChange::Set { url: "git@github.com:dev/skills.git".into() },
+        BackupChange::Remove,
+        BackupChange::Automatic { enabled: false },
+    ];
+    let _every = |c: &BackupChange| match c {
+        BackupChange::Set { .. } | BackupChange::Remove | BackupChange::Automatic { .. } => (),
+    };
+    let linked = StatusView {
         machine_id: "workstation".into(),
-        server_url: Some("https://skills.example.com".into()),
-        mode: DaemonMode::Joined,
-        has_origin: true,
+        backup: Some(backup(B::Pending)),
+        divergences: vec![Divergence {
+            source: Source::Peer("m-laptop".into()),
+            name: "laptop".into(),
+            commit: "c0ffee123456".into(),
+        }],
+        stopped: Some(StoppedUpdate { source: Some(Source::Backup), commit: "c0ffee123456".into() }),
+        review_harnesses: true,
         repo_ready: true,
         repo: "/home/dev/.local/share/sk1ll/repo".into(),
         headline: MachineStatus::Conflict,
-        connection: AuthRejected,
-        last_error: Some("Server returned 401 Unauthorized".into()),
-        revoked: false,
-        server_baseline: Some("9f3c2a17d4e1".into()),
+        last_error: Some("sync ~/.kiro/skills: permission denied".into()),
         assignment_revision: 42,
-        awaiting_assignment: true,
-        auth_rejected_since: Some(1_760_000_000),
         report: report(),
         draft_commit_complete: true,
         version: "0.2.0 (abc1234567)".into(),
-        protocol: 2,
-        server: Some(ServerVersion { version: Some("0.1.0".into()), protocol: Some(1) }),
         keep_report: vec![
             Unkept { item: item("skill:deploy"), entry: Some("k-1".into()), error: "the Draft changed".into() },
             Unkept { item: item("rule:style"), entry: None, error: "deleted in the Draft".into() },
         ],
     };
-    let standalone = StatusView {
+    let alone = StatusView {
         machine_id: "laptop".into(),
-        server_url: None,
-        mode: DaemonMode::Standalone,
-        has_origin: false,
+        backup: None,
+        divergences: vec![],
+        stopped: None,
+        review_harnesses: false,
         repo_ready: false,
         repo: "/home/dev/skills".into(),
         headline: MachineStatus::InSync,
-        connection: Standalone,
         last_error: None,
-        revoked: false,
-        server_baseline: None,
         assignment_revision: 0,
-        awaiting_assignment: false,
-        auth_rejected_since: None,
         report: MachineReport::default(),
         draft_commit_complete: false,
         version: String::new(),
-        protocol: 2,
-        server: None,
         keep_report: vec![],
     };
     json!({
-        "status_view": { "joined": sample(joined), "standalone": sample(standalone) },
-        "connection": by_name(connections),
+        "status_view": { "linked": sample(linked), "alone": sample(alone) },
         "machine_status": by_name(statuses),
-        "daemon_mode": by_name([DaemonMode::Joined, DaemonMode::Standalone]),
+        "backup_view": by_tag("state", states.map(backup)),
+        "backup_change": by_tag("do", changes),
         "event": by_tag("type", events),
         "daemon_connection": [
             sample(ConnectionEvent { reachable: true, message: None, retry_in_ms: 0 }),
@@ -284,37 +265,10 @@ fn status_golden() -> Value {
     })
 }
 
-fn fleet_golden() -> Value {
+fn machines_golden() -> Value {
     use ToggleKind::*;
     let _every = |k: ToggleKind| match k {
         Skill | Rule | NewSkillsDefault | NewRulesDefault => (),
-    };
-    let causes = [
-        LogCause::Change,
-        LogCause::Undo { entry: 101 },
-        LogCause::DefaultMaterialized,
-        LogCause::MachineRemoved,
-        LogCause::HarnessAdded,
-        LogCause::HarnessRenamed { from: "claude-code".into(), to: "claude".into() },
-        LogCause::OrphanPruned,
-    ];
-    let _every = |c: &LogCause| match c {
-        LogCause::Change
-        | LogCause::Undo { .. }
-        | LogCause::DefaultMaterialized
-        | LogCause::MachineRemoved
-        | LogCause::HarnessAdded
-        | LogCause::HarnessRenamed { .. }
-        | LogCause::OrphanPruned => (),
-    };
-    let _every = |s: Scope| match s {
-        Scope::Fleet | Scope::SelfOnly => (),
-    };
-    let _every = |m: CopyMode| match m {
-        CopyMode::Replace | CopyMode::Merge => (),
-    };
-    let _every = |s: Setup| match s {
-        Setup::Cloned | Setup::Adopted => (),
     };
     let toggles = [Skill, Rule, NewSkillsDefault, NewRulesDefault].map(|kind| ToggleChange {
         harness: "claude".into(),
@@ -327,45 +281,81 @@ fn fleet_golden() -> Value {
             _ => Some(false),
         },
     });
-    let copy = MachineAssignmentCopy {
-        source: "laptop".into(),
-        harnesses: Some(vec![HarnessMapping { from: "claude".into(), to: "codex".into() }]),
-        mode: CopyMode::Replace,
-        expected: Some(expected(42)),
-        source_expected: Some(expected(17)),
+    use LinkState as L;
+    let links = [L::Connected, L::Offline, L::Waiting, L::Declined, L::Removed];
+    let _every = |l: LinkState| match l {
+        L::Connected | L::Offline | L::Waiting | L::Declined | L::Removed => (),
     };
-    let join = |code: &str, admin_token: Option<&str>| JoinApiRequest {
-        server_url: "https://skills.example.com".into(),
-        code: code.into(),
-        admin_token: admin_token.map(Into::into),
-        machine_id: Some("laptop".into()),
-        copy_from: Some("workstation".into()),
-        repo: Some("/home/dev/skills".into()),
+    use PeerSync as P;
+    let syncs = [P::Same, P::Behind, P::Ahead, P::Diverged, P::Unknown];
+    let _every = |s: PeerSync| match s {
+        P::Same | P::Behind | P::Ahead | P::Diverged | P::Unknown => (),
     };
-    let joined = |setup| Joined {
-        machine_id: "laptop".into(),
-        repo: "/home/dev/skills".into(),
-        setup,
-        harnesses: vec!["claude".into()],
-        revision: 1,
+    let snapshot = AssignmentSnapshot { revision: 42, assignment: assignment() };
+    let laptop = || MachineName { id: "m-laptop".into(), name: "laptop".into() };
+    let problem = |step| PeerProblem {
+        step,
+        message: "ssh: connect to host laptop: No route to host".into(),
+        lasting: step != CheckStep::Reach,
     };
+    let known = |link, sync| PeerView {
+        id: "m-laptop".into(),
+        name: "laptop".into(),
+        destinations: vec![PeerDestination {
+            destination: "dev@laptop".into(),
+            in_use: false,
+            problem: Some(problem(CheckStep::Reach)),
+        }],
+        link,
+        code: Some("482 913".into()),
+        problem: Some(problem(CheckStep::Reach)),
+        last_contact: Some(1_760_000_000),
+        may_manage: true,
+        manageable: true,
+        sync,
+        report: Some(report()),
+        assignment: Some(snapshot.clone()),
+    };
+    let incoming = PeerView {
+        destinations: Vec::new(),
+        code: None,
+        problem: None,
+        last_contact: None,
+        may_manage: false,
+        manageable: false,
+        report: None,
+        assignment: None,
+        ..known(LinkState::Waiting, P::Unknown)
+    };
+    use TailnetState as T;
+    let _every = |t: TailnetState| match t {
+        T::Missing | T::Down | T::Up => (),
+    };
+    let on_tailnet = |peer| TailnetMachine {
+        name: "laptop".into(),
+        destination: "laptop.tail1234.ts.net".into(),
+        online: true,
+        tailscale_ssh: false,
+        peer,
+    };
+    let tailnet = |state| TailnetView { state, machines: vec![on_tailnet(Some("m-laptop".into())), on_tailnet(None)] };
     json!({
-        "scope": by_name([Scope::Fleet, Scope::SelfOnly]),
-        "assignment_snapshot": sample(AssignmentSnapshot { revision: 42, assignment: assignment(), registration: Some("reg-workstation".into()) }),
-        "toggle_kind": by_tag("kind", toggles.clone()),
-        "log_cause": by_tag("type", causes),
-        "log_entry": by_tag("kind", [Skill, Rule, NewSkillsDefault, NewRulesDefault].map(|kind| log_entry(120, kind, LogCause::Change))),
-        "log_query": sample(LogQuery {
-            machine: Some("laptop".into()),
-            harness: Some("claude".into()),
-            author: Some("dev@workstation".into()),
-            item: Some("deploy".into()),
-            before: Some(51),
-            limit: Some(50),
+        "tailnet_view": by_tag("state", [T::Missing, T::Down, T::Up].map(tailnet)),
+        "assignment_snapshot": sample(snapshot.clone()),
+        "toggle_kind": by_tag("kind", toggles),
+        "peers_view": sample(PeersView {
+            machine: MachineName { id: "m-workstation".into(), name: "workstation".into() },
+            peers: vec![known(LinkState::Offline, P::Behind), incoming],
+            requests: vec![PeerRequestView { id: "sha256:0f1e".into(), machine: laptop(), code: "482 913".into(), at: 1_760_000_000, brings_repo: false }],
         }),
-        "copy_mode": by_tag("mode", [CopyMode::Replace, CopyMode::Merge].map(|mode| MachineAssignmentCopy { mode, ..copy.clone() })),
-        "join_api_request": { "code": sample(join("sk1ll-join-7Q2M", None)), "admin": sample(join("", Some("adm"))) },
-        "joined": by_tag("setup", [Setup::Cloned, Setup::Adopted].map(joined)),
+        "link_state": by_tag("link", links.map(|link| known(link, P::Same))),
+        "peer_sync": by_tag("sync", syncs.map(|sync| known(LinkState::Connected, sync))),
+        "peer_check": sample(PeerCheck {
+            problem: Some(problem(CheckStep::Login)),
+            found: Some(FoundMachine { machine: laptop(), version: "0.5.0".into(), brings_repo: false, takes_repo: true, linked: false }),
+        }),
+        "check_step": by_tag("step", CheckStep::ALL.map(problem)),
+        "add_peer_request": sample(AddPeerRequest { destination: "dev@laptop".into(), machine: "m-laptop".into() }),
     })
 }
 
@@ -376,15 +366,14 @@ fn draft_golden() -> Value {
     let pulls = [
         PullResult::UpToDate,
         PullResult::Updated { from: None, to: "9f3c2a17d4e1".into() },
-        PullResult::Blocked {
-            baseline: "9f3c2a17d4e1".into(),
-            items: vec![item("skill:deploy")],
-            pending: true,
-            uncommitted: vec!["7d1e9a0 Ship faster".into()],
-        },
+        PullResult::Blocked { baseline: "9f3c2a17d4e1".into(), items: vec![item("skill:deploy")], pending: true },
+        PullResult::Diverged { incoming: "c0ffee123456".into() },
     ];
     let _every = |p: &PullResult| match p {
-        PullResult::UpToDate | PullResult::Updated { .. } | PullResult::Blocked { .. } => (),
+        PullResult::UpToDate
+        | PullResult::Updated { .. }
+        | PullResult::Blocked { .. }
+        | PullResult::Diverged { .. } => (),
     };
     let entry = |change| DraftEntry {
         item: item("skill:release-notes"),
@@ -399,9 +388,49 @@ fn draft_golden() -> Value {
         in_baseline: true,
         draft,
         unpushed: false,
-        description: Some("Builds and ships the server container.".into()),
+        description: Some("Builds and ships the container.".into()),
+    };
+    let commit = |subject: &str| CommitInfo {
+        id: "c0ffee123456".into(),
+        subject: subject.into(),
+        author: "Dev".into(),
+        at: 1_760_000_000,
+        items: vec![item("skill:deploy")],
+    };
+    let settlements =
+        [Settlement::Ours, Settlement::Theirs, Settlement::Content { text: "Ship it carefully.\n".into() }];
+    let _every = |s: &Settlement| match s {
+        Settlement::Ours | Settlement::Theirs | Settlement::Content { .. } => (),
+    };
+    let overlap = Overlap {
+        path: "personal/deploy/SKILL.md".into(),
+        item: item("skill:deploy"),
+        ours: Some("Ship it fast.\n".into()),
+        theirs: Some("Ship it slowly.\n".into()),
+        merged: Some("<<<<<<< ours\nShip it fast.\n=======\nShip it slowly.\n>>>>>>> theirs\n".into()),
+        binary: false,
     };
     json!({
+        "merge_preview": sample(MergePreview {
+            ours: "9f3c2a17d4e1".into(),
+            theirs: "c0ffee123456".into(),
+            base: "4e5f6a7b8c9d".into(),
+            our_commits: vec![commit("Ship faster")],
+            their_commits: vec![commit("Ship slower")],
+            incoming: vec![item("skill:deploy"), item("rule:style")],
+            overlaps: vec![
+                overlap.clone(),
+                Overlap { path: "personal/deploy/logo.png".into(), ours: None, theirs: None, merged: None, binary: true, ..overlap },
+            ],
+            draft_clashes: vec![item("rule:style")],
+        }),
+        "settlement": by_tag("take", settlements.clone()),
+        "resolve_divergence_request": sample(ResolveRequest {
+            ours: "9f3c2a17d4e1".into(),
+            theirs: "c0ffee123456".into(),
+            settled: BTreeMap::from([("personal/deploy/SKILL.md".into(), settlements[2].clone())]),
+            message: Some("Merge laptop".into()),
+        }),
         "item_view": [sample(view(Some(ChangeKind::Modified))), sample(ItemView { id: None, description: None, ..view(None) })],
         "draft_entry": by_tag("change", [ChangeKind::Added, ChangeKind::Modified, ChangeKind::Deleted].map(entry)),
         "diff_view": [
@@ -414,10 +443,6 @@ fn draft_golden() -> Value {
             sha: "7d1e9a0b3c5f8e2d".into(),
             items: vec![item("skill:deploy")],
             message: "Ship faster".into(),
-            pushed: false,
-            push_error: Some("connection refused".into()),
-            push_refused: false,
-            uncommitted: false,
         }),
         "restore_request": sample(RestoreRequest { items: vec!["skill:deploy".into()], all: false, reviewed: reviewed() }),
         "restore_response": sample(RestoreResponse {
@@ -581,7 +606,6 @@ fn harness_golden() -> Value {
             placed: vec![placement("remove", None), placement("conflict", Some("edited"))],
             warnings: vec!["~/.claude is a symlink".into()],
             sync: vec![],
-            awaiting_assignment: false,
         }),
         "harness_applied": sample(HarnessApplied { harnesses: vec![choice()], errors: vec!["sync ~/.kiro/skills: permission denied".into()] }),
         "harness_taken_out": sample(HarnessTakenOut {
@@ -657,14 +681,8 @@ fn content_golden() -> Value {
     let _every = |s: Severity| match s {
         Severity::Error | Severity::Warning => (),
     };
-    let _every = |s: AssignmentState| match s {
-        AssignmentState::Current | AssignmentState::Stale | AssignmentState::Awaiting => (),
-    };
     let _every = |s: SettingSource| match s {
-        SettingSource::Explicit
-        | SettingSource::HarnessDefault
-        | SettingSource::NewHarnessDefault
-        | SettingSource::Unknown => (),
+        SettingSource::Explicit | SettingSource::HarnessDefault | SettingSource::NewHarnessDefault => (),
     };
     let _every = |s: PlacementState| match s {
         PlacementState::Placed
@@ -719,26 +737,24 @@ fn content_golden() -> Value {
         "explanation": sample(Explanation {
             item: item("skill:notes"),
             id: Some(id("01J0NOTES")),
-            assignment: AssignmentState::Current,
             harnesses: vec![
                 HarnessExplanation {
                     harness: "claude".into(),
-                    setting: Setting { source: SettingSource::Explicit, enabled: Some(true) },
+                    setting: Setting { source: SettingSource::Explicit, enabled: true },
                     not_applicable: None,
                     placement: Placement { state: PlacementState::Conflict, dest: Some("/home/dev/.claude/skills/notes".into()), mode: Some(LinkMode::Copy) },
                     issues: vec![Issue { message: "edited by hand in the harness".into(), action: Some("Adopt it.".into()), command: Some("sk1ll adopt claude notes".into()) }],
                 },
                 HarnessExplanation {
                     harness: "codex".into(),
-                    setting: Setting { source: SettingSource::Unknown, enabled: None },
+                    setting: Setting { source: SettingSource::NewHarnessDefault, enabled: false },
                     not_applicable: Some("codex has no skills directory".into()),
                     placement: Placement { state: PlacementState::Unknown, dest: None, mode: None },
-                    issues: vec![Issue { message: "waiting for the Server".into(), action: None, command: None }],
+                    issues: vec![Issue { message: "could not read the Harness".into(), action: None, command: None }],
                 },
             ],
         }),
-        "assignment_state": by_name([AssignmentState::Current, AssignmentState::Stale, AssignmentState::Awaiting]),
-        "setting_source": by_name([SettingSource::Explicit, SettingSource::HarnessDefault, SettingSource::NewHarnessDefault, SettingSource::Unknown]),
+        "setting_source": by_name([SettingSource::Explicit, SettingSource::HarnessDefault, SettingSource::NewHarnessDefault]),
         "placement_state": by_name([PlacementState::Placed, PlacementState::Pending, PlacementState::PendingRemoval, PlacementState::Conflict, PlacementState::NotPlaced, PlacementState::Unknown]),
     })
 }
@@ -761,7 +777,6 @@ fn imports_golden() -> Value {
             checked_at: Some(1_760_000_000),
             updates: vec![import_update()],
             errors: vec![ImportError { name: "internal-skills".into(), message: "git fetch failed".into() }],
-            skipped: vec![sk1ll_proto::ImportSkipped { name: "private".into(), reason: "not allowed by the Server".into() }],
             imports: vec![ImportEntry { name: "pdf".into(), source: "github:example/skills".into(), git_ref: "main".into(), path: "skills/pdf".into(), locked: Some("4e5f6a7b8c9d".into()), state: ImportState::Modified }],
         }),
         "import_state": by_name([ImportState::Clean, ImportState::Modified, ImportState::Missing]),
@@ -843,7 +858,7 @@ fn every_api_type_the_gui_consumes_matches_its_golden_json_and_round_trips() {
     let bless = std::env::var_os("SK1LL_BLESS").is_some_and(|v| v == "1");
     let goldens = [
         ("status", status_golden()),
-        ("fleet", fleet_golden()),
+        ("machines", machines_golden()),
         ("draft", draft_golden()),
         ("harness", harness_golden()),
         ("content", content_golden()),

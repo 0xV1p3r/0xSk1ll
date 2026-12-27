@@ -89,7 +89,9 @@ macro_rules! failpoint_error {
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("SK1LL_COMMIT"), ")");
 
 pub use assignment::{Assignment, HarnessAssignment, ToggleKind};
-pub use draft::{Change, DraftItem, FLEET_BRANCH, ItemRef, PullOutcome, default_commit_message, machine_author};
+pub use draft::{
+    Change, DraftItem, ItemRef, PullOutcome, REPO_BRANCH, Relation, default_commit_message, machine_author,
+};
 pub use engine::EngineLock;
 pub use imports::{
     FetchedLink, FetchedUpdates, ImportState, ImportStatus, ResolvedSource, SkillCandidate, UpdateReport, UpdateTargets,
@@ -133,8 +135,8 @@ pub enum Error {
     )]
     PullPending,
     /// The Baseline a pull would move onto (`baseline`) writes `paths`
-    /// through a git filter driver, which the skills repo doesn't support
-    /// (the server has no LFS endpoint). The pull changed nothing; `items`:
+    /// through a git filter driver, which the skills repo doesn't support.
+    /// The pull changed nothing; `items`:
     /// those `paths` belong to.
     #[error(
         "the skills repo uses a git filter driver (e.g. Git LFS) on {}; sk1ll doesn't support filter drivers in the \

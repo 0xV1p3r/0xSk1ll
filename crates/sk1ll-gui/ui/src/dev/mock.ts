@@ -13,14 +13,17 @@ export interface MockOptions {
 type Args = Record<string, unknown>;
 // What a test can see and change of the fake Daemon while the App runs against it.
 export interface MockDaemon {
-  status: T.StatusView; machines: T.MachineRow[]; items: T.ItemView[]; content: T.ContentEntry[];
+  status: T.StatusView; peers: T.PeersView; items: T.ItemView[]; content: T.ContentEntry[];
+  // This Machine's under `here`, a linked one's under its identity.
   assignments: Record<string, T.AssignmentSnapshot>; draft: T.DraftEntry[]; diffs: Record<string, string>;
-  conflicts: T.ConflictView[]; recovered: T.ConflictView[]; log: T.LogEntry[]; imports: T.ImportsView & { imports: T.ImportEntry[] };
+  conflicts: T.ConflictView[]; recovered: T.ConflictView[]; imports: T.ImportsView & { imports: T.ImportEntry[] };
   setupHarnesses: T.HarnessChoice[];
   // Config folders the app's environment points at (CLAUDE_CONFIG_DIR, ...); each is offered until a Harness has its name.
   harnessCandidates: T.HarnessCandidate[];
   // What the system folder chooser returns next; null: it was closed.
   pickedFolder: string | null;
+  // What answers at an SSH destination, and how the two histories compare while one is diverged.
+  found: T.FoundMachine; tailnet: T.TailnetView; merge: T.MergePreview;
   // Whether the Daemon answers, and whether the next sync would change anything.
   running: boolean; syncPending: boolean;
   // Every command the App sent, in order, without the event plugin's.
@@ -36,8 +39,8 @@ const now = Math.floor(Date.now() / 1000);
 // Reported Harnesses, each the preset of its name.
 const reported = (...names: string[]) => names.map(name => ({ name, kind: name }));
 const report = (overrides: Partial<T.MachineReport> = {}): T.MachineReport => ({
-  seq: 1, items: [], inventory_complete: true, baseline: '9f3c2a17d4e1', drafts: [], unpushed: [], conflicts: [], harnesses: reported('claude', 'codex'),
-  blocked: false, clashes: [], behind: false, ...overrides,
+  items: [], inventory_complete: true, baseline: '9f3c2a17d4e1', drafts: [], unpushed: [], conflicts: [], harnesses: reported('claude', 'codex'),
+  blocked: false, clashes: [], behind: false, diverged: false, ...overrides,
 });
 const harness = (skills: Record<string, boolean> = {}, rules: Record<string, boolean> = {}): T.HarnessAssignment =>
   ({ new_skills_default: true, new_rules_default: false, skills, rules });
@@ -63,28 +66,44 @@ function applyChange(assignment: T.Assignment, change: T.ToggleChange, existing:
 }
 
 export function installMock(scenario: string, options: MockOptions = {}): MockDaemon {
-  let standalone = scenario.startsWith('standalone');
-  const empty = scenario === 'empty' || scenario === 'standalone-first-run';
-  const local = report({ drafts: empty ? [] : ['skill:release-notes', 'rule:style'], unpushed: empty ? [] : ['skill:release-notes'],
-    conflicts: empty ? [] : [{ item: 'skill:code-review', harness: 'codex' }] });
+  const firstRun = scenario === 'first-run';
+  const alone = firstRun || scenario === 'alone' || scenario === 'backup' || scenario === 'review';
+  const empty = scenario === 'empty' || firstRun;
+  const diverged = scenario === 'diverged';
+  const backedUp = !alone || scenario === 'backup' || scenario === 'review';
+  const local = report({ drafts: empty ? [] : ['skill:release-notes', 'rule:style'], unpushed: empty || !backedUp ? [] : ['skill:release-notes'],
+    conflicts: empty ? [] : [{ item: 'skill:code-review', harness: 'codex' }], diverged });
   const status: T.StatusView = {
-    mode: standalone ? 'standalone' : 'joined', has_origin: !standalone || scenario === 'standalone-origin', repo_ready: scenario !== 'standalone-first-run',
-    machine_id: 'workstation', server_url: standalone ? null : 'https://skills.example.com', repo: '/home/dev/.local/share/sk1ll/repo',
-    headline: empty ? 'in_sync' : 'conflict', connection: standalone ? 'standalone' : scenario === 'auth' ? 'auth_rejected' : scenario === 'revoked' ? 'revoked' : 'connected',
-    last_error: scenario === 'auth' ? 'Server returned 401 Unauthorized' : null, revoked: scenario === 'revoked',
-    server_baseline: '9f3c2a17d4e1', assignment_revision: 42, awaiting_assignment: scenario === 'awaiting',
-    auth_rejected_since: scenario === 'auth' ? now - 600 : null, report: local,
-    draft_commit_complete: false,
+    repo_ready: !firstRun, machine_id: 'workstation', repo: '/home/dev/.local/share/sk1ll/repo',
+    headline: empty ? 'in_sync' : diverged ? 'diverged' : 'conflict',
+    backup: backedUp ? { url: 'git@github.com:dev/skills.git', automatic: !alone, state: empty ? 'current' : 'pending', confirmed: { commit: '8e2b1f06c3d95a47', at: now - 5400 } } : null,
+    divergences: diverged ? [{ source: 'peer-laptop', name: 'laptop', commit: '1b2c3d4e5f60' }] : [],
+    review_harnesses: scenario === 'review', last_error: null, assignment_revision: 42, report: local, draft_commit_complete: false,
   };
-  const machines: T.MachineRow[] = [
-    { id: 'workstation', scope: scenario === 'self' ? 'self' : 'fleet', registration: 'reg-workstation', status: status.headline, connected: true, joined_at: now - 86400 * 30, last_seen: now - 4, report: local },
-    { id: 'laptop', registration: 'reg-laptop', status: 'behind', connected: true, joined_at: now - 86400 * 12, last_seen: now - 40,
-      report: report({ baseline: '1b2c3d4e5f60', behind: true, harnesses: reported('claude') }) },
-    { id: 'ci-runner', registration: 'reg-ci-runner', status: 'offline', connected: false, joined_at: now - 86400 * 3, last_seen: now - 7200,
-      report: report({ harnesses: reported('codex') }) },
-    { id: 'build-box', registration: 'reg-build-box', status: 'blocked', connected: true, joined_at: now - 86400 * 8, last_seen: now - 12,
-      report: report({ blocked: true, clashes: ['skill:deploy'], drafts: ['skill:deploy'] }) },
-  ];
+  const peerView = (name: string, more: Partial<T.PeerView>): T.PeerView => ({ id: `peer-${name}`, name, link: 'connected',
+    destinations: [{ destination: `dev@${name}`, in_use: !more.link || more.link === 'connected', problem: more.problem }],
+    last_contact: now - 4, may_manage: false, manageable: true, sync: 'same', ...more });
+  const noRoute = (host: string): T.PeerProblem => ({ step: 'reach', message: `ssh: connect to host ${host} port 22: No route to host`, lasting: false });
+  const tailscaleCheck: T.PeerProblem = { step: 'login', lasting: true, message: `Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action "accept" for this Machine in the tailnet's SSH policy instead of "check"` };
+  const peers: T.PeersView = { machine: { id: 'peer-workstation', name: 'workstation' },
+    requests: scenario === 'request' ? [{ id: 'request-tablet', machine: { id: 'peer-tablet', name: 'tablet' }, code: '482 913', at: now - 20, brings_repo: false }] : [],
+    peers: alone ? [] : [
+      peerView('laptop', { may_manage: true, destinations: [
+        { destination: 'dev@laptop.lan', in_use: false, problem: noRoute('laptop.lan') }, { destination: 'dev@laptop.tail1234.ts.net', in_use: true }], sync: diverged ? 'diverged' : 'behind',
+        report: report({ baseline: '1b2c3d4e5f60', harnesses: reported('claude') }) }),
+      peerView('build-box', { destinations: [], manageable: false, last_contact: now - 12,
+        report: report({ blocked: true, clashes: ['skill:deploy'], drafts: ['skill:deploy'] }) }),
+      peerView('ci-runner', { link: 'offline', last_contact: now - 7200, problem: noRoute('ci-runner'),
+        report: report({ harnesses: reported('codex') }) }),
+      // What only a user can settle: a login Tailscale SSH holds up, and two links that are over.
+      ...scenario === 'unlinked' ? [
+        peerView('homelab', { link: 'offline', last_contact: now - 90000, problem: noRoute('homelab.lan'), sync: 'unknown', destinations: [
+          { destination: 'dev@homelab.lan', in_use: false, problem: noRoute('homelab.lan') }, { destination: 'dev@homelab', in_use: false, problem: tailscaleCheck }] }),
+        peerView('tablet', { link: 'declined', last_contact: undefined, manageable: false, sync: 'unknown' }),
+        peerView('old-laptop', { link: 'removed', last_contact: now - 260000, manageable: false, sync: 'unknown' }),
+      ] : [],
+    ] };
+  if (scenario === 'empty') peers.peers.length = 1;
   const items: T.ItemView[] = empty ? [] : [
     { item: 'skill:code-review', id: 'id-code-review', in_baseline: true, draft: null, unpushed: false, description: 'Reviews a diff for correctness bugs and suggests fixes.' },
     { item: 'skill:deploy', id: 'id-deploy', in_baseline: true, draft: null, unpushed: false, description: 'Builds and ships the server container.' },
@@ -113,12 +132,15 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   ];
   let preferredEditor = 'code';
   const assignments: Record<string, T.AssignmentSnapshot> = {
-    workstation: { revision: 42, new_harnesses_default: standalone, harnesses: { claude: harness({ 'id-deploy': false, 'id-old-skill': true }, { 'id-style': true }), codex: harness({}, { 'id-security': true }) } },
-    laptop: { revision: 17, new_harnesses_default: standalone, harnesses: { claude: harness({ 'id-code-review': true, ...scenario === 'self' && { 'id-laptop-orphan': true } }) } },
-    'ci-runner': { revision: 9, new_harnesses_default: standalone, harnesses: { codex: harness({}, {}) } },
-    'build-box': { revision: 5, new_harnesses_default: standalone, harnesses: { claude: harness(), codex: harness() } },
+    here: { revision: 42, new_harnesses_default: true, harnesses: { claude: harness({ 'id-deploy': false, 'id-old-skill': true }, { 'id-style': true }), codex: harness({}, { 'id-security': true }) } },
+    'peer-laptop': { revision: 17, new_harnesses_default: true, harnesses: { claude: harness({ 'id-code-review': true }) } },
+    'peer-ci-runner': { revision: 9, new_harnesses_default: true, harnesses: { codex: harness({}, {}) } },
+    'peer-build-box': { revision: 5, new_harnesses_default: true, harnesses: { claude: harness(), codex: harness() } },
   };
-  function syncPlacements(machine: T.MachineRow) {
+  // A linked Machine's Assignment is what it last sent.
+  for (const peer of peers.peers) peer.assignment = assignments[peer.id];
+  const members = () => [{ id: 'here', report: local as T.MachineReport | undefined, connected: true }, ...peers.peers.map(peer => ({ id: peer.id, report: peer.report, connected: peer.link === 'connected' }))];
+  function syncPlacements(machine: Pick<ReturnType<typeof members>[number], 'id' | 'report'>) {
     const report = machine.report;
     if (!report) return;
     for (const entry of report.items) {
@@ -130,14 +152,28 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   }
   function assignmentChanged(id: string) {
     assignments[id].revision++;
-    const machine = machines.find(m => m.id === id);
+    if (id === 'here') status.assignment_revision = assignments[id].revision;
+    const machine = members().find(m => m.id === id);
     if (machine?.connected) syncPlacements(machine);
   }
-  for (const machine of machines) {
-    machine.report!.items = items.flatMap(({ item, id, in_baseline }) =>
+  for (const machine of members()) {
+    if (!machine.report) continue;
+    machine.report.items = items.flatMap(({ item, id, in_baseline }) =>
       id && (in_baseline || machine.report === local) ? [{ item, id }] : []);
     syncPlacements(machine);
   }
+  const theirs = (subject: string, commit: string, at: number, changed: string[]): T.CommitInfo => ({ id: commit, subject, author: 'laptop', at, items: changed });
+  const merge: T.MergePreview = { ours: '9f3c2a17d4e1', theirs: '1b2c3d4e5f60', base: '55aa00112233',
+    our_commits: [{ ...theirs('Ask for one comment per finding', '9f3c2a17d4e1', now - 3000, ['skill:code-review']), author: 'workstation' }],
+    their_commits: [theirs('Review tests first', '1b2c3d4e5f60', now - 2400, ['skill:code-review']), theirs('Add a rollback step', '0a9b8c7d6e5f', now - 4000, ['skill:deploy'])],
+    incoming: ['skill:code-review', 'skill:deploy'], draft_clashes: [],
+    overlaps: [{ path: 'personal/code-review/SKILL.md', item: 'skill:code-review', binary: false,
+      ours: '# Code review\n\nRead the diff.\nLeave one comment per finding.\n', theirs: '# Code review\n\nRead the diff.\nStart with the tests.\n',
+      merged: '# Code review\n\nRead the diff.\n<<<<<<< ours\nLeave one comment per finding.\n=======\nStart with the tests.\n>>>>>>> theirs\n' }] };
+  const found: T.FoundMachine = { machine: { id: 'peer-desktop', name: 'desktop' }, version: '0.5.0', brings_repo: firstRun, takes_repo: false, linked: false };
+  const node = (name: string, more: Partial<T.TailnetMachine> = {}): T.TailnetMachine => ({ name, destination: `${name}.tail1234.ts.net`, online: true, tailscale_ssh: false, ...more });
+  const tailnet: T.TailnetView = { state: 'up', machines: [node('desktop'), ...alone ? [] : [node('laptop', { peer: 'peer-laptop' })],
+    node('nas', { tailscale_ssh: true }), node('attic', { online: false })] };
   const draft: T.DraftEntry[] = empty ? [] : [
     { item: 'skill:release-notes', change: 'added', paths: ['skills/release-notes/SKILL.md'], fingerprint: 'a1' },
     { item: 'rule:style', change: 'modified', paths: ['rules/style.md'], fingerprint: 'b2' },
@@ -167,30 +203,23 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       path: '/home/dev/.local/share/sk1ll/recovered/d-1', displaced_at: now - 3600 * 5, reason: 'Unmanaged directory replaced by an assigned Skill.', adoptable: true,
       source: 'harness', state: 'unchanged' },
   ];
-  const log: T.LogEntry[] = empty ? [] : Array.from({ length: 8 }, (_, i) => ({
-    id: 120 - i, at: now - i * 2400, author: i % 3 ? 'dev@workstation' : 'ops@laptop', machine: ['workstation', 'laptop'][i % 2],
-    harness: ['claude', 'codex'][i % 2], kind: i === 3 ? 'new_skills_default' : i % 2 ? 'rule' : 'skill',
-    item_id: i === 3 ? null : `id-${['deploy', 'style', 'code-review', null, 'security', 'release-notes', 'deploy', 'style'][i]}`,
-    name: i === 3 ? null : ['deploy', 'style', 'code-review', null, 'security', 'release-notes', 'deploy', 'style'][i],
-    before: i % 2 ? null : true, after: i % 2 ? true : false,
-    cause: i === 5 ? { type: 'undo', entry: 101 } : i === 6 ? { type: 'harness_added' } : { type: 'change' },
-  } as T.LogEntry));
-  // Log entries a copy wrote: like the Server, their undo materializes nothing.
-  const copied = new Set<number>();
-  // What a changed default gives an explicit toggle on `machine`, as the Server knows it: the Baseline and that
-  // Machine's last report.
+  // What a changed default gives an explicit toggle on a Machine: what that Machine knows, so its last report too.
   const existingFor = (machine: string): Pick<T.ItemView, 'item' | 'id'>[] =>
-    [...items.filter(item => item.in_baseline), ...machines.find(m => m.id === machine)?.report?.items ?? []];
-  const orphanToggles = (): T.Orphan[] => {
-    const known = new Set(items.filter(item => item.in_baseline || item.draft !== 'deleted').map(item => item.id));
-    for (const machine of machines) {
-      if (machine.id === status.machine_id) continue;
-      for (const item of machine.report?.items ?? []) known.add(item.id);
+    [...items.filter(item => item.in_baseline), ...members().find(m => m.id === machine)?.report?.items ?? []];
+  const change = (machine: string, { changes, replace = {}, expected }: T.AssignmentChanges) => {
+    const snapshot = assignments[machine];
+    if (expected && expected.revision !== snapshot.revision)
+      return Promise.reject({ status: 409, message: `the Assignment changed since revision ${expected.revision} (now ${snapshot.revision}); reload it` });
+    const existing = existingFor(machine);
+    let altered = false;
+    for (const [name, next] of Object.entries(replace)) {
+      altered ||= JSON.stringify(own(snapshot.harnesses, name)) !== JSON.stringify(next);
+      snapshot.harnesses[name] = structuredClone(next);
     }
-    return machines.flatMap(({ id: machine }) => Object.entries(assignments[machine]?.harnesses ?? {}).flatMap(([harness, h]) =>
-      (['skill', 'rule'] as const).flatMap(kind => Object.keys(kind === 'skill' ? h.skills : h.rules)
-        .filter(item_id => !known.has(item_id))
-        .map(item_id => ({ machine, harness, kind, item_id, name: log.find(entry => entry.item_id === item_id && entry.name)?.name ?? null })))));
+    for (const one of changes) altered = applyChange(snapshot, one, existing) !== undefined || altered;
+    if (altered) assignmentChanged(machine);
+    const { revision, ...assignment } = snapshot;
+    return delay({ revision, assignment } satisfies T.AssignmentUpdate, 400);
   };
   const harnesses: T.HarnessView[] = [
     { name: 'claude', origin: 'detected', harness: { kind: 'claude', home: '~/.claude', skills: '~/.claude/skills', instructions: '~/.claude/CLAUDE.md', instructions_format: 'block', mode: 'symlink' } },
@@ -266,7 +295,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     const placement = (h: T.HarnessView['harness'], kind: T.PlacementView['kind']): T.PlacementView[] => h.skills ? [{ harness: change.name, kind, item: 'skill', name: 'code-review', dest: `${h.skills}/code-review`, reason: null }] : [];
     const moved = before && (!after || after.skills !== before.skills);
     return { fingerprint: JSON.stringify(setupHarnesses), path: machineConfig, name: change.name, before, after, placed: moved ? placement(before, 'remove') : [],
-      warnings: [], sync: after && (!before || after.skills !== before.skills) ? placement(after, 'create') : [], awaiting_assignment: false };
+      warnings: [], sync: after && (!before || after.skills !== before.skills) ? placement(after, 'create') : [] };
   };
   const editedFiles = new Map<string, { text: string; fingerprint: string }>();
   let fileRevision = 0;
@@ -315,21 +344,20 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   // The Assignment's view of one item in this Machine's Harnesses; toggling it changes the answer.
   const explain = (entry: T.ContentEntry, only?: string): T.Explanation => {
     const item = entry.item!, [kind, name] = item.split(':');
-    const snapshot = assignments[status.machine_id];
-    const unread = status.awaiting_assignment;
-    return { item, id: entry.id, assignment: standalone ? 'current' : unread ? 'awaiting' : status.connection === 'connected' ? 'current' : 'stale',
+    const snapshot = assignments.here;
+    return { item, id: entry.id,
       harnesses: local.harnesses.filter(({ name }) => !only || name === only).map(({ name: harness }): T.HarnessExplanation => {
         const view = setupHarnesses.find(h => h.name === harness)?.harness;
         const cell = cellState(snapshot, harness, item, entry.id);
         // Items the reports don't track keep the Harnesses they came with, as if set by hand.
         const enabled = items.some(value => value.item === item) ? cell.enabled : entry.enabled_harnesses.includes(harness);
-        const source = unread ? 'unknown' : cell.explicit || enabled !== cell.enabled ? 'explicit' : own(snapshot.harnesses, harness) ? 'harness_default' : 'new_harness_default';
+        const source = cell.explicit || enabled !== cell.enabled ? 'explicit' : own(snapshot.harnesses, harness) ? 'harness_default' : 'new_harness_default';
         const not_applicable = item === 'rule:security' && harness === 'claude' ? 'its `harnesses:` names only codex.' : kind === 'skill' && !view?.skills ? `${harness} has no skills directory.` : null;
         const conflict = conflicts.some(value => value.harness === harness && value.items.includes(item));
         const pending = daemon.syncPending && item === 'rule:style' && harness === 'claude';
-        const state: T.PlacementState = unread ? 'unknown' : not_applicable ? 'not_placed' : conflict ? 'conflict' : !enabled ? 'not_placed' : pending ? 'pending' : 'placed';
+        const state: T.PlacementState = not_applicable ? 'not_placed' : conflict ? 'conflict' : !enabled ? 'not_placed' : pending ? 'pending' : 'placed';
         const root = kind === 'skill' ? view?.skills && `${view.skills}/${name}` : view?.instructions;
-        return { harness, setting: { source, enabled: unread ? null : enabled }, not_applicable,
+        return { harness, setting: { source, enabled }, not_applicable,
           placement: { state, dest: root && state !== 'not_placed' ? expanded(root) : null, mode: kind === 'skill' && state !== 'not_placed' ? view?.mode ?? null : null },
           issues: conflict ? [{ message: 'Edited by hand in the Harness after the last sync.', action: 'Adopt the edit into the Draft, or overwrite it.', command: `sk1ll adopt ${harness} ${name}` }]
             : pending ? [{ message: 'The Draft holds a newer version.', action: 'Sync to place it.', command: 'sk1ll sync' }] : [] };
@@ -367,7 +395,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const delay = <V,>(value: V, ms = 250) => new Promise<V>(resolve => setTimeout(() => resolve(structuredClone(value)), ms * latency));
   const overrides = new Map<string, (args: Args) => unknown>();
   const daemon: MockDaemon = {
-    status, machines, items, content, assignments, draft, diffs, conflicts, recovered, log, imports, setupHarnesses, harnessCandidates, pickedFolder: '~/.claude_2',
+    status, peers, items, content, assignments, draft, diffs, conflicts, recovered, imports, found, tailnet, merge, setupHarnesses, harnessCandidates, pickedFolder: '~/.claude_2',
     running: scenario !== 'unreachable', syncPending: !empty, calls: [],
     sent: cmd => daemon.calls.filter(call => call.cmd === cmd).map(call => call.args),
     override: (cmd, handler) => { overrides.set(cmd, handler); },
@@ -436,13 +464,62 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     if (cmd === 'install_update') return delay(undefined);
     if (!daemon.running && cmd !== 'connection_info' && !cmd.startsWith('plugin:'))
       return Promise.reject({ message: 'connect ECONNREFUSED /run/user/1000/sk1ll/daemon.sock', status: null, unreachable: true });
-    if (standalone && ['fleet', 'log', 'log_facets', 'undo', 'join_code', 'remove_machine'].includes(cmd)) return Promise.reject({ message: 'Unavailable in standalone mode', status: 409, unreachable: false });
-    if (standalone && !status.has_origin && ['push', 'pull'].includes(cmd)) return Promise.reject({ message: 'Repository has no origin remote', status: 409, unreachable: false });
+    if (!status.backup && ['push', 'check_backup'].includes(cmd) || cmd === 'pull' && !status.backup && !status.stopped) return Promise.reject({ message: 'there is no backup; name a Git remote for one', status: 409, unreachable: false });
     switch (cmd) {
       case 'init': status.repo_ready = true; return delay(undefined);
+      // A repo that came from elsewhere: the user reviews the Harnesses before anything is placed.
+      case 'clone_repo':
+        Object.assign(status, { repo_ready: true, review_harnesses: true, backup: { url: a.url as string, automatic: false, state: 'current', confirmed: { commit: local.baseline!, at: now } } satisfies T.BackupView });
+        return delay(undefined, 500);
+      case 'confirm_harnesses': status.review_harnesses = false; return delay(undefined, 500);
+      case 'change_backup': {
+        const change = a.change as T.BackupChange;
+        if (change.do === 'remove') { status.backup = null; local.unpushed = []; }
+        else if (change.do === 'automatic') status.backup!.automatic = change.enabled;
+        else status.backup = { url: change.url, automatic: status.backup?.automatic ?? false, state: 'pending' };
+        return delay(status.backup);
+      }
+      case 'check_backup': return delay(status.backup, 500);
+      case 'divergence': return delay(merge);
+      case 'resolve_divergence': {
+        const request = a.request as T.ResolveDivergenceRequest;
+        if (request.ours !== merge.ours || request.theirs !== merge.theirs) return Promise.reject({ status: 409, message: 'one side moved on since the preview; review it again' });
+        const open = merge.overlaps.find(overlap => !request.settled[overlap.path]);
+        if (open) return Promise.reject({ status: 400, message: `\`${open.path}\` isn't settled` });
+        status.divergences = []; local.diverged = false;
+        const from = local.baseline; local.baseline = 'c4d5e6f70819';
+        for (const peer of peers.peers) if (peer.sync === 'diverged') peer.sync = 'behind';
+        return delay({ state: 'updated', from, to: local.baseline } satisfies T.PullResult, 500);
+      }
+      case 'peers': return delay(peers, 60);
+      case 'probe_peer': return delay((a.destination === 'dev@homelab' ? { problem: tailscaleCheck } : { found }) satisfies T.PeerCheck, 500);
+      case 'add_peer': {
+        const { destination, machine } = a.request as T.AddPeerRequest;
+        const linked = peers.peers.find(peer => peer.id === machine);
+        if (linked && found.linked) { linked.destinations.push({ destination, in_use: false }); return delay(peers); }
+        peers.peers = peers.peers.filter(peer => peer.id !== machine);
+        peers.peers.push({ id: machine, name: found.machine.name, destinations: [{ destination, in_use: false }], link: 'waiting', code: '482 913', may_manage: false, manageable: false, sync: 'unknown' });
+        return delay(peers);
+      }
+      case 'set_peer_destinations': {
+        const peer = peers.peers.find(peer => peer.id === a.id)!, known = peer.destinations;
+        peer.destinations = (a.destinations as string[]).map(destination => known.find(to => to.destination === destination) ?? { destination, in_use: false });
+        return delay(peers);
+      }
+      case 'tailnet': return delay(tailnet, 60);
+      case 'answer_peer': {
+        const index = peers.requests.findIndex(request => request.machine.id === a.id);
+        if (index < 0) return Promise.reject({ status: 404, message: 'that Machine no longer asks' });
+        if (peers.requests[index].id !== a.request) return Promise.reject({ status: 409, message: `${peers.requests[index].machine.name} asks anew, with another code: compare the codes again` });
+        const [request] = peers.requests.splice(index, 1);
+        if (a.accept) peers.peers.push({ ...request.machine, destinations: [], link: 'connected', last_contact: now, may_manage: false, manageable: false, sync: 'same', report: report() });
+        return delay(peers);
+      }
+      case 'remove_peer': peers.peers = peers.peers.filter(peer => peer.id !== a.id); return delay(peers);
+      case 'let_peer_manage': peers.peers.find(peer => peer.id === a.id)!.may_manage = Boolean(a.allow); return delay(peers);
       case 'push': {
         const pushed = local.unpushed.length > 0; local.unpushed = [];
-        if (pushed && !standalone) status.draft_commit_complete = true;
+        Object.assign(status.backup!, { state: 'current', confirmed: { commit: local.baseline!, at: Math.floor(Date.now() / 1000) } });
         items.forEach(item => { item.unpushed = false; });
         return delay({ pushed });
       }
@@ -528,10 +605,9 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           commits: [{ sha: upstream, date: '2026-11-19', subject: 'Update skill instructions' }] } satisfies T.ImportChanges);
       }
       case 'check_imports': imports.checked_at = Math.floor(Date.now() / 1000); return delay(structuredClone(imports));
-      case 'status': return delay(status, 60);
-      case 'fleet':
+      case 'status':
         local.items = items.flatMap(({ item, id, draft }) => id == null || draft === 'deleted' ? [] : [local.items.find(i => i.id === id && i.item === item) ?? { item, id }]);
-        return delay({ baseline: '9f3c2a17d4e1', machines: empty ? machines.slice(0, 1) : machines });
+        return delay(status, 60);
       case 'items': return delay(items);
       case 'skills': return delay(structuredClone(content));
       case 'skill_tree': {
@@ -584,12 +660,9 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         local.drafts.push(entry.item);
         return delay(undefined);
       }
-      case 'assignment': {
-        const registration = machines.find(m => m.id === a.machine)?.registration;
-        return delay({ ...assignments[a.machine as string] ?? { revision: 0, new_harnesses_default: standalone, harnesses: {} }, ...registration && { registration } });
-      }
+      case 'assignment': return delay(assignments.here);
       case 'set_harness_assignment': {
-        const snapshot = assignments[status.machine_id];
+        const snapshot = assignments.here;
         const enabled = Boolean(a.enabled);
         const h = snapshot.harnesses[a.harness as string] ??= uniformHarness(snapshot.new_harnesses_default);
         h.new_skills_default = enabled;
@@ -597,95 +670,17 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         for (const toggles of [h.skills, h.rules]) {
           for (const id of Object.keys(toggles)) toggles[id] = enabled;
         }
-        assignmentChanged(status.machine_id);
+        assignmentChanged('here');
         const { revision, ...assignment } = snapshot;
-        return delay({ revision, assignment: structuredClone(assignment), entries: [] });
+        return delay({ revision, assignment });
       }
-      case 'orphans': return delay({ orphans: orphanToggles() });
-      case 'prune_orphans': {
-        const self = machines.find(machine => machine.id === status.machine_id)?.scope === 'self';
-        const orphans = orphanToggles().filter(orphan => !self || orphan.machine === status.machine_id);
-        const changed = new Set<string>();
-        const entries = orphans.map((orphan, i): T.LogEntry => {
-          const h = assignments[orphan.machine].harnesses[orphan.harness];
-          const toggles = orphan.kind === 'skill' ? h.skills : h.rules;
-          const before = toggles[orphan.item_id];
-          delete toggles[orphan.item_id];
-          changed.add(orphan.machine);
-          return { ...orphan, id: (log[0]?.id ?? 0) + i + 1, at: now, author: status.machine_id,
-            before, after: null, cause: { type: 'orphan_pruned' } };
-        });
-        for (const machine of changed) assignmentChanged(machine);
-        log.unshift(...[...entries].reverse());
-        return delay({ entries });
-      }
-      case 'preview_assignment_copy':
-      case 'copy_machine_assignment': {
-        const copy = a.copy as T.MachineAssignmentCopy;
-        const target = assignments[a.machine as string], source = assignments[copy.source];
-        if (!target || !source) return Promise.reject({ status: 404, message: 'Machine no longer exists' });
-        const stamp = (id: string, snapshot: T.AssignmentSnapshot) => ({
-          revision: snapshot.revision, registration: machines.find(machine => machine.id === id)?.registration,
-        });
-        const current = stamp(a.machine as string, target), from = stamp(copy.source, source);
-        const matches = (expected: T.Expected | undefined, actual: T.Expected) =>
-          !expected || (expected.revision === actual.revision && (!expected.registration || expected.registration === actual.registration));
-        if (!matches(copy.expected, current) || !matches(copy.source_expected, from))
-          return Promise.reject({ status: 409, message: 'Assignment changed since the preview' });
-        const next = structuredClone(target.harnesses);
-        const entries: T.LogEntry[] = [];
-        const record = (harness: string, kind: T.ToggleKind, item_id: string | null, before: boolean | null, after: boolean | null) => {
-          if (before === after) return;
-          entries.push({ id: Math.max(0, ...log.map(entry => entry.id)) + entries.length + 1,
-            at: Math.floor(Date.now() / 1000), author: status.machine_id, machine: a.machine as string,
-            harness, kind, item_id, name: items.find(item => item.id === item_id)?.item.split(':')[1] ?? null, before, after, cause: { type: 'change' } });
-        };
-        for (const mapping of copy.harnesses ?? []) {
-          const src = source.harnesses[mapping.from], dest = next[mapping.to] ??= uniformHarness(target.new_harnesses_default);
-          if (!src) continue;
-          for (const kind of ['skills', 'rules'] as const) {
-            const toggle = kind === 'skills' ? 'skill' : 'rule';
-            if (copy.mode === 'replace') {
-              const key = kind === 'skills' ? 'new_skills_default' : 'new_rules_default';
-              record(mapping.to, key, null, dest[key], src[key]);
-              dest[key] = src[key];
-              for (const name of Object.keys(dest[kind])) {
-                if (!Object.hasOwn(src[kind], name)) {
-                  record(mapping.to, toggle, name, dest[kind][name], null);
-                  delete dest[kind][name];
-                }
-              }
-            }
-            for (const [name, enabled] of Object.entries(src[kind])) {
-              if (copy.mode === 'merge' && Object.hasOwn(dest[kind], name)) continue;
-              record(mapping.to, toggle, name, dest[kind][name] ?? null, enabled);
-              dest[kind][name] = enabled;
-            }
-          }
-        }
-        if (cmd === 'preview_assignment_copy') return delay({ count: entries.length, target: current, source: from,
-          changes: entries.map(({ harness, kind, item_id, name, before, after }) => ({ harness, kind, item_id: item_id ?? undefined, name: name ?? undefined, before, after })) } satisfies T.AssignmentCopyPreview);
-        target.harnesses = next;
-        if (entries.length) {
-          assignmentChanged(a.machine as string);
-          log.unshift(...entries.slice().reverse());
-          for (const entry of entries) copied.add(entry.id);
-        }
-        return delay({ assignment: { harnesses: next }, revision: target.revision, entries });
-      }
-      case 'set_assignment': {
-        const snapshot = assignments[a.machine as string];
-        const { changes, expected } = a.changes as T.AssignmentChanges;
-        const registration = machines.find(m => m.id === a.machine)?.registration;
-        if (expected && (expected.revision !== snapshot.revision || (expected.registration && expected.registration !== registration))) {
-          return Promise.reject({ status: 409, message: `the assignment of \`${a.machine}\` changed since revision ${expected.revision} (now ${snapshot.revision}); reload it` });
-        }
-        const existing = existingFor(a.machine as string);
-        let changed = false;
-        for (const change of changes) changed = applyChange(snapshot, change, existing) !== undefined || changed;
-        if (changed) assignmentChanged(a.machine as string);
-        const { revision, ...assignment } = snapshot;
-        return delay({ revision, assignment: structuredClone(assignment), entries: [] }, 400);
+      case 'set_assignment': return change('here', a.changes as T.AssignmentChanges);
+      case 'set_peer_assignment': {
+        const peer = peers.peers.find(peer => peer.id === a.id);
+        if (!peer) return Promise.reject({ status: 404, message: 'no such linked Machine' });
+        if (peer.link !== 'connected') return Promise.reject({ status: 503, message: `${peer.name} isn't connected` });
+        if (!peer.manageable) return Promise.reject({ status: 400, message: `${peer.name} doesn't let this Machine change its Assignment; allow it there with \`sk1ll peer allow workstation\`` });
+        return change(peer.id, a.changes as T.AssignmentChanges);
       }
       case 'draft': return delay(draft);
       case 'diff':
@@ -698,11 +693,11 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (stale) return stale;
         settle(request.items, true);
         status.draft_commit_complete = true;
-        if (standalone) {
+        if (status.backup) {
           local.unpushed = [...new Set([...local.unpushed, ...request.items])];
           items.filter(entry => request.items.includes(entry.item)).forEach(entry => { entry.unpushed = true; });
         }
-        return delay({ sha: '7d1e9a0b3c5f8e2d', items: request.items, message: request.message ?? '', pushed: !standalone, push_error: null }, 600);
+        return delay({ sha: '7d1e9a0b3c5f8e2d', items: request.items, message: request.message ?? '' } satisfies T.CommitResponse, 600);
       }
       case 'restore': {
         const request = a.request as T.RestoreRequest;
@@ -714,17 +709,18 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       }
       case 'pull': {
         if (!local.blocked) { local.behind = false; return delay({ state: 'up_to_date' }, 500); }
-        return delay({ state: 'blocked', baseline: status.server_baseline ?? '', items: local.clashes } satisfies T.PullResult, 500);
+        return delay({ state: 'blocked', baseline: status.stopped?.commit ?? '', items: local.clashes } satisfies T.PullResult, 500);
       }
-      // The whole file of each kept item wins over the new Baseline; the pull goes through once nothing clashes.
+      // The whole file of each kept item wins over the new Baseline; the update goes through once nothing clashes.
       case 'pull_keep': {
         const request = a.request as T.PullKeepRequest;
         const kept = request.all ? local.clashes : local.clashes.filter(item => request.items.includes(item));
         local.clashes = local.clashes.filter(item => !kept.includes(item));
-        if (local.clashes.length) return delay({ pull: { state: 'blocked', baseline: status.server_baseline ?? '', items: local.clashes } } satisfies T.PullKeepResult);
-        local.blocked = false; local.behind = false;
-        const from = local.baseline; local.baseline = status.server_baseline;
-        return delay({ pull: { state: 'updated', from, to: local.baseline ?? '' }, kept } satisfies T.PullKeepResult);
+        const to = status.stopped?.commit ?? 'a1b2c3d4e5f6';
+        if (local.clashes.length) return delay({ pull: { state: 'blocked', baseline: to, items: local.clashes } } satisfies T.PullKeepResult);
+        local.blocked = false; local.behind = false; status.stopped = undefined;
+        const from = local.baseline; local.baseline = to;
+        return delay({ pull: { state: 'updated', from, to }, kept } satisfies T.PullKeepResult);
       }
       case 'dismiss_keep_notes': {
         const notes = (status.keep_report ?? []).filter(unkept => unkept.entry === null).length;
@@ -784,7 +780,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
           return Promise.reject({ status: 409, message: 'machine.toml changed since the preview — preview again' });
         // The Harness first gets the other one's Assignment, defaults and toggles, replacing its own.
         if (from) {
-          const snapshot = assignments[status.machine_id];
+          const snapshot = assignments.here;
           snapshot.harnesses[change.name] = structuredClone(snapshot.harnesses[from] ?? uniformHarness(snapshot.new_harnesses_default));
           snapshot.revision++;
         }
@@ -796,13 +792,13 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         } else if (change.op === 'remove' && index >= 0 && !setupHarnesses[index].preset) setupHarnesses.splice(index, 1);
         else if (index >= 0) Object.assign(setupHarnesses[index], change.op === 'remove' ? { configured: false, enabled: setupHarnesses[index].installed } : { enabled: change.op === 'enable', configured: true, available: change.op === 'enable' ? false : setupHarnesses[index].available });
         local.harnesses = setupHarnesses.filter(h => h.enabled).map(h => ({ name: h.name, kind: h.harness.kind }));
-        syncPlacements(machines[0]);
+        syncPlacements(members()[0]);
         if (cmd === 'take_out_harness')
           return delay({ applied: true, taken_out: preview.placed.filter(p => p.kind === 'remove'), harnesses: setupHarnesses, errors: [] } satisfies T.HarnessTakenOut, 600);
         return delay({ harnesses: setupHarnesses, errors: [] }, 600);
       }
       case 'open_url':
-      case 'open_fleet_deployment_docs':
+      case 'open_machines_docs':
       case 'open_machine_config': return delay(undefined);
       case 'restart_daemon': return delay(undefined);
       case 'imports': return delay(structuredClone(imports));
@@ -825,19 +821,6 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         draft.push({ item: `skill:${request.name}`, change: 'added', paths: [`imported/${request.name}/SKILL.md`], fingerprint: 'new' });
         return delay({ name: request.name, old_commit: null, new_commit: 'c0ffee1234567890', changed: true });
       }
-      case 'log': {
-        const q = (a.query ?? {}) as T.LogQuery;
-        const term = q.item?.toLowerCase() ?? '';
-        const rows = log.filter(e => (!q.machine || e.machine === q.machine) && (!q.harness || e.harness === q.harness)
-          && (!q.author || e.author === q.author) && (q.before === undefined || e.id < q.before)
-          && (`${e.kind}:${e.name ?? ''}`.toLowerCase().includes(term) || e.item_id?.toLowerCase().includes(term)));
-        return delay(rows.slice(0, Math.min(Math.max(q.limit ?? 100, 1), 1000)));
-      }
-      case 'log_facets': {
-        const distinct = (key: 'machine' | 'harness' | 'author') => [...new Set(log.map(e => e[key]))].sort();
-        return delay({ machines: distinct('machine'), harnesses: distinct('harness'), authors: distinct('author') });
-      }
-      case 'join_code': return delay({ code: 'sk1ll-join-7Q2M-XK9P-44RD-ZT8W', expires_at: Math.floor(Date.now() / 1000) + 86400, scope: (a as { scope?: T.Scope }).scope ?? 'fleet' });
       case 'connection_info': return delay('/run/user/1000/sk1ll/daemon.sock', 10);
       case 'adopt': case 'overwrite': {
         const target = a.target as T.ConflictTarget;
@@ -863,35 +846,6 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         for (let i = recovered.length - 1; i >= 0; i--) if (ids.includes(recovered[i].id!)) recovered.splice(i, 1);
         return delay({ left: [] } satisfies T.DiscardRecoveredResult, 500);
       }
-      case 'undo': {
-        const entry = log.find(e => e.id === a.entry);
-        if (!entry) return Promise.reject({ status: 404, message: 'No such log entry' });
-        const snapshot = assignments[entry.machine];
-        if (entry.before === null && entry.kind !== 'skill' && entry.kind !== 'rule')
-          return Promise.reject({ status: 409, message: `log entry ${entry.id} has no earlier value to restore` });
-        const applied = applyChange(snapshot, { harness: entry.harness, kind: entry.kind, item_id: entry.item_id ?? undefined, enabled: entry.before },
-          copied.has(entry.id) ? [] : existingFor(entry.machine));
-        const { revision: current, ...unchanged } = snapshot;
-        if (!applied) return delay({ revision: current, assignment: structuredClone(unchanged), entries: [] } satisfies T.AssignmentUpdate, 500);
-        assignmentChanged(entry.machine);
-        const restored: T.LogEntry = { ...entry, id: Math.max(...log.map(e => e.id)) + 1, at: Math.floor(Date.now() / 1000), author: status.machine_id,
-          before: entry.after, after: entry.before, cause: { type: 'undo', entry: entry.id } };
-        log.unshift(restored);
-        const { revision, ...assignment } = snapshot;
-        return delay({ revision, assignment: structuredClone(assignment), entries: [restored] } satisfies T.AssignmentUpdate, 500);
-      }
-      case 'remove_machine': {
-        const index = machines.findIndex(m => m.id === a.machine);
-        if (index >= 0) machines.splice(index, 1);
-        return delay(undefined, 500);
-      }
-      case 'join':
-        if (!standalone && status.connection !== 'auth_rejected' && status.connection !== 'revoked')
-          return Promise.reject({ message: 'This Machine is already joined.', status: 409 });
-        if (standalone && content.length) return Promise.reject({ message: 'Cannot join a Fleet while the local repo has content.', status: 409, unreachable: false });
-        standalone = false; status.revoked = false; status.mode = 'joined'; status.connection = 'connected'; status.has_origin = true; status.repo_ready = true;
-        status.server_url = (a.request as T.JoinApiRequest).server_url;
-        return delay({ machine_id: (a.request as T.JoinApiRequest).machine_id ?? 'laptop', repo: '/home/user/.local/share/sk1ll/repo', setup: 'cloned', harnesses: ['claude', 'codex'], revision: 1 }, 500);
       default: return Promise.reject({ message: `Unhandled mock command: ${cmd}` });
     }
   }, { shouldMockEvents: true });

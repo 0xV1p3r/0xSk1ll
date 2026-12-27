@@ -1,4 +1,79 @@
 {
+  "backup_change": {
+    "automatic": {
+      "do": "automatic",
+      "enabled": false
+    },
+    "remove": {
+      "do": "remove"
+    },
+    "set": {
+      "do": "set",
+      "url": "git@github.com:dev/skills.git"
+    }
+  },
+  "backup_view": {
+    "ahead": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "ahead",
+      "url": "git@github.com:dev/skills.git"
+    },
+    "current": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "current",
+      "url": "git@github.com:dev/skills.git"
+    },
+    "diverged": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "diverged",
+      "url": "git@github.com:dev/skills.git"
+    },
+    "pending": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "pending",
+      "url": "git@github.com:dev/skills.git"
+    },
+    "refused": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "refused",
+      "url": "git@github.com:dev/skills.git"
+    },
+    "unrelated": {
+      "automatic": true,
+      "confirmed": {
+        "at": 1760000000,
+        "commit": "9f3c2a17d4e1"
+      },
+      "error": "could not resolve host github.com",
+      "state": "unrelated",
+      "url": "git@github.com:dev/skills.git"
+    }
+  },
   "command_error": [
     {
       "message": "Assignment changed",
@@ -11,15 +86,6 @@
       "unreachable": true
     }
   ],
-  "connection": {
-    "auth_rejected": "auth_rejected",
-    "connected": "connected",
-    "connecting": "connecting",
-    "incompatible": "incompatible",
-    "offline": "offline",
-    "revoked": "revoked",
-    "standalone": "standalone"
-  },
   "daemon_connection": [
     {
       "message": null,
@@ -32,10 +98,6 @@
       "retry_in_ms": 2000
     }
   ],
-  "daemon_mode": {
-    "joined": "joined",
-    "standalone": "standalone"
-  },
   "event": {
     "assignment": {
       "revision": 43,
@@ -43,9 +105,6 @@
     },
     "draft": {
       "type": "draft"
-    },
-    "fleet": {
-      "type": "fleet"
     },
     "imports": {
       "type": "imports",
@@ -59,6 +118,9 @@
         }
       ]
     },
+    "peers": {
+      "type": "peers"
+    },
     "status": {
       "type": "status"
     }
@@ -67,18 +129,55 @@
     "behind": "behind",
     "blocked": "blocked",
     "conflict": "conflict",
+    "diverged": "diverged",
     "drafting": "drafting",
-    "in_sync": "in_sync",
-    "offline": "offline"
+    "in_sync": "in_sync"
   },
   "status_view": {
-    "joined": {
+    "alone": {
+      "assignment_revision": 0,
+      "backup": null,
+      "draft_commit_complete": false,
+      "headline": "in_sync",
+      "last_error": null,
+      "machine_id": "laptop",
+      "repo": "/home/dev/skills",
+      "repo_ready": false,
+      "report": {
+        "baseline": null,
+        "behind": false,
+        "blocked": false,
+        "clashes": [],
+        "conflicts": [],
+        "diverged": false,
+        "drafts": [],
+        "harnesses": [],
+        "inventory_complete": false,
+        "items": [],
+        "unpushed": []
+      },
+      "version": ""
+    },
+    "linked": {
       "assignment_revision": 42,
-      "auth_rejected_since": 1760000000,
-      "awaiting_assignment": true,
-      "connection": "auth_rejected",
+      "backup": {
+        "automatic": true,
+        "confirmed": {
+          "at": 1760000000,
+          "commit": "9f3c2a17d4e1"
+        },
+        "error": "could not resolve host github.com",
+        "state": "pending",
+        "url": "git@github.com:dev/skills.git"
+      },
+      "divergences": [
+        {
+          "commit": "c0ffee123456",
+          "name": "laptop",
+          "source": "m-laptop"
+        }
+      ],
       "draft_commit_complete": true,
-      "has_origin": true,
       "headline": "conflict",
       "keep_report": [
         {
@@ -92,10 +191,8 @@
           "item": "rule:style"
         }
       ],
-      "last_error": "Server returned 401 Unauthorized",
+      "last_error": "sync ~/.kiro/skills: permission denied",
       "machine_id": "workstation",
-      "mode": "joined",
-      "protocol": 2,
       "repo": "/home/dev/.local/share/sk1ll/repo",
       "repo_ready": true,
       "report": {
@@ -111,6 +208,7 @@
             "item": "skill:code-review"
           }
         ],
+        "diverged": true,
         "drafts": [
           "skill:release-notes",
           "rule:style"
@@ -137,53 +235,17 @@
             "item": "skill:deploy"
           }
         ],
-        "push_refused": "the Server refused the push",
-        "seq": 7,
+        "push_refused": "the backup refused the push",
         "unpushed": [
           "skill:release-notes"
         ]
       },
-      "revoked": false,
-      "server": {
-        "protocol": 1,
-        "version": "0.1.0"
+      "review_harnesses": true,
+      "stopped": {
+        "commit": "c0ffee123456",
+        "source": "backup"
       },
-      "server_baseline": "9f3c2a17d4e1",
-      "server_url": "https://skills.example.com",
       "version": "0.2.0 (abc1234567)"
-    },
-    "standalone": {
-      "assignment_revision": 0,
-      "auth_rejected_since": null,
-      "awaiting_assignment": false,
-      "connection": "standalone",
-      "draft_commit_complete": false,
-      "has_origin": false,
-      "headline": "in_sync",
-      "last_error": null,
-      "machine_id": "laptop",
-      "mode": "standalone",
-      "protocol": 2,
-      "repo": "/home/dev/skills",
-      "repo_ready": false,
-      "report": {
-        "baseline": null,
-        "behind": false,
-        "blocked": false,
-        "clashes": [],
-        "conflicts": [],
-        "drafts": [],
-        "harnesses": [],
-        "inventory_complete": false,
-        "items": [],
-        "seq": 0,
-        "unpushed": []
-      },
-      "revoked": false,
-      "server": null,
-      "server_baseline": null,
-      "server_url": null,
-      "version": ""
     }
   }
 }

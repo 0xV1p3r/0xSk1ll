@@ -23,8 +23,6 @@
       "skill:deploy"
     ],
     "message": "Ship faster",
-    "push_error": "connection refused",
-    "pushed": false,
     "sha": "7d1e9a0b3c5f8e2d"
   },
   "diff_view": [
@@ -66,7 +64,7 @@
   },
   "item_view": [
     {
-      "description": "Builds and ships the server container.",
+      "description": "Builds and ships the container.",
       "draft": "modified",
       "id": "01J0DEPLOY",
       "in_baseline": true,
@@ -82,6 +80,58 @@
       "unpushed": false
     }
   ],
+  "merge_preview": {
+    "base": "4e5f6a7b8c9d",
+    "draft_clashes": [
+      "rule:style"
+    ],
+    "incoming": [
+      "skill:deploy",
+      "rule:style"
+    ],
+    "our_commits": [
+      {
+        "at": 1760000000,
+        "author": "Dev",
+        "id": "c0ffee123456",
+        "items": [
+          "skill:deploy"
+        ],
+        "subject": "Ship faster"
+      }
+    ],
+    "ours": "9f3c2a17d4e1",
+    "overlaps": [
+      {
+        "binary": false,
+        "item": "skill:deploy",
+        "merged": "<<<<<<< ours\nShip it fast.\n=======\nShip it slowly.\n>>>>>>> theirs\n",
+        "ours": "Ship it fast.\n",
+        "path": "personal/deploy/SKILL.md",
+        "theirs": "Ship it slowly.\n"
+      },
+      {
+        "binary": true,
+        "item": "skill:deploy",
+        "merged": null,
+        "ours": null,
+        "path": "personal/deploy/logo.png",
+        "theirs": null
+      }
+    ],
+    "their_commits": [
+      {
+        "at": 1760000000,
+        "author": "Dev",
+        "id": "c0ffee123456",
+        "items": [
+          "skill:deploy"
+        ],
+        "subject": "Ship slower"
+      }
+    ],
+    "theirs": "c0ffee123456"
+  },
   "pull_keep_request": {
     "all": true,
     "items": []
@@ -103,10 +153,11 @@
         "skill:deploy"
       ],
       "pending": true,
-      "state": "blocked",
-      "uncommitted": [
-        "7d1e9a0 Ship faster"
-      ]
+      "state": "blocked"
+    },
+    "diverged": {
+      "incoming": "c0ffee123456",
+      "state": "diverged"
     },
     "up_to_date": {
       "state": "up_to_date"
@@ -119,6 +170,17 @@
   },
   "push_result": {
     "pushed": true
+  },
+  "resolve_divergence_request": {
+    "message": "Merge laptop",
+    "ours": "9f3c2a17d4e1",
+    "settled": {
+      "personal/deploy/SKILL.md": {
+        "take": "content",
+        "text": "Ship it carefully.\n"
+      }
+    },
+    "theirs": "c0ffee123456"
   },
   "restore_request": {
     "all": false,
@@ -142,5 +204,17 @@
     "overwritten": [
       "o-1"
     ]
+  },
+  "settlement": {
+    "content": {
+      "take": "content",
+      "text": "Ship it carefully.\n"
+    },
+    "ours": {
+      "take": "ours"
+    },
+    "theirs": {
+      "take": "theirs"
+    }
   }
 }

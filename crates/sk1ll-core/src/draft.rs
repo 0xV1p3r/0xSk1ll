@@ -1,4 +1,4 @@
-//! Baseline and draft: the repo's committed `HEAD` (pushed to [`REMOTE`]) is
+//! Baseline and draft: the repo's committed `HEAD` is
 //! the baseline; uncommitted changes in the working tree, untracked files
 //! included, are this machine's draft. A draft is split into items (a skill,
 //! a rule, the manifest) so that commit and restore work per item.
@@ -19,20 +19,21 @@ use crate::manifest::MANIFEST_FILE;
 use crate::skill::{IMPORTED_DIR, PERSONAL_DIR};
 use crate::{Error, IoExt, Repo, Result, machine};
 
+mod integrate;
 mod keep;
 mod pull;
 mod restore;
 
+pub use integrate::{CommitInfo, MergePreview, Overlap, Settlement};
 pub use keep::{Keep, KeptPull, Unkept, report_text};
 
-/// The only remote: the server (see ADR 0002).
+/// The optional Git remote the repo is backed up to (ADR 0011).
 pub const REMOTE: &str = "origin";
 
-/// The one branch the fleet's baseline lives on, locally and on the server.
-/// Pull and push always use it, never "whatever branch is checked out": a
-/// clone on another branch would otherwise find nothing to pull and push a
-/// separate branch the fleet never sees.
-pub const FLEET_BRANCH: &str = "main";
+/// The one branch the skills repo lives on, on every Machine and in the Git
+/// backup. Peers exchange its tip, and pull and push always use it, never
+/// "whatever branch is checked out".
+pub const REPO_BRANCH: &str = "main";
 
 /// The recovery entries a restore left, by id (see [`Repo::restore_keeping`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -186,16 +187,33 @@ pub enum PullOutcome {
     },
     /// The new baseline clashes with the draft (or with local files the
     /// draft leaves out, such as ignored ones). Nothing else was changed;
-    /// `baseline` is the remote commit. Unpushed commits that conflict with
-    /// it were turned back into Draft changes first (`uncommitted`: each
-    /// one's short id and subject), keeping every byte of the working tree
-    /// and the index, so they block the pull as Draft does.
+    /// `baseline` is the incoming commit.
     Blocked {
         baseline: String,
         items: Vec<ItemRef>,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        uncommitted: Vec<String>,
     },
+    /// Both `HEAD` and `incoming` have commits the other lacks. Nothing was
+    /// changed: someone has to integrate them (see [`Repo::preview_merge`]).
+    Diverged {
+        incoming: String,
+    },
+}
+
+/// Where another commit stands against `HEAD`, by ancestry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Relation {
+    Same,
+    /// `HEAD` contains it: whoever has it is behind.
+    Contained,
+    /// It contains `HEAD`: a fast-forward.
+    Newer,
+    /// Both have commits the other lacks, since `base`.
+    Diverged {
+        base: String,
+    },
+    /// They share no commit.
+    Unrelated,
 }
 
 /// `"<id> <sk1ll@<id>>"`: the commit identity for a machine without a git identity.
@@ -300,8 +318,8 @@ impl Repo {
         if message.trim().is_empty() {
             return Err(Error::Invalid("commit needs a message".into()));
         }
-        // A commit is only useful if it can be pushed, and that needs the fleet branch.
-        self.on_fleet_branch()?;
+        // A commit is only useful on the branch that is shared.
+        self.on_repo_branch()?;
         // It would move the branch a pull that stopped half-way still has to move.
         self.require_no_pending_pull()?;
         let (selected, st) = self.select(items, "committed")?;
@@ -385,7 +403,7 @@ impl Repo {
         {
             return Err(Error::Invalid("nothing to commit: those items already match the baseline".into()));
         }
-        // What the server would refuse for good is never committed.
+        // What no Machine could use is never committed.
         // An Import's Item ID is the manifest's: it counts only with the manifest.
         let committed = |item: &ItemRef, claim: Option<&str>| {
             items.contains(item)
@@ -393,7 +411,7 @@ impl Repo {
         };
         if let Some(reason) = crate::baseline_check::check_tree(self.root(), &tree, committed)? {
             return Err(Error::Invalid(format!(
-                "can't commit {}: the server refuses a baseline like that: {reason}",
+                "can't commit {}: no Machine could use a baseline like that: {reason}",
                 items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")
             )));
         }
@@ -413,7 +431,7 @@ impl Repo {
         Ok(sha)
     }
 
-    /// Pushes [`FLEET_BRANCH`] to [`REMOTE`]; it must be checked out.
+    /// Pushes [`REPO_BRANCH`] to [`REMOTE`]; it must be checked out.
     pub fn push(&self) -> Result<()> {
         match self.prepare_push()? {
             Some(commit) => self.push_commit(&commit),
@@ -426,8 +444,8 @@ impl Repo {
     /// Only reads, so a caller can check under its engine lock and push the
     /// commit without it ([`push_commit`](Self::push_commit)).
     pub fn prepare_push(&self) -> Result<Option<String>> {
-        self.on_fleet_branch()?;
-        // Its branch has yet to move to the replayed commits.
+        self.on_repo_branch()?;
+        // Its branch has yet to move.
         self.require_no_pending_pull()?;
         let Some(head) = rev(self.git()?, "HEAD")? else { return Ok(None) };
         let claims = crate::item_id::claims_at(self.root(), &head, |_| true, true)?;
@@ -436,14 +454,14 @@ impl Repo {
     }
 
     /// Pushes `commit` (from [`prepare_push`](Self::prepare_push)) as
-    /// [`REMOTE`]'s [`FLEET_BRANCH`], and records it as that remote branch.
+    /// [`REMOTE`]'s [`REPO_BRANCH`], and records it as that remote branch.
     /// It pushes that exact commit, whatever the local branch has become
-    /// since: a pull that rebased it meanwhile has moved off what the server
-    /// had, so git refuses the push as not fast-forward.
+    /// since. Never forced: a remote with commits this one lacks refuses it.
     pub fn push_commit(&self, commit: &str) -> Result<()> {
-        let refspec = format!("{commit}:refs/heads/{FLEET_BRANCH}");
+        crate::git::plumbing::check_push_url(self.root())?;
+        let refspec = format!("{commit}:refs/heads/{REPO_BRANCH}");
         self.git()?.args(["push", "--quiet", REMOTE, &refspec]).run()?;
-        let tracking = format!("refs/remotes/{REMOTE}/{FLEET_BRANCH}");
+        let tracking = format!("refs/remotes/{REMOTE}/{REPO_BRANCH}");
         self.git()?.args(["update-ref", "-m", "sk1ll: push", &tracking, commit]).run()?;
         Ok(())
     }
@@ -482,9 +500,7 @@ impl Repo {
     /// refused before anything changes: only one of the two could be kept.
     ///
     /// `user_staged`, for keep mine: the paths the user had staged before
-    /// it began. A kept path among them is refused; a kept path staged
-    /// since (by the pull's un-commit) is the operation's own, and `record`
-    /// hears what is staged there before the restore resets it.
+    /// it began. A kept path among them is refused.
     fn restore_recording(
         &self,
         items: &[ItemRef],
@@ -541,34 +557,12 @@ impl Repo {
         }
         self.refuse_staged_differing(&kept_paths, st.head.as_deref())?;
         self.refuse_obstructed(&kept_paths, &st)?;
-        // Kept paths staged now are the pull's un-commit's (the user's are
-        // refused above): journaled as the operation's own, path by path.
-        let owned = match user_staged {
-            Some(_) => self.staged_paths()?,
-            None => BTreeSet::new(),
-        };
-        let kept = self.keep_and_restore(&kept_paths, &st, &owned, record)?;
+        let kept = self.keep_and_restore(&kept_paths, &st, record)?;
         let others: Vec<&PathBuf> =
             selected.iter().filter(|d| !keep.contains(&d.item)).flat_map(|d| &d.paths).collect();
         let overwritten = self.set_aside_and_restore(&others, &st)?;
         self.restore_spellings(&selected, &st)?;
         Ok(Restored { kept, overwritten })
-    }
-
-    /// The items committed here but not on [`REMOTE`]'s [`FLEET_BRANCH`] as
-    /// fetched last: what a pull can turn back into Draft.
-    pub(crate) fn unpushed_items(&self) -> Result<BTreeSet<ItemRef>> {
-        let remote = format!("refs/remotes/{REMOTE}/{FLEET_BRANCH}");
-        let (Some(head), Some(remote)) = (rev(self.git()?, "HEAD")?, rev(self.git()?, &remote)?) else {
-            return Ok(BTreeSet::new());
-        };
-        let base = self.git()?.args(["merge-base", &head, &remote]).output()?;
-        if !base.status.success() {
-            return Ok(BTreeSet::new());
-        }
-        let base = String::from_utf8_lossy(&base.stdout).trim().to_string();
-        let out = self.git()?.args(["diff", "--name-only", "-z", "--relative", "--no-renames", &base, &head]).run()?;
-        Ok(split_paths(&out).map(|p| ItemRef::for_path(&p)).collect())
     }
 
     /// The paths (repo-relative) whose index entry differs from `HEAD`'s:
@@ -579,25 +573,6 @@ impl Repo {
             git = git.arg(head);
         }
         Ok(split_paths(&git.run()?).collect())
-    }
-
-    /// [`staged_paths`](Self::staged_paths) the user staged: all but those
-    /// whose index entry is still exactly what pull's un-commit left there.
-    pub(crate) fn user_staged_paths(&self) -> Result<BTreeSet<PathBuf>> {
-        let staged = self.staged_paths()?;
-        if staged.is_empty() {
-            return Ok(staged);
-        }
-        let uncommitted = pull::uncommitted_staging(self)?;
-        let root = self.root().canonicalize().at(self.root())?;
-        let mut user = BTreeSet::new();
-        for rel in staged {
-            let current = self.index_entry(&rel)?.map(|keep::IndexEntry(mode, oid)| (mode, oid));
-            if uncommitted.get(&root.join(&rel)) != Some(&current) {
-                user.insert(rel);
-            }
-        }
-        Ok(user)
     }
 
     /// Refuses to keep a path the user had staged: keep mine works on the
@@ -712,26 +687,15 @@ impl Repo {
     /// directory). So a stop leaves at most one path between its move and
     /// its Baseline file; an interrupted run puts nothing back (see
     /// [`keep`]), and the journal records each step before it is taken: a
-    /// path's recovery entry before its file moves, its staging as the
-    /// operation's own only after that, and before its index changes. A
-    /// path something new is at stays as it is, and is an error. Returns
+    /// path's recovery entry before its file moves. A path something new is at stays as it is, and is an error. Returns
     /// the recovery entries' ids.
     #[cfg(unix)]
     fn keep_and_restore(
         &self,
         paths: &[(&ItemRef, &PathBuf)],
         st: &Status,
-        owned: &BTreeSet<PathBuf>,
         record: &mut dyn FnMut(keep::Event) -> Result<()>,
     ) -> Result<Vec<String>> {
-        // Journals a path's staging as the operation's own, once its recovery
-        // entry is journaled and its file moved, and before its index changes.
-        let own = |item: &ItemRef, rel: &Path, record: &mut dyn FnMut(keep::Event) -> Result<()>| -> Result<()> {
-            match owned.contains(rel) {
-                true => record(keep::Event::Staged(item.clone(), self.root().join(rel), self.index_entry(rel)?)),
-                false => Ok(()),
-            }
-        };
         if paths.is_empty() {
             return Ok(Vec::new());
         }
@@ -741,7 +705,6 @@ impl Repo {
         let (mut kept, mut taken) = (Vec::new(), Vec::new());
         for (item, rel) in &new {
             kept.extend(self.keep_one(item, rel, &git_dir, record)?);
-            own(item, rel, record)?;
         }
         if !new.is_empty() {
             let rels: Vec<&PathBuf> = new.iter().map(|(_, p)| *p).collect();
@@ -756,7 +719,6 @@ impl Repo {
         if let Some(head) = &st.head {
             for (item, rel) in &in_head {
                 kept.extend(self.keep_one(item, rel, &git_dir, record)?);
-                own(item, rel, record)?;
                 self.git()?.literal().args(["reset", "--quiet", head, "--"]).arg(rel).run()?;
                 let dest = root.join(rel);
                 let staged = &mut || record(keep::Event::Placing);
@@ -824,17 +786,10 @@ impl Repo {
         }
     }
 
-    /// The index entry at `rel` (repo-relative): mode and blob, or `None`.
-    fn index_entry(&self, rel: &Path) -> Result<Option<keep::IndexEntry>> {
+    /// Whether the index has a submodule at `rel` (repo-relative).
+    fn is_gitlink(&self, rel: &Path) -> Result<bool> {
         let out = self.git()?.literal().args(["ls-files", "-s", "-z", "--"]).arg(rel).run()?;
-        Ok(entry_fields(&out, 0, 1))
-    }
-
-    /// `HEAD`'s entry at `rel` (repo-relative): mode and blob, or `None`.
-    fn head_entry(&self, rel: &Path) -> Result<Option<keep::IndexEntry>> {
-        let Some(head) = rev(self.git()?, "HEAD")? else { return Ok(None) };
-        let out = self.git()?.literal().args(["ls-tree", "-z", &head, "--"]).arg(rel).run()?;
-        Ok(entry_fields(&out, 0, 2))
+        Ok(out.starts_with(crate::baseline_check::GITLINK.as_bytes()))
     }
 
     fn check_id_transitions(&self, head: Option<&str>, selected: &[ItemRef], operation: &str) -> Result<()> {
@@ -937,15 +892,17 @@ impl Repo {
         self.restore_keeping(&items, keep)
     }
 
-    /// Fetches [`REMOTE`] and moves to its baseline, carrying the draft on
-    /// top. Committed but unpushed commits are rebased onto it. If the new
-    /// baseline touches an item the draft also changes (or the rebase
-    /// conflicts, or local files the draft leaves out are in the way), nothing
-    /// changes and the outcome is [`PullOutcome::Blocked`]. A baseline with no
-    /// commit in common with `HEAD` (unrelated histories), unpushed merge
-    /// commits, submodules and sparse checkouts are an [`Error::Invalid`];
-    /// that also changes nothing. So is a pull that would change files on a
-    /// platform other than Unix.
+    /// Moves the repo onto `incoming`, a commit whose objects are here (from
+    /// [`fetch`](Self::fetch) or a peer), carrying the draft on top. Only a
+    /// commit that contains `HEAD` is taken: one `HEAD` contains is
+    /// [`PullOutcome::UpToDate`], and one with commits of its own is
+    /// [`PullOutcome::Diverged`]. If it touches an item the draft also changes
+    /// (or local files the draft leaves out are in the way), nothing changes
+    /// and the outcome is [`PullOutcome::Blocked`]. A commit that shares no
+    /// history with `HEAD`, submodules, sparse checkouts and a tree no
+    /// Machine could open are an [`Error::Invalid`]; that also changes
+    /// nothing. So is a pull that would change files on a platform other
+    /// than Unix.
     ///
     /// Once it starts changing files, pull only goes forward: if anything
     /// stops it half-way (an error, a crash, or a draft change that appears in
@@ -956,18 +913,27 @@ impl Repo {
     /// [`crate::recovery`]); the pull still finishes, then returns
     /// the [`Error::Displaced`] that says so.
     ///
-    /// The baseline is [`REMOTE`]'s [`FLEET_BRANCH`], which must also be
-    /// checked out here. A remote without that branch is an error too, unless
-    /// it has no branches at all (an empty server, which only older servers start
-    /// as): then there is nothing to pull yet, and the first push creates it.
-    ///
-    /// A Baseline that writes a file through a git filter driver (Git LFS)
+    /// A commit that writes a file through a git filter driver (Git LFS)
     /// is an [`Error::FilterDriver`], before anything changes: the skills
     /// repo supports none. No pull, nor finishing one, runs a filter driver.
+    pub fn apply_incoming(&self, lock: &crate::EngineLock, incoming: &str) -> Result<PullOutcome> {
+        lock.check_for(self.root())?;
+        let pulled = pull::run(self, Some(incoming));
+        self.check_pulled_ids(pulled)
+    }
+
+    /// Where `incoming`, a commit whose objects are here, stands against
+    /// `HEAD`.
+    pub fn relation(&self, incoming: &str) -> Result<Relation> {
+        pull::relation(self, incoming)
+    }
+
+    /// [`fetch`](Self::fetch), then [`pull_fetched`](Self::pull_fetched).
     pub fn pull(&self, lock: &crate::EngineLock) -> Result<PullOutcome> {
         lock.check_for(self.root())?;
-        let pulled = pull::run(self, true);
-        self.check_pulled_ids(pulled)
+        self.on_repo_branch()?;
+        self.fetch()?;
+        self.pull_fetched(lock)
     }
 
     /// Fetches [`REMOTE`]'s branches, the network half of a [`pull`](Self::pull).
@@ -978,16 +944,30 @@ impl Repo {
         pull::fetch(self)
     }
 
-    /// [`pull`](Self::pull) onto the baseline [`fetch`](Self::fetch) fetched
-    /// last, without talking to [`REMOTE`]: the local half of a pull.
+    /// [`apply_incoming`](Self::apply_incoming) of the tip of [`REMOTE`]'s
+    /// [`REPO_BRANCH`] as [`fetch`](Self::fetch) fetched it last, without
+    /// talking to [`REMOTE`]. A remote without that branch is an error,
+    /// unless it has no branches at all: then there is nothing to pull yet,
+    /// and the first push creates it.
     pub fn pull_fetched(&self, lock: &crate::EngineLock) -> Result<PullOutcome> {
         lock.check_for(self.root())?;
-        let pulled = pull::run(self, false);
+        let pulled = pull::run(self, self.remote_tip()?.as_deref());
         self.check_pulled_ids(pulled)
     }
 
-    /// Checks the Item IDs of a pull that went through: the replayed
-    /// commits, before they are pushed, and the Draft on top of them. Pull
+    /// The tip [`pull_fetched`](Self::pull_fetched) moves onto; `None`: the
+    /// remote is empty, or nothing was fetched yet.
+    pub fn remote_tip(&self) -> Result<Option<String>> {
+        pull::remote_tip(self.root())
+    }
+
+    /// [`remote_tip`](Self::remote_tip) of a clone not checked out yet.
+    pub(crate) fn remote_tip_at(root: &Path) -> Result<Option<String>> {
+        pull::remote_tip(root)
+    }
+
+    /// Checks the Item IDs of a pull that went through: the new commits'
+    /// and the Draft's on top of them. Pull
     /// never refuses a Baseline over duplicate IDs, since only a Draft change
     /// on top of it can repair them; it says so once it is done instead.
     fn check_pulled_ids(&self, pulled: Result<PullOutcome>) -> Result<PullOutcome> {
@@ -998,13 +978,13 @@ impl Repo {
         }
         let to = rev(self.git()?, "HEAD")?.unwrap_or_default();
         let claims = crate::item_id::claims_at(self.root(), &to, |_| true, true)?;
-        crate::item_id::check_claims(&claims).map_err(|e| repair_before(e, "push the replayed commits"))?;
+        crate::item_id::check_claims(&claims).map_err(|e| repair_before(e, "commit again"))?;
         // The pull went through: Draft metadata it can't read is reported by
         // the inventory, not as a failed pull. Duplicates are refused.
         let draft = crate::item_id::manifest_on_disk(self.root())
             .and_then(|manifest| crate::item_id::claims_on_disk(self.root(), &manifest, |_| true));
         if let Ok(draft) = draft {
-            crate::item_id::check_claims(&draft).map_err(|e| repair_before(e, "sync the replayed Draft"))?;
+            crate::item_id::check_claims(&draft).map_err(|e| repair_before(e, "sync the Draft"))?;
         }
         pulled
     }
@@ -1014,7 +994,7 @@ impl Repo {
         pull::pending(self)
     }
 
-    /// The remote Baseline a pull that stopped half-way is moving onto, as
+    /// The commit a pull that stopped half-way is moving onto, as
     /// its journal records it; `None` if no pull is pending.
     pub fn pending_pull_baseline(&self) -> Result<Option<String>> {
         pull::pending_baseline(self)
@@ -1040,7 +1020,7 @@ impl Repo {
     /// Finishes a [`pull`](Self::pull) that stopped half-way, without
     /// fetching: `None` if there is none. Blocked if a draft change is still
     /// in the way. Like [`pull`](Self::pull), a pull it finishes has its
-    /// replayed commits and Draft checked for duplicate Item IDs.
+    /// commits and Draft checked for duplicate Item IDs.
     pub fn finish_pull(&self, lock: &crate::EngineLock) -> Result<Option<PullOutcome>> {
         lock.check_for(self.root())?;
         match pull::finish(self) {
@@ -1050,19 +1030,19 @@ impl Repo {
         }
     }
 
-    /// "Keep mine" for a Blocked pull, in one step (see [`keep`]): onto the
-    /// baseline [`fetch`](Self::fetch) fetched last, with the Draft's
+    /// "Keep mine" for a Blocked pull, in one step (see [`keep`]):
+    /// [`apply_incoming`](Self::apply_incoming) of `incoming` with the Draft's
     /// version of the clashing items in `keep` (each whole file) put back
     /// on top as Draft changes. Unless `keep` names every item the pull is
     /// Blocked on, nothing changes and the outcome is that Blocked. A step
     /// that fails leaves every kept file in recovery, and the error names
     /// the command that finishes by hand.
-    pub fn pull_keeping(&self, lock: &crate::EngineLock, keep: &Keep) -> Result<KeptPull> {
+    pub fn apply_keeping(&self, lock: &crate::EngineLock, incoming: &str, keep: &Keep) -> Result<KeptPull> {
         lock.check_for(self.root())?;
-        keep::run(self, lock, keep)
+        keep::run(self, lock, incoming, keep)
     }
 
-    /// Reports a [`pull_keeping`](Self::pull_keeping) that was interrupted,
+    /// Reports a [`apply_keeping`](Self::apply_keeping) that was interrupted,
     /// once no pull is pending, and removes its journal: `None` if there is
     /// none, else each kept version, left in recovery for `sk1ll recover
     /// adopt`. Nothing is adopted (see [`keep`]).
@@ -1071,7 +1051,7 @@ impl Repo {
         keep::finish(self)
     }
 
-    /// The saved report of interrupted [`pull_keeping`](Self::pull_keeping)
+    /// The saved report of interrupted [`apply_keeping`](Self::apply_keeping)
     /// runs: each kept version still in recovery, until adopted or
     /// discarded. Only reads, apart from dropping what was acted on.
     pub fn keep_report(&self) -> Result<Vec<Unkept>> {
@@ -1112,9 +1092,9 @@ impl Repo {
         Ok(self.repo_git()?.git())
     }
 
-    /// [`FLEET_BRANCH`], if that is the branch checked out; else how to get there.
-    fn on_fleet_branch(&self) -> Result<String> {
-        on_fleet_branch(self.git()?, self.root())
+    /// [`REPO_BRANCH`], if that is the branch checked out; else how to get there.
+    fn on_repo_branch(&self) -> Result<String> {
+        on_repo_branch(self.git()?, self.root())
     }
 
     fn empty_tree(&self) -> Result<String> {
@@ -1206,7 +1186,7 @@ impl Repo {
             if let Some(below) = below.as_ref().and_then(|e| e.path().parent()?.strip_prefix(self.root()).ok()) {
                 return Ok(Some(NestedRepo::Own(below.into())));
             }
-            if self.index_entry(&rel)?.is_some_and(|entry| entry.0 == crate::baseline_check::GITLINK) {
+            if self.is_gitlink(&rel)? {
                 return Ok(Some(NestedRepo::Staged(rel)));
             }
         }
@@ -1404,16 +1384,16 @@ fn rev(git: Git, spec: &str) -> Result<Option<String>> {
     Ok(out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
-/// [`FLEET_BRANCH`], if that is the branch checked out in `root`; else how to get there.
-fn on_fleet_branch(git: Git, root: &Path) -> Result<String> {
+/// [`REPO_BRANCH`], if that is the branch checked out in `root`; else how to get there.
+fn on_repo_branch(git: Git, root: &Path) -> Result<String> {
     let branch = git
         .args(["symbolic-ref", "--quiet", "--short", "HEAD"])
         .text()
-        .map_err(|_| Error::Invalid(format!("HEAD is detached; check out `{FLEET_BRANCH}` first")))?;
-    if branch != FLEET_BRANCH {
+        .map_err(|_| Error::Invalid(format!("HEAD is detached; check out `{REPO_BRANCH}` first")))?;
+    if branch != REPO_BRANCH {
         return Err(Error::Invalid(format!(
-            "{} is on branch `{branch}`, but the fleet's baseline is `{FLEET_BRANCH}`; switch with `git -C {} \
-             checkout {FLEET_BRANCH}`, or rename the branch with `git -C {} branch -m {branch} {FLEET_BRANCH}` \
+            "{} is on branch `{branch}`, but the skills repo lives on `{REPO_BRANCH}`; switch with `git -C {} \
+             checkout {REPO_BRANCH}`, or rename the branch with `git -C {} branch -m {branch} {REPO_BRANCH}` \
              if it holds this machine's work",
             root.display(),
             root.display(),
@@ -1428,19 +1408,17 @@ fn has_git_identity(git: impl Fn() -> Git) -> Result<bool> {
     Ok(git().args(["config", "user.name"]).succeeds()? && git().args(["config", "user.email"]).succeeds()?)
 }
 
-/// Why a pull can't move onto a baseline that shares no commit with `HEAD`
-/// (say, two machines that each made a root commit on an empty server). This is
-/// an error rather than [`PullOutcome::Blocked`]: Blocked means "commit or
-/// restore these items, then pull again", which can never resolve this.
-fn unrelated_histories(root: &Path, branch: &str, head: &str, remote: &str) -> Error {
+/// Why a pull can't move onto a commit that shares none with `HEAD` (two
+/// repos that were each started on their own). An error rather than
+/// [`PullOutcome::Diverged`]: there is no common version to merge from.
+fn unrelated_histories(root: &Path, head: &str, incoming: &str) -> Error {
     let short = |s: &str| s.chars().take(12).collect::<String>();
     Error::Invalid(format!(
-        "can't pull: this machine's `{branch}` ({}) and the server's baseline ({}) have unrelated histories (no \
-         common commit), so local commits can't be carried onto it. Nothing was changed. To keep this machine's \
-         commits, stash the draft and run `git -C {} rebase --root --onto {REMOTE}/{branch}`; or move the repo \
-         aside and clone it again from the server",
+        "can't pull: this repo ({}) and the incoming commit ({}) have unrelated histories (no common commit): they \
+         were each started on their own. Nothing was changed. To use the other one here, move {} aside and set this \
+         machine up from it; copy over what you want to keep",
         short(head),
-        short(remote),
+        short(incoming),
         root.display(),
     ))
 }
@@ -1470,15 +1448,6 @@ fn split_author(author: &str) -> (String, String) {
             (name.to_string(), email.unwrap_or_default())
         }
     }
-}
-
-/// The mode and object of the first `<fields>\t<path>` record in `out`,
-/// at the given field positions.
-fn entry_fields(out: &[u8], mode: usize, oid: usize) -> Option<keep::IndexEntry> {
-    let record = out.split(|b| *b == 0).find(|r| !r.is_empty())?;
-    let tab = record.iter().position(|b| *b == b'\t')?;
-    let fields: Vec<&str> = std::str::from_utf8(&record[..tab]).ok()?.split(' ').collect();
-    Some(keep::IndexEntry(fields.get(mode)?.to_string(), fields.get(oid)?.to_string()))
 }
 
 /// `s` as one word for a POSIX shell, for commands in messages.

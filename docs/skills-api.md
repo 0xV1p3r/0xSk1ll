@@ -30,16 +30,14 @@ field `id` is omitted for unmanaged Skills. It is null for an item that has no
 Item ID yet; the next reconcile writes one, and until then the item follows the
 Harness defaults.
 `description` is a string or null. `draft` is `added`, `modified`, `deleted`,
-or null. `in_baseline` refers to the applied fleet Baseline, so an unpushed
-commit can still have `in_baseline: false` and `draft: null`.
+or null. `in_baseline` says whether the commit checked out here has it.
 
 `path` is the absolute Skill directory or Rule file in the repo. It can
 name a missing path for a deleted Draft item. Unmanaged entries have a null
 `path`; each location supplies its own absolute path instead.
 `enabled_harnesses` uses this Machine's current Assignment and the Harness's
 supported content types. A Rule's frontmatter restricts it further. It is
-empty while the authoritative Assignment is unavailable and for unmanaged
-entries.
+empty for unmanaged entries.
 
 `tags` is sorted. It is empty for unmanaged entries and while `tags.toml`
 doesn't parse.
@@ -103,8 +101,7 @@ It edits `tags.toml` in the Draft.
 itself), a repo-relative `path`, `line`, `message` and `action`.
 
 `GET /explain?item=skill:pdf&harness=claude` explains one item on this Machine;
-`harness` is optional. `assignment` is `current`, `stale` or `awaiting`. Each
-entry of `harnesses` has the `setting` and its source, `not_applicable`, the
+`harness` is optional. Each entry of `harnesses` has the `setting` and its source, `not_applicable`, the
 `placement` and `issues`, each with a `message` and an optional `action` and
 `command`.
 
@@ -150,7 +147,7 @@ symlinks are refused on Unix. Other platforms use best-effort containment checks
 and `text: null`; their binary status is not inspected.
 
 Repo reads use Draft content on disk. Fully deleted Draft items use their
-Baseline version from Git `HEAD`. Deleting only `SKILL.md` still exposes any
+committed version from Git `HEAD`. Deleting only `SKILL.md` still exposes any
 remaining Draft files. Unmanaged reads use the selected Harness location.
 
 ### Save a file
@@ -189,26 +186,22 @@ for a write that lands after the final fingerprint check.
 Success is HTTP 204 with no body. The existing `POST /conflicts/adopt` accepts
 the same body and also supports unmanaged Skills.
 
-Unmanaged Adopt requires a running Daemon connected to the Server. Otherwise it
-returns HTTP 503 with `"Adopt needs a connection to the Server"`, without changing
-the repo or Harnesses. The GUI disables Adopt and Adopt to edit while disconnected.
-Without a running Daemon, the CLI's own engine connects to the Server first
-and refuses the same way when it can't. Standalone repos use local Assignment.
-
 Adopt selects the chosen variant and its identical copies across Harnesses.
 It refuses an existing repo Skill with different content or an Import with the
 same name. An identical personal copy is accepted so an interrupted Adopt can
 be retried: that variant is `resumable` in `GET /skills`, and the Library offers
 Resume adoption for it. Differing Harness copies stay unmanaged.
 
-Adopt copies the selected content into `personal/<name>/` with a new Item ID. The Daemon sends a status with that ID before sending the Assignment request on the same WebSocket session. The request explicitly enables the item for each Harness with a matching copy. A definitive refusal rolls back only a copy created by that request, and only if it still matches a source. If the connection drops before the reply, the Draft keeps its ID so Adopt can retry.
+Adopt copies the selected content into `personal/<name>/` with a new Item ID and
+explicitly enables it for each Harness with a matching copy. If that fails, only
+a copy created by this request is taken back, and only while it still matches a
+source.
 
-After the Server accepts Assignment, sync replaces the selected Harness copies
-through normal displacement, retaining originals in recovery. Other Harnesses
-follow their new-Skills defaults. Success is returned after these steps finish.
-There is no offline adoption queue or background adoption replay.
+Sync then replaces the selected Harness copies through normal displacement,
+retaining originals in recovery. Other Harnesses follow their new-Skills
+defaults. Success is returned after these steps finish.
 
-Refresh on the existing `draft`, `status` and `fleet` SSE events at `GET /events`.
+Refresh on the `draft` and `status` SSE events at `GET /events`.
 `GET /draft`, `/items`, `/conflicts` and `/conflicts/displaced` answer from
 the Daemon's last reconcile, brought up to date first unless an engine
 operation is running; then they answer at once with the previous state, and
@@ -246,17 +239,22 @@ undo a rename.
 ### Assignment writes
 
 `GET /items` includes the `id` of each Skill and Rule for the Assignment matrix.
-`PUT /machines/{id}/assignment` accepts `changes` and an optional `expected`
-revision and registration. An item toggle takes `harness`, `kind`, `item_id`,
-`enabled` and the optional display `name`. A null `enabled` clears the explicit
-toggle. A default change takes `kind: "new_skills_default"` or
-`"new_rules_default"` and a boolean `enabled`.
+`GET /assignment` returns this Machine's `assignment` and its `revision`.
+`PUT /assignment` accepts `changes` and an optional `expected` revision. An item
+toggle takes `harness`, `kind`, `item_id`, `enabled` and the optional display
+`name`. A null `enabled` clears the explicit toggle. A default change takes
+`kind: "new_skills_default"` or `"new_rules_default"` and a boolean `enabled`.
+`replace` maps Harness names to whole Assignments that take the place of theirs
+before `changes`. Unknown Item IDs are accepted and inert. A stale `expected`
+returns 409 and changes nothing.
 
-A joined Daemon sends its own writes as `set_assignment` frames after the latest
-status. The server replies with `assignment_result`, the request's `req`, and the
-last status `seq` it processed for the session. Admin and cross-Machine writes use the server's REST API. Unknown Item IDs are accepted and inert.
+`PUT /peers/{id}/assignment` sends the same body to a linked Machine, and there
+`expected` is required. It returns 400 if that Machine doesn't allow it, 409 if
+its Assignment moved on, and 503 if it isn't connected, or if the connection
+dropped before it answered. In that last case the error says the change may or
+may not have been made. Nothing is queued or sent again.
 
-The status carries `inventory_complete` and an optional `inventory_error`.
+The report in `GET /status` carries `inventory_complete` and an optional `inventory_error`.
 An inventory is incomplete while Item ID metadata is unreadable, an item has
 no Item ID yet, two items share one, or a Pull is pending (the Daemon then
 keeps reporting its last inventory).
@@ -315,8 +313,8 @@ through the history; `POST /conflicts/diff` with its `id` then compares it
 with nothing. The original of an adopted unmanaged skill goes back into that
 skill. The
 Machine's report counts Harness conflicts and changed entries that aren't
-`overwritten`, by item and Harness: that is the Conflict status, the
-Fleet's Conflicts column and the app's badge.
+`overwritten`, by item and Harness: that is the Conflict status and the
+app's badge.
 
 ## Harness change and import update preconditions
 
@@ -332,3 +330,23 @@ commit differs. Set `force` to `true` to overwrite local edits. Clients require
 this route for reviewed updates and prompt for a Daemon restart if the route
 is missing. Regular updates use `POST /imports/{name}/update` and can take
 `?force=true`.
+
+## Linked Machines, backup and divergence
+
+| Endpoint | What it does |
+|---|---|
+| `GET /peers` | This Machine's identity, the linked Machines and the requests to be linked. Unless `link` is `connected`, a Machine's `report` and `assignment` are as of `last_contact` |
+| `POST /peers/probe` | Who answers at an SSH `destination`. Changes nothing |
+| `POST /peers` | Asks the `machine` that answered at `destination` to be linked. Refused if another one answers now |
+| `POST /peers/{id}/answer` | `{"accept": true}` agrees to a request, `false` turns it down |
+| `POST /peers/{id}/manage` | `{"allow": true}` lets a linked Machine change this one's Assignment |
+| `DELETE /peers/{id}` | Ends a link |
+| `POST /backup` | `{"do":"set","url":"..."}`, `{"do":"remove"}` or `{"do":"automatic","enabled":true}` |
+| `POST /backup/check` | Fetches from the backup and applies nothing |
+| `POST /push`, `POST /pull` | Sends commits to the backup; applies newer ones from it |
+| `GET /divergence?source=backup` | A preview of merging that history. `source` is `backup` or a linked Machine's identity |
+| `POST /divergence/resolve` | Commits the merge as `settled`. Refused if either commit of the preview moved |
+| `POST /clone` | Takes the repo from a Git URL, only where there is none |
+| `POST /harnesses/confirm` | Ends the review of a repo that came from elsewhere |
+
+The `peers` event says that `GET /peers` changed.

@@ -86,13 +86,6 @@ pub fn daemon_config(machine: &Machine, repo: &Path) -> sk1ll_daemon::Config {
     }
 }
 
-pub fn joined(machine: &Machine, server_url: &str) -> String {
-    let state =
-        sk1ll_daemon::DaemonState::new("test".into(), server_url.into(), "tok".into(), machine.repo.root().into());
-    state.save(&machine.daemon_state()).unwrap();
-    state.registration_key()
-}
-
 pub fn item_id(machine: &Machine, item: ItemRef) -> ItemId {
     let repo = machine.repo.open();
     repo.assign_missing_ids().unwrap();
@@ -112,9 +105,19 @@ pub struct RunningDaemon {
 
 impl RunningDaemon {
     pub async fn start(machine: &Machine, repo: &Path) -> Self {
+        Self::start_with(machine, repo, &[]).await
+    }
+
+    pub async fn start_with(machine: &Machine, repo: &Path, env: &[(&str, &Path)]) -> Self {
         use std::process::Stdio;
         let socket = machine.home.path().join("run/daemon.sock");
-        let child = command_for(machine, repo, &socket, &["daemon"]).stdout(Stdio::null()).spawn().unwrap();
+        let child = command_for(machine, repo, &socket, &["daemon"])
+            .envs(env.iter().copied())
+            .env("SK1LL_PEER_RETRY", "200ms")
+            .env("SK1LL_NOTIFICATIONS", "0")
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
         let daemon = Self { child, socket };
         let client = sk1ll_daemon::client::Client::new(&daemon.socket);
         sk1ll_testkit::eventually(|| async { client.status().await.ok() }).await;
@@ -131,21 +134,4 @@ impl Drop for RunningDaemon {
 
 pub fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap()
-}
-
-/// Join as the first Machine when there is no code, or consume the supplied code.
-pub fn join_fleet(machine: &Machine, server: &sk1ll_testkit::server::Server, id: &str, code: Option<&str>) {
-    use sk1ll_testkit::{git, server::ADMIN};
-    // Machine creates a seeded repo. Joining starts with an empty destination.
-    std::fs::remove_dir_all(machine.repo.root()).unwrap();
-    let url = server.url();
-    let mut args = vec!["join", &url, "--id", id];
-    if let Some(code) = code {
-        args.push(code);
-    } else {
-        args.extend(["--admin-token", ADMIN]);
-    }
-    let output = run(machine, &args).unwrap();
-    assert!(output.contains(&format!("joined the fleet as {id}")), "{output}");
-    git::configure(machine.repo.root());
 }

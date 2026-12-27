@@ -213,8 +213,7 @@ export function ChangeDialog({ change, preset = false, copyFrom, onClose, onBack
             <Placements rows={preview.data.placed} placed /></>}
         </section>
         <section aria-label="Then sync"><h3 className="text-sm font-medium">Then sync</h3>
-          {preview.data.awaiting_assignment ? <p className="text-sm text-muted-foreground">No Assignment yet: the Harness is left alone until the Server sends one.</p>
-            : preview.data.sync.length === 0 ? <p className="text-sm text-muted-foreground">{preview.data.after ? 'Nothing to place: the Harness already matches.' : 'Nothing: the Harness is no longer synced.'}</p>
+          {preview.data.sync.length === 0 ? <p className="text-sm text-muted-foreground">{preview.data.after ? 'Nothing to place: the Harness already matches.' : 'Nothing: the Harness is no longer synced.'}</p>
             : <Placements rows={preview.data.sync} />}
         </section></div>}
       <ErrorNotice error={apply.error} /><ErrorNotice error={takeOut.error} />

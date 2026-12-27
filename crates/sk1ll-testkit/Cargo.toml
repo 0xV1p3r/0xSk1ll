@@ -12,20 +12,11 @@ publish = false
 # empty, so a plain `cargo build --workspace` compiles no failpoints into
 # sk1ll-core.
 failpoints = ["dep:sk1ll-core", "sk1ll-core/failpoints", "dep:tempfile"]
-# A real sk1ll-server on a runtime of its own (`server::Server`).
-server = ["failpoints", "dep:sk1ll-server", "dep:sk1ll-proto", "dep:reqwest", "dep:tokio", "dep:serde"]
 # A `sk1ll-daemon` process per Machine (`daemon::DaemonMachine`).
-daemon = ["server", "dep:sk1ll-daemon"]
+daemon = ["failpoints", "dep:sk1ll-daemon", "dep:tokio"]
 
 [dependencies]
 sk1ll-core = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
-serde = { workspace = true, optional = true }
-sk1ll-server = { path = "../sk1ll-server", optional = true }
 sk1ll-daemon = { path = "../sk1ll-daemon", optional = true }
-sk1ll-proto = { path = "../sk1ll-proto", optional = true }
-reqwest = { version = "0.12", default-features = false, features = ["json"], optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "sync"], optional = true }
-
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["time"], optional = true }

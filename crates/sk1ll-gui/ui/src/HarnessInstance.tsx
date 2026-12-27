@@ -72,7 +72,7 @@ export function InstanceDialog({ preset, initial, taken, onClose, onSubmit }: {
         <Field><FieldLabel htmlFor="instance-name">Name</FieldLabel><Input id="instance-name" required value={name} onChange={e => { asked.current++; setSuggesting(false); setName(e.target.value); setNamed(true); }} placeholder={`${preset.name}_2`} /></Field>
         <Field orientation="horizontal"><Checkbox id="instance-copy" checked={copy} onCheckedChange={on => setCopy(on)} />
           <FieldLabel htmlFor="instance-copy" className="font-normal">Copy assignment from {preset.name}</FieldLabel></Field>
-        <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts as any new Harness does (on a Fleet, with everything off).'}</FieldDescription>
+        <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts as any new Harness does.'}</FieldDescription>
         <FieldError>{error}</FieldError>
         <DialogFooter><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button type="submit" disabled={suggesting}>Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;

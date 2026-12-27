@@ -1,4 +1,4 @@
-// Versions: the app updating itself, and the header's warnings when the app, Daemon and Server run different releases.
+// Versions: the app updating itself, and the header's warning when the Daemon is older than the app.
 // The app's own release comes from package.json; the samples below are pinned relative to 0.1.0.
 import { expect, it } from 'vitest';
 import { version as appVersion } from '../../package.json';
@@ -13,7 +13,7 @@ const notice = () => screen.queryByText('0xSk1ll 0.2.0 is available');
 const relaunch = (view: { unmount(): void }) => { view.unmount(); resetAppUpdate(); };
 
 it('offers a newer release at startup with its notes, installs it, and says why an install failed', async () => {
-  const { daemon, user } = launch('fleet', { update });
+  const { daemon, user } = launch('linked', { update });
   const banner = within((await screen.findByText('0xSk1ll 0.2.0 is available')).closest('[role="status"]') as HTMLElement);
   expect(banner.getByText(/This app is 0.1.0/)).toBeTruthy();
   await user.click(banner.getByRole('button', { name: /Release notes/ }));
@@ -27,13 +27,13 @@ it('offers a newer release at startup with its notes, installs it, and says why 
 });
 
 it('hides a skipped version for good', async () => {
-  const { user, view } = launch('fleet', { update });
+  const { user, view } = launch('linked', { update });
   await screen.findByText('0xSk1ll 0.2.0 is available');
   await user.click(screen.getByRole('button', { name: 'Skip this version' }));
   expect(notice()).toBeNull();
 
   relaunch(view);
-  const { daemon } = launch('fleet', { hash: '#/settings', update });
+  const { daemon } = launch('linked', { hash: '#/settings', update });
   // Settings still offers it; the header doesn't.
   expect(await screen.findByText('0.2.0 is available')).toBeTruthy();
   expect(daemon.sent('check_update')).toEqual([{}]);
@@ -41,10 +41,10 @@ it('hides a skipped version for good', async () => {
 });
 
 it('checks only on demand once the startup check is off, and says when this build can\'t update itself', async () => {
-  const first = launch('fleet', { hash: '#/settings', update });
+  const first = launch('linked', { hash: '#/settings', update });
   await first.user.click(await screen.findByRole('checkbox', { name: 'Check for updates when the app starts' }));
   relaunch(first.view);
-  const second = launch('fleet', { hash: '#/settings', update });
+  const second = launch('linked', { hash: '#/settings', update });
   await screen.findByRole('button', { name: 'Check now' });
   expect(second.daemon.sent('updater_available')).toHaveLength(1);
   expect(second.daemon.sent('check_update')).toEqual([]);
@@ -53,53 +53,25 @@ it('checks only on demand once the startup check is off, and says when this buil
   expect(await screen.findByText('Up to date')).toBeTruthy();
 
   relaunch(second.view);
-  const { daemon } = launch('fleet', { hash: '#/settings' });
+  const { daemon } = launch('linked', { hash: '#/settings' });
   expect(await screen.findByText(/can't update itself/)).toBeTruthy();
   expect(daemon.sent('check_update')).toEqual([]);
 });
 
 const versions = (over: Partial<StatusView>) => ({ setup: (daemon: { status: StatusView }) => { Object.assign(daemon.status, over); } });
 
-it('says which side to upgrade when the Server speaks another protocol, and offers this app\'s update when it is the older one', async () => {
-  const server = launch('fleet', versions({ connection: 'incompatible', version: '0.2.0 (abc1234567)', protocol: 2, server: { version: '0.1.0', protocol: 1 } }));
-  expect(await screen.findByText('Server is out of date')).toBeTruthy();
-  expect(screen.getByText(/SK1LL_SERVER_VERSION=0\.2\.0 docker compose/)).toBeTruthy();
-
-  relaunch(server.view);
-  const app = launch('fleet', { update, ...versions({ connection: 'incompatible', version: '0.1.0 (abc1234567)', protocol: 2, server: { version: '0.3.0', protocol: 3 } }) });
-  expect(await screen.findByText('This app is out of date')).toBeTruthy();
-  expect(await screen.findByRole('button', { name: 'Update to 0.2.0 and restart' })).toBeTruthy();
-
-  relaunch(app.view);
-  launch('fleet', versions({ connection: 'incompatible', version: '0.1.0', protocol: 2, server: { version: null, protocol: null }, last_error: 'protocol mismatch' }));
-  expect(await screen.findByText('Server speaks another protocol')).toBeTruthy();
-  expect(screen.getByText('protocol mismatch')).toBeTruthy();
-});
-
-it('offers to restart a Daemon older than the app, and hides an older Server once dismissed, across launches', async () => {
-  const older = versions({ connection: 'connected', version: '0.1.0-rc.2 (abc1234567)', protocol: 2, server: { version: '0.1.0-rc.10', protocol: 2 } });
-  const first = launch('fleet', older);
-  // Pre-releases order before their release, and by number among themselves.
+it('offers to restart a Daemon older than the app, and compares nothing with a development build', async () => {
+  // Pre-releases order before their release.
+  const { daemon, user, ...first } = launch('linked', versions({ version: '0.1.0-rc.2 (abc1234567)' }));
   expect(await screen.findByText('The Daemon still runs 0.1.0-rc.2')).toBeTruthy();
-  expect(screen.queryByText('The Server runs an older release')).toBeNull();
-  await first.user.click(screen.getByRole('button', { name: 'Restart daemon' }));
-  await waitFor(() => expect(first.daemon.sent('restart_daemon')).toEqual([{}]));
+  await user.click(screen.getByRole('button', { name: 'Restart daemon' }));
+  await waitFor(() => expect(daemon.sent('restart_daemon')).toEqual([{}]));
 
-  relaunch(first.view);
-  const server = versions({ connection: 'connected', version: `${appVersion} (abc1234567)`, protocol: 2, server: { version: '0.0.9', protocol: 2 } });
-  const second = launch('fleet', server);
-  expect(await screen.findByText('The Server runs an older release')).toBeTruthy();
-  expect(screen.queryByText(/The Daemon still runs/)).toBeNull();
-  await second.user.click(screen.getByRole('button', { name: 'Dismiss for Server 0.0.9' }));
-  expect(screen.queryByText('The Server runs an older release')).toBeNull();
-  relaunch(second.view);
-  const { view } = launch('fleet', server);
-  await heading('Library');
-  expect(screen.queryByText('The Server runs an older release')).toBeNull();
-
-  // A development build has no release to compare.
-  relaunch(view);
-  launch('fleet', versions({ connection: 'connected', version: 'dev', protocol: 2, server: { version: '0.0.9', protocol: 2 } }));
-  await heading('Library');
-  expect(screen.queryByText(/The Daemon still runs|The Server runs an older release/)).toBeNull();
+  let { view } = first;
+  for (const version of [`${appVersion} (abc1234567)`, 'dev']) {
+    relaunch(view);
+    ({ view } = launch('linked', versions({ version })));
+    await heading('Library');
+    expect(screen.queryByText(/The Daemon still runs/)).toBeNull();
+  }
 });

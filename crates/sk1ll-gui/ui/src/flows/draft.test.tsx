@@ -4,16 +4,15 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('commits the reviewed selection and refuses to commit once the Draft changed under the dialog', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  const { daemon, user } = launch('linked', { hash: '#/draft' });
   await heading('Draft');
-  // Friendly names, kinds and line counts without diff headers; no Pull while neither behind nor blocked.
+  // Friendly names, kinds and line counts without diff headers.
   expect(await screen.findByLabelText('+6 / −0')).toBeTruthy();
   expect(screen.getByLabelText('+2 / −1')).toBeTruthy();
   const row = within(screen.getByRole('checkbox', { name: 'Select skill:release-notes' }).closest('div')!);
   expect(row.getByText('release-notes')).toBeTruthy();
   expect(row.getByText('Skill')).toBeTruthy();
   expect(row.getByText('Added')).toBeTruthy();
-  expect(screen.queryByRole('button', { name: 'Pull Baseline' })).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Expand all diffs' }));
   expect(screen.getByRole('button', { name: 'Diff for rule:style' }).getAttribute('aria-expanded')).toBe('true');
   expect(screen.getByLabelText('Unified diff for rule:style').textContent).toContain('Use two spaces for indentation.');
@@ -50,7 +49,7 @@ it('commits the reviewed selection and refuses to commit once the Draft changed 
   await user.click(commit.getByRole('button', { name: 'Commit' }));
 
   const sha = await screen.findByText('7d1e9a0b3c5f8e2d');
-  expect(screen.getByText(/Pushed to the Server\./)).toBeTruthy();
+  expect(screen.getByText(/Linked Machines get it as soon as they are connected\./)).toBeTruthy();
   // Committed items leave with the dialog, and the result is announced once.
   expect(screen.queryByRole('checkbox', { name: 'Select rule:style' })).toBeNull();
   expect(screen.getAllByText('Commit complete')).toHaveLength(1);
@@ -60,7 +59,7 @@ it('commits the reviewed selection and refuses to commit once the Draft changed 
 });
 
 it('restores only the reviewed items, even when an edit or a new item arrives while Restore is open', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => {
     daemon.draft.push({ item: 'skill:style', change: 'added', paths: ['personal/style/SKILL.md'], fingerprint: 's1' });
   } });
   await heading('Draft');
@@ -94,7 +93,7 @@ it('restores only the reviewed items, even when an edit or a new item arrives wh
 });
 
 it('keeps the selection, open diffs and an edited commit message, and selects every item that arrives', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  const { daemon, user } = launch('linked', { hash: '#/draft' });
   await heading('Draft');
   await user.click(await screen.findByRole('checkbox', { name: 'Select skill:release-notes' }));
   // The name toggles the diff too.
@@ -125,7 +124,7 @@ it('keeps the selection, open diffs and an edited commit message, and selects ev
 });
 
 it('stays usable while the Draft is read again, and looks at that read before it commits or restores', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft' });
+  const { daemon, user } = launch('linked', { hash: '#/draft' });
   await heading('Draft');
   let read: (() => void) | undefined;
   for (const [open, title, confirm, cmd] of [['Commit (2)', 'Commit to Baseline', 'Commit', 'commit'], ['Restore (2)', 'Restore 2 Draft items?', 'Restore 2 items', 'restore']] as const) {
@@ -149,46 +148,30 @@ it('stays usable while the Draft is read again, and looks at that read before it
   }
 });
 
-it.each([
-  { name: 'turned back into Draft', response: { uncommitted: true, push_error: 'the Baseline conflicts' }, title: 'Not committed', text: /Your changes are back in Draft\./, push: false },
-  { name: 'refused by the Server', response: { push_refused: true, push_error: 'the server refused the push for good: no Item ID' }, title: 'Committed, not pushed', text: /no Item ID/, push: false },
-  { name: 'not pushed', response: { push_error: 'connection reset' }, title: 'Committed, not pushed', text: /connection reset/, push: true },
-  { name: 'committed offline', connection: 'offline' as const, response: { push_error: 'offline: queued until the server is reachable' }, title: 'Committed, not pushed yet', text: /when this Machine reconnects/, push: true },
-])('says what became of a commit that was $name', async ({ response, connection, title, text, push }) => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => { daemon.status.report.unpushed = []; if (connection) daemon.status.connection = connection; } });
+it('commits whatever becomes of the backup, and says what it doesn\'t have yet', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => { daemon.status.report.unpushed = []; daemon.status.backup!.error = 'Could not resolve host github.com'; } });
   await heading('Draft');
-  daemon.override('commit', args => {
-    const { items } = args.request as { items: string[] };
-    if (response.uncommitted) Object.assign(daemon.status.report, { blocked: true, clashes: items });
-    else { daemon.draft.splice(0); Object.assign(daemon.status.report, { drafts: [], unpushed: items, ...response.push_refused && { push_refused: 'no Item ID' } }); }
-    return Promise.resolve({ sha: '5ha', items, message: '', pushed: false, ...response });
-  });
   await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
-  const commit = await dialog('Commit to Baseline');
-  expect(!!commit.queryByText(/Server disconnected: this commit stays on this Machine until it reconnects\./)).toBe(!!connection);
-  await user.click(commit.getByRole('button', { name: 'Commit' }));
-  const panel = await waitFor(() => { const found = document.activeElement as HTMLElement; expect(found.textContent).toContain(title); return found; });
-  expect(panel.getAttribute('tabindex')).toBe('-1');
-  expect(within(panel).getByText(text)).toBeTruthy();
-  expect(screen.queryByText('Commit complete')).toBeNull();
-  if (response.uncommitted) {
-    expect(await screen.findByRole('list', { name: 'Clashing items' })).toBeTruthy();
-    expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull();
-    expect(screen.getByRole('checkbox', { name: 'Select rule:style' })).toBeTruthy();
-    return;
-  }
-  expect(await screen.findByText('Draft is clean')).toBeTruthy();
-  expect(!!within(panel).queryByRole('button', { name: 'Push now' })).toBe(push);
+  await user.click((await dialog('Commit to Baseline')).getByRole('button', { name: 'Commit' }));
+  expect(await screen.findByText('Commit complete')).toBeTruthy();
+  const waiting = await screen.findByRole('list', { name: 'Items not backed up' });
+  expect(within(waiting).getByText('style')).toBeTruthy();
+  expect(screen.getByText(/out of reach: Could not resolve host/)).toBeTruthy();
+  // A push the backup refuses for good isn't offered again.
+  daemon.status.report.push_refused = 'no Item ID';
+  await notify('status');
+  expect(await screen.findByText(/The backup refused the last push: no Item ID/)).toBeTruthy();
+  expect(screen.queryByRole('button', { name: 'Push now' })).toBeNull();
   // Pushed since, by the Daemon or from the command palette.
   daemon.status.report.unpushed = []; delete daemon.status.report.push_refused;
   await notify('status');
-  await waitFor(() => expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('list', { name: 'Items not backed up' })).toBeNull());
 });
 
 it('gets past a Blocked pull by keeping this Machine\'s version, one item or all at once', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => {
     Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style', 'skill:release-notes', 'skill:deploy'] });
-    daemon.status.server_baseline = 'b4se11ne0000';
+    daemon.status.stopped = { source: 'backup', commit: 'b4se11ne0000' };
   } });
   await heading('Draft');
   const clashes = within(await screen.findByRole('list', { name: 'Clashing items' }));
@@ -206,7 +189,7 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
 
   await user.click(clashes.getByRole('button', { name: 'Keep mine: rule:style' }));
   let keep = await dialog('Keep your version of style?');
-  expect(keep.getByText(/The whole file wins: the other Machine's change to this item is overwritten/)).toBeTruthy();
+  expect(keep.getByText(/The whole file wins: the change from there to this item is overwritten/)).toBeTruthy();
   expect(keep.getByText('sk1ll diff')).toBeTruthy();
   expect(daemon.sent('pull_keep')).toEqual([]);
   await user.click(keep.getByRole('button', { name: 'Keep mine' }));
@@ -216,20 +199,36 @@ it('gets past a Blocked pull by keeping this Machine\'s version, one item or all
 
   await user.click(screen.getByRole('button', { name: 'Keep mine for all' }));
   keep = await dialog('Keep your version of every clashing item?');
-  expect(keep.getByText(/change to these items is overwritten/)).toBeTruthy();
+  expect(keep.getByText(/change from there to these items is overwritten/)).toBeTruthy();
   await user.click(keep.getByRole('button', { name: 'Keep mine' }));
   const notice = await screen.findByText(/Your version of release-notes, deploy is back on top of Baseline b4se11ne0000/);
-  expect(notice.textContent).toMatch(/replacing the other Machine's change/);
+  expect(notice.textContent).toMatch(/replacing the other change/);
   expect(screen.getByText('sk1ll diff skill:release-notes skill:deploy')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Diff for skill:release-notes' }).getAttribute('aria-expanded')).toBe('true');
   expect(daemon.sent('pull_keep')).toEqual([{ request: { items: ['rule:style'], all: false } }, { request: { items: [], all: true } }]);
   await waitFor(() => expect(screen.queryByRole('list', { name: 'Clashing items' })).toBeNull());
 });
 
+it('finishes an update from a linked Machine without any backup', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => {
+    daemon.status.backup = null;
+    Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'], unpushed: [] });
+    daemon.status.stopped = { source: 'peer-laptop', commit: 'fee1' };
+  } });
+  expect(await screen.findByText(/The new Baseline from laptop also changes these items/)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Finish update' }));
+  expect(await screen.findByText('Pull blocked')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Keep mine: rule:style' }));
+  await user.click((await dialog('Keep your version of style?')).getByRole('button', { name: 'Keep mine' }));
+  expect(await screen.findByText(/back on top of Baseline fee1/)).toBeTruthy();
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Finish update' })).toBeNull());
+  expect(daemon.sent('pull_keep')).toHaveLength(1);
+});
+
 it('stops saying Blocked once the Machine no longer is, after a Pull that was', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => {
     Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'] });
-    daemon.status.server_baseline = 'b4se11ne0000';
+    daemon.status.stopped = { source: 'backup', commit: 'b4se11ne0000' };
   } });
   await heading('Draft');
   await user.click(await screen.findByRole('button', { name: 'Pull Baseline' }));
@@ -242,7 +241,7 @@ it('stops saying Blocked once the Machine no longer is, after a Pull that was', 
 });
 
 it('says when there was nothing to push, and why a push after a commit failed', async () => {
-  const { daemon, user } = launch('standalone-origin', { hash: '#/draft' });
+  const { daemon, user } = launch('backup', { hash: '#/draft' });
   await heading('Draft');
   daemon.override('push', () => Promise.resolve({ pushed: false }));
   await user.click(await screen.findByRole('button', { name: 'Push' }));
@@ -250,19 +249,20 @@ it('says when there was nothing to push, and why a push after a commit failed', 
 
   daemon.override('push', () => Promise.reject({ message: 'origin is unreachable' }));
   await user.click(screen.getByRole('button', { name: 'Commit (2)' }));
-  const commit = await dialog('Commit to local repository');
+  const commit = await dialog('Commit to Baseline');
   await user.click(commit.getByRole('checkbox', { name: 'Push after commit' }));
   await user.click(commit.getByRole('button', { name: 'Commit' }));
-  // In the panel and in a toast, both under the same title; the push can be tried again.
+  // In the panel and in a toast, beside the commit that stands; the push can be tried again.
   await waitFor(() => expect(screen.getAllByText('origin is unreachable')).toHaveLength(2));
-  expect(screen.getAllByText('Committed, not pushed')).toHaveLength(2);
+  expect(screen.getByText('Committed, not pushed')).toBeTruthy();
+  expect(screen.getByText('Commit complete')).toBeTruthy();
   daemon.override('push', () => Promise.reject({ message: 'still unreachable' }));
   await user.click(screen.getByRole('button', { name: 'Push now' }));
   expect(await screen.findByText('Push failed')).toBeTruthy();
 });
 
 it('pushes unpushed work and clears the notes an interrupted Keep mine left', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/draft', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/draft', setup: daemon => {
     daemon.status.keep_report = [
       { item: 'skill:pdf', entry: '1700-pull-SKILL_md', error: 'the keep stopped after its pull; your version is in recovery' },
       { item: 'skill:pdf', entry: null, error: 'personal/pdf/SKILL.md has staged content the keep didn\'t record as its own, so it is left as it is' },
@@ -278,48 +278,26 @@ it('pushes unpushed work and clears the notes an interrupted Keep mine left', as
   // A report without notes has nothing to dismiss.
   expect(screen.queryByRole('button', { name: 'Dismiss notes' })).toBeNull();
 
-  expect(await screen.findByText('1 unpushed item')).toBeTruthy();
-  expect(within(screen.getByRole('checkbox', { name: 'Select skill:release-notes' }).closest('div')!).getByText('Unpushed')).toBeTruthy();
+  expect(await screen.findByText('1 item not backed up yet')).toBeTruthy();
+  expect(within(screen.getByRole('checkbox', { name: 'Select skill:release-notes' }).closest('div')!).getByText('Not backed up')).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Push now' }));
-  await waitFor(() => expect(screen.queryByText('1 unpushed item')).toBeNull());
+  await waitFor(() => expect(screen.queryByText('1 item not backed up yet')).toBeNull());
   expect(daemon.sent('push')).toHaveLength(1);
 });
 
-it('commits to the local repository in standalone, pushing to origin only when asked', async () => {
-  const { daemon, user } = launch('standalone-origin', { hash: '#/draft' });
+it('pushes with a commit only when asked while the backup is not automatic', async () => {
+  const { daemon, user } = launch('backup', { hash: '#/draft' });
   await heading('Draft');
   await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
-  const commit = await dialog('Commit to local repository');
+  const commit = await dialog('Commit to Baseline');
   await user.click(commit.getByRole('checkbox', { name: 'Push after commit' }));
   await user.click(commit.getByRole('button', { name: 'Commit' }));
-  await screen.findByText(/Pushed to origin\./);
+  await screen.findByText(/Pushed to the backup\./);
   expect(daemon.calls.map(call => call.cmd).filter(cmd => cmd === 'commit' || cmd === 'push')).toEqual(['commit', 'push']);
 });
 
-it.each([true, false])('says a standalone commit was turned back when the push conflicts (pushed with the commit: %s)', async together => {
-  const { daemon, user } = launch('standalone', { hash: '#/draft', setup: daemon => { daemon.status.has_origin = true; daemon.status.report.unpushed = []; } });
-  await heading('Draft');
-  const before = structuredClone(daemon.draft);
-  daemon.override('push', () => {
-    daemon.draft.splice(0, daemon.draft.length, ...before);
-    Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'], drafts: before.map(entry => entry.item), unpushed: [] });
-    return Promise.reject({ message: "can't push: the Baseline conflicts", status: 409 });
-  });
-  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
-  const commit = await dialog('Commit to local repository');
-  if (together) await user.click(commit.getByRole('checkbox', { name: /Push/ }));
-  await user.click(commit.getByRole('button', { name: 'Commit' }));
-  if (!together) {
-    expect(await screen.findByText('Commit complete')).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Push now' }));
-  }
-  expect(await screen.findByText('Not committed')).toBeTruthy();
-  expect(screen.queryByText('Commit complete')).toBeNull();
-  expect(screen.queryByText('Committed, not pushed')).toBeNull();
-});
-
 it('offers an edited message only for items it was written for', async () => {
-  const { user } = launch('fleet', { hash: '#/draft' });
+  const { user } = launch('linked', { hash: '#/draft' });
   await user.click(await screen.findByRole('checkbox', { name: 'Select rule:style' }));
   await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
   let message = (await dialog('Commit to Baseline')).getByRole<HTMLTextAreaElement>('textbox', { name: 'Message' });
@@ -332,13 +310,12 @@ it('offers an edited message only for items it was written for', async () => {
   expect(message.value).toBe('commit style from workstation');
 });
 
-it('leaves Push and Pull out without an origin, and never commits once every reviewed item left the Draft', async () => {
-  const { daemon, user } = launch('standalone', { hash: '#/draft' });
+it('leaves Push and Pull out without a backup, and never commits once every reviewed item left the Draft', async () => {
+  const { daemon, user } = launch('alone', { hash: '#/draft' });
   await heading('Draft');
-  expect(await screen.findByText('Add an origin remote to push and pull.')).toBeTruthy();
   expect(screen.queryByRole('button', { name: /^(Push|Pull)/ })).toBeNull();
   await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
-  let commit = await dialog('Commit to local repository');
+  let commit = await dialog('Commit to Baseline');
   expect(commit.queryByRole('checkbox', { name: 'Push after commit' })).toBeNull();
   const removed = daemon.draft.splice(0);
   await notify('draft');
@@ -351,11 +328,11 @@ it('leaves Push and Pull out without an origin, and never commits once every rev
   daemon.draft.push(...removed);
   await notify('draft');
   await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
-  commit = await dialog('Commit to local repository');
+  commit = await dialog('Commit to Baseline');
   await user.click(commit.getByRole('button', { name: 'Commit' }));
   expect(await screen.findByText('Commit complete')).toBeTruthy();
   expect(await screen.findByText('Draft is clean')).toBeTruthy();
-  expect(screen.queryByRole('list', { name: 'Unpushed items' })).toBeNull();
+  expect(screen.queryByRole('list', { name: 'Items not backed up' })).toBeNull();
 });
 
 it.each([

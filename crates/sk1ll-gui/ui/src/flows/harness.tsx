@@ -7,7 +7,7 @@ import { installMock, type MockDaemon, type MockOptions } from '../dev/mock';
 type Launch = MockOptions & { hash?: string; setup?: (daemon: MockDaemon) => void };
 // Starts the App on `hash` against a fresh mock Daemon running `scenario` (see `installMock`), with no latency.
 // `setup` changes the Daemon's state before the App first asks for it.
-export function launch(scenario = 'fleet', { hash = '', setup, ...options }: Launch = {}) {
+export function launch(scenario = 'linked', { hash = '', setup, ...options }: Launch = {}) {
   const daemon = installMock(scenario, { latency: 0, ...options });
   setup?.(daemon);
   window.history.replaceState(null, '', `/${hash}`);
@@ -17,7 +17,7 @@ export function launch(scenario = 'fleet', { hash = '', setup, ...options }: Lau
 }
 
 // The Daemon's change notification, as the Tauri bridge forwards it.
-export const notify = (event: 'status' | 'draft' | 'fleet' | 'assignment' | 'imports' | 'daemon-connection', payload?: unknown) =>
+export const notify = (event: 'status' | 'draft' | 'peers' | 'assignment' | 'imports' | 'daemon-connection', payload?: unknown) =>
   act(() => emit(event, payload));
 export const heading = (name: string) => screen.findByRole('heading', { name, level: 1 });
 export const nav = () => within(screen.getByRole('navigation', { name: 'Main navigation' }));

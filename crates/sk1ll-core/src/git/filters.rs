@@ -1,6 +1,6 @@
 //! The skills repo doesn't support git filter drivers (`filter.<driver>.smudge`,
-//! `.clean`, `.process`: Git LFS, say). The server is plain git over HTTP,
-//! with no LFS endpoint, so a driver has nothing to talk to. Pull and the
+//! `.clean`, `.process`: Git LFS, say). Peers exchange Git
+//! objects only, so what a driver keeps elsewhere would not arrive. Pull and the
 //! clone refuse a Baseline that writes a file through one (see
 //! [`driver_paths`]), and every git command on the skills repo runs with
 //! every configured driver turned off ([`Git::without_filter_drivers`]): it
@@ -169,7 +169,7 @@ pub(crate) fn driver_paths(
 
 /// The paths `git check-attr -z ... filter` output (`<path>\0filter\0<value>\0`
 /// per path) gives a filter driver, by the rules of [`driver_paths`]: what
-/// pull, the clone, a commit and the server's push check all decide by.
+/// pull, the clone, a commit and an exchange with a peer all decide by.
 pub fn filtered_paths(check_attr: &[u8], configured: &BTreeSet<String>) -> Vec<PathBuf> {
     let fields: Vec<&[u8]> = check_attr.split(|b| *b == 0).collect();
     let mut found = BTreeSet::new();

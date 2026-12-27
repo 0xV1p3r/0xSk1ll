@@ -1,4 +1,4 @@
-// Settings: this Machine's details and diagnostics, its editor, rejoining a Fleet, and its Harnesses in machine.toml.
+// Settings: this Machine's details and diagnostics, its editor and its Harnesses in machine.toml.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { checked, dialog, harnessAction, heading, isDisabled, launch, nav } from './harness';
@@ -10,15 +10,13 @@ const custom = (): HarnessChoice => ({ name: 'agents', installed: true, enabled:
 const row = (name: string) => within(screen.getByRole('cell', { name }).closest('tr')!);
 
 it('shows this Machine\'s details in order, copies diagnostics as text, and saves the preferred editor', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await screen.findByLabelText('Preferred editor');
-  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Fleet membership', 'Editor', 'App updates', 'Diagnostics']);
-  // Inactive diagnostics stay hidden.
-  expect(screen.queryByText('Auth rejected since')).toBeNull();
+  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'App updates', 'Diagnostics']);
   expect(screen.getByText('/run/user/1000/sk1ll/daemon.sock')).toBeTruthy();
   expect(screen.getAllByText('Repository')).toHaveLength(1);
-  expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when a Baseline pull is Blocked/).id);
+  expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when a new Baseline is Blocked/).id);
   await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toContain('Socket: /run/user/1000/sk1ll/daemon.sock\nAssignment revision: 42'));
 
@@ -37,72 +35,15 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
 });
 
 it('says when no editor was found and looks again on request', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => daemon.override('editors', () => ({ preferred_editor: '', editors: [] })) });
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => daemon.override('editors', () => ({ preferred_editor: '', editors: [] })) });
   expect(await screen.findByText('No editors found')).toBeTruthy();
   expect(screen.queryByLabelText('Preferred editor')).toBeNull();
   await user.click(screen.getByRole('button', { name: 'Refresh editors' }));
   await waitFor(() => expect(daemon.sent('editors').at(-1)).toEqual({ refresh: true }));
 });
 
-it('keeps an active auth rejection in the diagnostics, with a timestamp reachable by keyboard', async () => {
-  launch('auth', { hash: '#/settings' });
-  await heading('Settings');
-  expect(await screen.findByText('Auth rejected since')).toBeTruthy();
-  expect(screen.getAllByText('Server returned 401 Unauthorized').length).toBeGreaterThan(0);
-  expect(document.querySelector('time')?.getAttribute('tabindex')).toBe('0');
-});
-
-it.each(['connected', 'connecting', 'offline', 'incompatible'] as const)('omits Rejoin for a %s Machine', async connection => {
-  launch('fleet', { hash: '#/settings', setup: daemon => { daemon.status.connection = connection; } });
-  await heading('Settings');
-  await screen.findByRole('heading', { name: 'Fleet membership' });
-  expect(screen.queryByRole('button', { name: /rejoin/i })).toBeNull();
-  expect(screen.queryByLabelText('Server URL')).toBeNull();
-});
-
-it('confirms the effective Machine id and copied Assignment before rejoining after an auth rejection', async () => {
-  const { daemon, user } = launch('auth', { hash: '#/settings' });
-  await heading('Settings');
-  expect(await screen.findByLabelText('Server URL')).toBeTruthy();
-
-  const id = screen.getByLabelText('Machine id') as HTMLInputElement;
-  expect(id.value).toBe('');
-  expect(id.placeholder).toBe('workstation');
-  const code = screen.getByLabelText('Join code') as HTMLInputElement;
-  expect(code.type).toBe('password');
-  await user.click(screen.getByRole('button', { name: 'Show join code' }));
-  expect(code.type).toBe('text');
-  await user.click(screen.getByRole('button', { name: 'Hide join code' }));
-  expect(code.type).toBe('password');
-  await user.type(code, 'secret');
-  await screen.findByRole('option', { name: 'laptop' });
-  await user.selectOptions(screen.getByLabelText('Copy Assignment from Machine'), 'laptop');
-  await user.click(screen.getByRole('button', { name: 'Join / rejoin' }));
-  const confirm = await dialog('Join this Machine to the Server?');
-  const summary = screen.getByRole('dialog', { name: 'Join this Machine to the Server?' }).textContent;
-  expect(summary).toContain('workstation');
-  expect(summary).toContain('Copied from laptop');
-  await user.click(confirm.getByRole('button', { name: 'Join / rejoin' }));
-  await waitFor(() => expect(daemon.sent('join')).toEqual([{ request: { server_url: 'https://skills.example.com', code: 'secret', admin_token: undefined, machine_id: undefined, copy_from: 'laptop' } }]));
-});
-
-it('opens Rejoin for a revoked Machine, joining with the admin token and typing the copied Machine when the Fleet can\'t load', async () => {
-  const { daemon, user } = launch('revoked', { hash: '#/settings', setup: daemon => daemon.override('fleet', () => Promise.reject({ message: 'Unavailable' })) });
-  await heading('Settings');
-  await user.selectOptions(await screen.findByLabelText('Join with'), 'admin');
-  await waitFor(() => expect(screen.getByLabelText('Copy Assignment from Machine').tagName).toBe('INPUT'));
-  const url = screen.getByLabelText('Server URL');
-  await user.clear(url); await user.type(url, 'https://new.example.com');
-  expect(screen.getByRole('button', { name: 'Show admin token' })).toBeTruthy();
-  await user.type(screen.getByLabelText('Admin token'), 'adm{Enter}');
-  const confirm = await dialog('Join this Machine to the Server?');
-  expect(confirm.getByText(/Admin token/)).toBeTruthy();
-  await user.click(confirm.getByRole('button', { name: 'Join / rejoin' }));
-  await waitFor(() => expect(daemon.sent('join')).toEqual([{ request: { server_url: 'https://new.example.com', code: '', admin_token: 'adm', machine_id: undefined, copy_from: undefined } }]));
-});
-
 it('labels each Harness\'s origin, tucks away presets not on this Machine, and validates a new Harness before previewing it', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
   await heading('Settings');
   await screen.findByRole('table', { name: 'Harnesses on this Machine' });
   expect(['claude', 'codex', 'kiro', 'agents'].map(name => row(name).getAllByText(/Detected|Preset|preset|Custom/)[0].textContent))
@@ -163,7 +104,7 @@ it('labels each Harness\'s origin, tucks away presets not on this Machine, and v
 
 it('lists config folders found in the environment and enables one as a preset instance after a preview', async () => {
   const instance = (home: string) => ({ kind: 'claude', home, skills: `${home}/skills`, instructions: `${home}/rules`, instructions_format: 'rules' as const, mode: 'symlink' as const });
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => daemon.harnessCandidates.push(
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => daemon.harnessCandidates.push(
     { name: 'claude_2', var: 'CLAUDE_CONFIG_DIR', harness: instance('~/.claude_2') },
     { name: 'repo', var: 'CODEX_HOME', harness: { ...instance('~/repo'), kind: 'codex' }, warning: 'overlaps the skills repo' }) });
   const found = within(await screen.findByRole('region', { name: 'Found in the environment' }));
@@ -183,8 +124,8 @@ it('lists config folders found in the environment and enables one as a preset in
   expect(daemon.setupHarnesses.find(h => h.name === 'claude_2')?.harness.home).toBe('~/.claude_2');
 });
 
-it('adds another config folder of a preset as an instance with its Assignment, shown with its kind in Settings, the matrix and Fleet', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+it('adds another config folder of a preset as an instance with its Assignment, shown with its kind in Settings and the matrix', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await harnessAction(user, 'claude', 'Add another config folder');
   const form = await dialog('Add another Claude Code config folder');
@@ -220,24 +161,19 @@ it('adds another config folder of a preset as an instance with its Assignment, s
   await waitFor(() => expect(daemon.sent('apply_harness')).toEqual([{ request: { ...request, fingerprint: expect.any(String) } }]));
   // An instance shows its tool and folder rather than Custom.
   expect(await row('claude_2').findByText('Claude Code · ~/.claude_2')).toBeTruthy();
-  expect(daemon.assignments.workstation.harnesses.claude_2).toEqual(daemon.assignments.workstation.harnesses.claude);
+  expect(daemon.assignments.here.harnesses.claude_2).toEqual(daemon.assignments.here.harnesses.claude);
 
   // Its column names its kind, and has claude's values.
-  await user.click(nav().getByRole('button', { name: 'Assignment matrix' }));
-  await heading('Assignment matrix');
+  await user.click(nav().getByRole('button', { name: 'Assignment' }));
+  await heading('Assignment');
   const column = await screen.findByRole('columnheader', { name: /^claude_2/ });
   expect(within(column).getByText('Claude Code')).toBeTruthy();
   const state = (column: string) => checked(screen.getByRole('checkbox', { name: new RegExp(`^skill:deploy in workstation / ${column},`) }));
   expect(state('claude_2')).toBe(state('claude'));
-
-  await user.click(nav().getByRole('button', { name: 'Fleet' }));
-  await heading('Fleet');
-  const panel = within(await screen.findByRole('region', { name: "This Machine's Assignments" }));
-  expect(within(await panel.findByRole('columnheader', { name: /^claude_2/ })).getByText('Claude Code')).toBeTruthy();
 });
 
 it('starts another config folder from the preset as this Machine has it: its own subfolders move with the folder', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => {
     // claude syncs Skills into a subfolder of its own (spelled absolute, its home `~/`), and Rules outside its folder.
     const claude = daemon.setupHarnesses.find(h => h.name === 'claude')!;
     claude.harness = { ...claude.harness, skills: '/home/dev/.claude/team-skills', instructions: '~/.config/claude/CLAUDE.md', mode: 'copy' };
@@ -259,7 +195,7 @@ it('starts another config folder from the preset as this Machine has it: its own
 });
 
 it('waits for the name of the folder last chosen before it previews', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await harnessAction(user, 'claude', 'Add another config folder');
   const form = await dialog('Add another Claude Code config folder');
@@ -284,7 +220,7 @@ it('waits for the name of the folder last chosen before it previews', async () =
 });
 
 it('starts another config folder of a preset that is off without copying its Assignment', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await harnessAction(user, 'kiro', 'Add another config folder');
   const form = await dialog('Add another Kiro config folder');
@@ -311,7 +247,7 @@ it('starts another config folder of a preset that is off without copying its Ass
 });
 
 it('turns a Harness off after a preview, taking out what sk1ll placed or leaving it, and retries when Take out fails', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings' });
+  const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await user.click(await screen.findByRole('checkbox', { name: 'Sync into claude' }));
   let change = await dialog('Turn off claude?');
@@ -351,10 +287,10 @@ it('turns a Harness off after a preview, taking out what sk1ll placed or leaving
 
 // A preview of turning codex off, fingerprinted as the mock Daemon does.
 const preview = (harnesses: HarnessChoice[]): HarnessPreview => ({ fingerprint: JSON.stringify(harnesses), path: '/home/dev/.config/sk1ll/machine.toml', name: 'codex',
-  before: harnesses.find(h => h.name === 'codex')!.harness, after: null, placed: [], sync: [], awaiting_assignment: false });
+  before: harnesses.find(h => h.name === 'codex')!.harness, after: null, placed: [], sync: [] });
 
 it('asks for a fresh preview when machine.toml changed meanwhile, lists what failed after applying, and refuses an invalid change', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
   await heading('Settings');
   await harnessAction(user, 'agents', 'Remove');
   const change = await dialog('Remove agents from machine.toml?');
@@ -393,7 +329,7 @@ it('asks for a fresh preview when machine.toml changed meanwhile, lists what fai
 });
 
 it('still opens machine.toml when it can\'t be parsed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/settings', setup: daemon => daemon.override('harness_settings', () => Promise.reject({ message: 'Invalid TOML' })) });
+  const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => daemon.override('harness_settings', () => Promise.reject({ message: 'Invalid TOML' })) });
   expect(await screen.findByText(/Invalid TOML/)).toBeTruthy();
   await user.click(screen.getByRole('button', { name: 'Open configuration' }));
   await waitFor(() => expect(daemon.sent('open_machine_config')).toEqual([{ editorId: 'code' }]));

@@ -4,8 +4,7 @@
 //! nothing of it is only in memory.
 //!
 //! While a journal exists, the ref [`ANCHOR`] points at its target, so that
-//! git never prunes the replayed commits and merged blobs only that target
-//! reaches.
+//! git never prunes a commit only that target reaches.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -44,8 +43,6 @@ pub(super) struct Journal {
     pub(super) branch: String,
     pub(super) old: String,
     pub(super) target: String,
-    /// The remote commit `target` is built on, for a Blocked outcome.
-    pub(super) baseline: String,
     pub(super) changes: Vec<Change>,
     pub(super) operations: BTreeMap<usize, Operation>,
 }
@@ -56,7 +53,6 @@ struct Stored {
     branch: String,
     old: String,
     target: String,
-    baseline: String,
     changes: Vec<StoredChange>,
     operations: BTreeMap<usize, Operation>,
 }
@@ -100,8 +96,8 @@ impl Journal {
                 Ok(Change { path: crate::git::path_from_bytes(&raw), old: c.old, new: c.new })
             })
             .collect::<Result<_>>()?;
-        let Stored { branch, old, target, baseline, operations, .. } = stored;
-        Ok(Some(Self { branch, old, target, baseline, changes, operations }))
+        let Stored { branch, old, target, operations, .. } = stored;
+        Ok(Some(Self { branch, old, target, changes, operations }))
     }
 
     /// Anchors the target, then writes the journal where none is: another
@@ -129,7 +125,6 @@ impl Journal {
             branch: self.branch.clone(),
             old: self.old.clone(),
             target: self.target.clone(),
-            baseline: self.baseline.clone(),
             operations: self.operations.clone(),
             changes: self
                 .changes

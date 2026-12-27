@@ -354,7 +354,7 @@ impl Repo {
         let mut created = None;
         let git_dir = root.join(".git");
         if !git_dir.exists() {
-            // Always on the fleet's branch (commit and the daemon need it),
+            // Always on sk1ll's branch (commit and the daemon need it),
             // whatever git defaults to (`master` without `init.defaultBranch`).
             // `symbolic-ref` on the unborn HEAD works where `init -b` doesn't (git < 2.28).
             // Git can fail after writing part of .git. Prepare it privately
@@ -364,7 +364,7 @@ impl Repo {
             git().args(["init", "--quiet"]).run().map_err(|e| {
                 Error::Invalid(format!("could not initialize the Git repository at {}: {e}", root.display()))
             })?;
-            git().args(["symbolic-ref", "HEAD", &format!("refs/heads/{}", crate::FLEET_BRANCH)]).run()?;
+            git().args(["symbolic-ref", "HEAD", &format!("refs/heads/{}", crate::REPO_BRANCH)]).run()?;
             crate::placement::rename_noreplace(&stage.path().join(".git"), &git_dir).at(&git_dir)?;
             created = Some(written);
         }

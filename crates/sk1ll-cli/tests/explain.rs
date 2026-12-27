@@ -2,8 +2,8 @@
 mod common;
 
 use common::*;
-use sk1ll_core::explain::{AssignmentState, Explanation, PlacementState};
-use sk1ll_testkit::{Harness, InstructionsFormat, Machine, Rule, Skill, eventually, server::Server, write};
+use sk1ll_core::explain::{Explanation, PlacementState};
+use sk1ll_testkit::{Harness, InstructionsFormat, Rule, Skill, write};
 
 #[test]
 fn text_says_where_an_item_stands_and_what_to_run() {
@@ -36,7 +36,6 @@ fn text_says_where_an_item_stands_and_what_to_run() {
 
     let out = run(&machine, &["explain", "skill:pdf", "--harness", "t", "--json"]).unwrap();
     let json: Explanation = serde_json::from_str(&out).unwrap();
-    assert_eq!(json.assignment, AssignmentState::Current);
     assert_eq!(json.harnesses.len(), 1);
     assert_eq!(json.harnesses[0].placement.state, PlacementState::Placed);
 
@@ -60,32 +59,4 @@ fn an_issue_every_harness_shares_is_said_once() {
     // With one harness there is nothing to share.
     let out = run(&machine, &["explain", "pdf", "--harness", "a"]).unwrap();
     assert!(!out.contains("in every harness") && out.contains("\na\n") && out.contains("! It has no Item ID"), "{out}");
-}
-
-#[test]
-fn an_unknown_or_old_assignment_is_never_shown_as_off() {
-    runtime().block_on(async {
-        let mut server = Server::start().await;
-        let mut machine = Machine::new();
-        machine.harness("desk");
-        join_fleet(&machine, &server, "home", None);
-        run(&machine, &["new", "skill", "pdf"]).unwrap();
-        run(&machine, &["assign", "desk", "skill", "pdf", "on"]).unwrap();
-        let daemon = RunningDaemon::start(&machine, machine.repo.root()).await;
-        let explain = || run_on(&machine, &daemon.socket, &["explain", "pdf"]).unwrap();
-        let out = eventually(|| async { Some(explain()).filter(|out| !out.contains("STALE")) }).await;
-        assert!(out.contains("  on: set for this item\n  placed, up to date"), "{out}");
-        assert!(out.contains("$ sk1ll commit skill:pdf"), "{out}");
-        server.stop();
-        let out = eventually(|| async { Some(explain()).filter(|out| out.contains("STALE ASSIGNMENT: ")) }).await;
-        assert!(out.contains("  on: set for this item\n  placed, up to date"), "{out}");
-        drop(daemon);
-    });
-
-    let machine = with_pdf();
-    joined(&machine, "http://127.0.0.1:1");
-    let out = run(&machine, &["explain", "pdf"]).unwrap();
-    assert!(out.contains("NO ASSIGNMENT YET: "), "{out}");
-    assert!(out.contains("  on or off: unknown, no Assignment received yet\n  placement unknown: "), "{out}");
-    assert!(!out.contains("not placed") && !out.contains("  off"), "{out}");
 }

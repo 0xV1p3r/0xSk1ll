@@ -66,7 +66,7 @@ impl World {
             }
         };
         let state = State {
-            assignment: Some(&self.assignment),
+            assignment: &self.assignment,
             repo: Some(&repo),
             pull: &Pull::UpToDate,
             stopped: None,
@@ -111,7 +111,7 @@ fn the_setting_says_where_on_or_off_comes_from() {
         w.assignment.new_harnesses_default = new_harnesses;
         w.assignment.harnesses.get_mut("files").unwrap().skills.insert(id("pdf-id"), enabled);
         let setting = w.explain(item, harness).setting;
-        assert_eq!((setting.source, setting.enabled), (source, Some(enabled)), "{item} in {harness}");
+        assert_eq!((setting.source, setting.enabled), (source, enabled), "{item} in {harness}");
     }
     w.assignment.harnesses.get_mut("files").unwrap().skills.insert(id("pdf-id"), false);
     // Off on purpose is no issue; off by default, or no Item ID, is one.

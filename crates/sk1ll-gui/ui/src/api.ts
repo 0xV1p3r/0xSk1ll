@@ -6,11 +6,16 @@ export const api = {
   previewSync: () => invoke<T.SyncResult>('preview_sync'),
   syncNow: (fingerprint: string) => invoke<T.SyncResult>('sync_now', { fingerprint }),
   init: () => invoke<void>('init'),
+  cloneRepo: (url: string) => invoke<void>('clone_repo', { url }),
+  changeBackup: (change: T.BackupChange) => invoke<T.BackupView | null>('change_backup', { change }),
+  checkBackup: () => invoke<T.BackupView | null>('check_backup'),
+  divergence: (source: T.Source) => invoke<T.MergePreview>('divergence', { source }),
+  resolveDivergence: (request: T.ResolveDivergenceRequest) => invoke<T.PullResult>('resolve_divergence', { request }),
+  // Ends the review of a repo that came from elsewhere, and syncs.
+  confirmHarnesses: () => invoke<void>('confirm_harnesses'),
   push: () => invoke<T.PushResult>('push'),
   createItem: (request: T.CreateItemRequest) => invoke<void>('create_item', { request }),
   deleteItem: (request: T.DeleteItemRequest) => invoke<void>('delete_item', { request }),
-  orphans: () => invoke<T.OrphansView>('orphans'),
-  pruneOrphans: () => invoke<T.OrphansPruned>('prune_orphans'),
   renameItem: (request: T.RenameItemRequest) => invoke<T.RenameItemResponse>('rename_item', { request }),
   checkImports: () => invoke<T.ImportsView>('check_imports'),
   removeImport: (request: T.RemoveImportRequest) => invoke<void>('remove_import', { request }),
@@ -29,7 +34,6 @@ export const api = {
   editors: (refresh = false) => invoke<T.EditorsView>('editors', { refresh }),
   openInEditor: (editorId: string, item: string) => invoke<void>('open_in_editor', { editorId, item }),
   status: () => invoke<T.StatusView>('status'),
-  fleet: () => invoke<T.FleetView>('fleet'),
   items: () => invoke<T.ItemView[]>('items'),
   draft: () => invoke<T.DraftEntry[]>('draft'),
   diff: (item: string) => invoke<T.DiffView>('diff', { item }),
@@ -66,8 +70,8 @@ export const api = {
   takeOutHarness: (request: T.HarnessChangeRequest) => invoke<T.HarnessTakenOut>('take_out_harness', { request }),
   // Opens the Daemon's own machine.toml; the app opens no other configuration file.
   openMachineConfig: (editorId: string) => invoke<void>('open_machine_config', { editorId }),
+  openMachinesDocs: () => invoke<void>('open_machines_docs'),
   daemonService: () => invoke<T.ServiceInfo>('daemon_service'),
-  openFleetDeploymentDocs: () => invoke<void>('open_fleet_deployment_docs'),
   // Opens an http(s) link in the system browser; the app refuses any other.
   openUrl: (url: string) => invoke<void>('open_url', { url }),
   restartDaemon: () => invoke<void>('restart_daemon'),
@@ -82,22 +86,20 @@ export const api = {
   forceUpdateImport: (name: string, expected?: string) => invoke<T.ImportUpdated>('force_update_import', { name, expected }),
   importChanges: (name: string, upstream: string) => invoke<T.ImportChanges>('import_changes', { name, upstream }),
   updateImport: (name: string, expected?: string) => invoke<T.ImportUpdated>('update_import', { name, expected }),
-  previewAssignmentCopy: (machine: string, copy: T.MachineAssignmentCopy) =>
-    invoke<T.AssignmentCopyPreview>('preview_assignment_copy', { machine, copy }),
-  copyMachineAssignment: (machine: string, copy: T.MachineAssignmentCopy) =>
-    invoke<T.AssignmentUpdate>('copy_machine_assignment', { machine, copy }),
-  assignment: async (machine: string): Promise<T.CachedAssignmentSnapshot> => {
-    const { revision, registration, ...assignment } = await invoke<T.AssignmentSnapshot>('assignment', { machine });
-    return { assignment, revision, registration };
+  assignment: async (): Promise<T.CachedAssignmentSnapshot> => {
+    const { revision, ...assignment } = await invoke<T.AssignmentSnapshot>('assignment');
+    return { assignment, revision };
   },
-  setAssignment: (machine: string, changes: T.AssignmentChanges) =>
-    invoke<T.AssignmentUpdate>('set_assignment', { machine, changes }),
-  log: (query: T.LogQuery) => invoke<T.LogEntry[]>('log', { query }),
-  logFacets: () => invoke<T.LogFacets>('log_facets'),
-  undo: (entry: number) => invoke<T.AssignmentUpdate>('undo', { entry }),
-  join: (request: T.JoinApiRequest) => invoke<T.Joined>('join', { request }),
-  joinCode: (scope: T.Scope) => invoke<T.JoinCode>('join_code', { scope }),
-  removeMachine: (machine: string) => invoke<void>('remove_machine', { machine }),
+  setAssignment: (changes: T.AssignmentChanges) => invoke<T.AssignmentUpdate>('set_assignment', { changes }),
+  peers: () => invoke<T.PeersView>('peers'),
+  probePeer: (destination: string) => invoke<T.PeerCheck>('probe_peer', { destination }),
+  addPeer: (request: T.AddPeerRequest) => invoke<T.PeersView>('add_peer', { request }),
+  setPeerDestinations: (id: string, destinations: string[]) => invoke<T.PeersView>('set_peer_destinations', { id, destinations }),
+  tailnet: () => invoke<T.TailnetView>('tailnet'),
+  answerPeer: (id: string, request: string, accept: boolean) => invoke<T.PeersView>('answer_peer', { id, request, accept }),
+  removePeer: (id: string) => invoke<T.PeersView>('remove_peer', { id }),
+  letPeerManage: (id: string, allow: boolean) => invoke<T.PeersView>('let_peer_manage', { id, allow }),
+  setPeerAssignment: (id: string, changes: T.AssignmentChanges) => invoke<T.AssignmentUpdate>('set_peer_assignment', { id, changes }),
   connectionInfo: () => invoke<string>('connection_info'),
 };
 

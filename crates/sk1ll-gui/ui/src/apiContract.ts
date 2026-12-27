@@ -1,14 +1,14 @@
 // The contract between the Rust API types and `types.ts`, checked by `pnpm tsc --noEmit`; nothing imports it.
 // The golden files are written by crates/sk1ll-gui/src-tauri/tests/api_contract.rs, which fails when the Rust
-// types serialize differently; the wire bodies the Daemon passes through from the Server come from
+// types serialize differently; the Assignment bodies linked Machines exchange too come from
 // crates/sk1ll-proto/tests/wire.json, which crates/sk1ll-proto/tests/wire.rs checks the same way. Here each sample must fit its `types.ts` type, so tsc fails when this side drifts:
 // a field missing, renamed or of another type, a field types.ts doesn't know, or an enum variant added or removed.
 import app from '../../contract/app.json';
 import content from '../../contract/content.json';
 import draft from '../../contract/draft.json';
-import fleet from '../../contract/fleet.json';
 import harness from '../../contract/harness.json';
 import imports from '../../contract/imports.json';
+import machines from '../../contract/machines.json';
 import status from '../../contract/status.json';
 import wire from '../../../sk1ll-proto/tests/wire.json';
 import type * as T from './types';
@@ -41,32 +41,29 @@ const tagged = <V, Tag extends keyof V & string>() =>
   <J extends { [K in V[Tag] & string]: Widen<Member<V, Tag, K>> }>(json: J & Same<J, V[Tag]> & KnownEach<J, V, Tag>) => json;
 
 export const contract = [
-  value<{ joined: T.StatusView; standalone: T.StatusView }>()(status.status_view),
-  names<T.Connection>()(status.connection),
+  value<{ linked: T.StatusView; alone: T.StatusView }>()(status.status_view),
   names<T.MachineStatus>()(status.machine_status),
-  names<T.StatusView['mode']>()(status.daemon_mode),
+  tagged<T.BackupView, 'state'>()(status.backup_view),
+  tagged<T.BackupChange, 'do'>()(status.backup_change),
   tagged<T.DaemonEvent, 'type'>()(status.event),
   value<T.DaemonConnection[]>()(status.daemon_connection),
   value<T.CommandError[]>()(status.command_error),
 
-  value<T.FleetView>()(wire.fleet_view),
-  names<T.Scope>()(fleet.scope),
-  value<T.AssignmentSnapshot>()(fleet.assignment_snapshot),
-  tagged<T.ToggleChange, 'kind'>()(fleet.toggle_kind),
+  value<T.PeersView>()(machines.peers_view),
+  tagged<T.PeerView, 'link'>()(machines.link_state),
+  tagged<T.PeerView, 'sync'>()(machines.peer_sync),
+  value<T.PeerCheck>()(machines.peer_check),
+  tagged<T.PeerProblem, 'step'>()(machines.check_step),
+  value<T.AddPeerRequest>()(machines.add_peer_request),
+  tagged<T.TailnetView, 'state'>()(machines.tailnet_view),
+  value<T.AssignmentSnapshot>()(machines.assignment_snapshot),
+  tagged<T.ToggleChange, 'kind'>()(machines.toggle_kind),
   value<T.AssignmentChanges>()(wire.assignment_changes),
   value<T.AssignmentUpdate>()(wire.assignment_update),
-  tagged<T.LogCause, 'type'>()(fleet.log_cause),
-  tagged<T.LogEntry, 'kind'>()(fleet.log_entry),
-  value<T.LogQuery>()(fleet.log_query),
-  value<T.LogFacets>()(wire.log_facets),
-  value<T.OrphansView>()(wire.orphans_view),
-  value<T.OrphansPruned>()(wire.orphans_pruned),
-  tagged<T.MachineAssignmentCopy, 'mode'>()(fleet.copy_mode),
-  value<T.AssignmentCopyPreview>()(wire.assignment_copy_preview),
-  value<{ code: T.JoinApiRequest; admin: T.JoinApiRequest }>()(fleet.join_api_request),
-  tagged<T.Joined, 'setup'>()(fleet.joined),
-  value<T.JoinCode>()(wire.join_code),
 
+  value<T.MergePreview>()(draft.merge_preview),
+  tagged<T.Settlement, 'take'>()(draft.settlement),
+  value<T.ResolveDivergenceRequest>()(draft.resolve_divergence_request),
   value<T.ItemView[]>()(draft.item_view),
   tagged<T.DraftEntry, 'change'>()(draft.draft_entry),
   value<T.DiffView[]>()(draft.diff_view),
@@ -123,7 +120,6 @@ export const contract = [
   names<T.Severity>()(content.severity),
   value<T.ExplainQuery>()(content.explain_query),
   value<T.Explanation>()(content.explanation),
-  names<T.AssignmentState>()(content.assignment_state),
   names<T.SettingSource>()(content.setting_source),
   names<T.PlacementState>()(content.placement_state),
 

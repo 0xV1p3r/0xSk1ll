@@ -1,4 +1,4 @@
-//! Keep mine (`Repo::pull_keeping`): pull the Baseline and put the Draft
+//! Keep mine (`Repo::apply_keeping`): take the new Baseline and put the Draft
 //! back on top, through clashes, races and interruptions.
 #![cfg(unix)]
 
@@ -15,11 +15,12 @@ use sk1ll_core::recovery;
 use sk1ll_core::{EngineLock, Repo, Result};
 
 fn keep(repo: &Repo, selection: &Keep) -> Result<KeptPull> {
-    repo.pull_keeping(&EngineLock::acquire(repo.root())?, selection)
+    let backup = repo.remote_tip()?.expect("the origin has commits");
+    repo.apply_keeping(&EngineLock::acquire(repo.root())?, &backup, selection)
 }
 
 /// Both Machines change `pdf`; `b` also deletes a file of it and adds one.
-fn kept_clash(f: &Fleet) -> (String, String) {
+fn kept_clash(f: &Clones) -> (String, String) {
     let b = f.b();
     write(&f.a.join("personal/pdf/SKILL.md"), "a's edit\n");
     let remote = f.publish("personal/pdf/ref.md", "a's reference\n", "skill:pdf", "a");
@@ -31,17 +32,7 @@ fn kept_clash(f: &Fleet) -> (String, String) {
     (base, remote)
 }
 
-/// Both Machines change `pdf`; `b`'s change is an unpushed commit, and
-/// `b` has fetched `a`'s.
-fn committed_clash(f: &Fleet) {
-    let b = f.b();
-    f.publish("personal/pdf/SKILL.md", "a's edit\n", "skill:pdf", "a");
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's edit\n");
-    b.commit(&[item("skill:pdf")], "b", None).unwrap();
-    b.fetch().unwrap();
-}
-
-fn assert_kept(f: &Fleet) {
+fn assert_kept(f: &Clones) {
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
     assert_eq!(read(&f.b.join("personal/pdf/notes.md")), "b's notes\n");
     assert!(!f.b.join("personal/pdf/ref.md").exists(), "b's deletion wins too");
@@ -70,7 +61,7 @@ fn finish_keeping_now(b: &Repo) -> Option<Vec<Unkept>> {
 
 #[test]
 fn keep_mine_takes_the_baseline_and_puts_the_draft_back_on_top() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let (base, remote) = kept_clash(&f);
     let kept = keep(&b, &Keep::All).unwrap();
@@ -90,7 +81,7 @@ fn keep_mine_takes_the_baseline_and_puts_the_draft_back_on_top() {
 
 #[test]
 fn keep_mine_leaves_a_pull_blocked_on_an_item_it_doesnt_name() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("instructions/git.md"), "a's rule\n");
     a.commit(&[item("rule:git")], "a rule", None).unwrap();
@@ -103,7 +94,7 @@ fn keep_mine_leaves_a_pull_blocked_on_an_item_it_doesnt_name() {
     assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base);
     assert_eq!(b.draft().unwrap(), draft, "nothing moved");
     let err = keep(&b, &Keep::Items(vec![item("rule:style")])).unwrap_err();
-    assert!(err.to_string().contains("`rule:style` is neither in the draft nor in an unpushed commit"), "{err}");
+    assert!(err.to_string().contains("`rule:style` is not in the draft"), "{err}");
     keep(&b, &Keep::All).unwrap();
     assert_kept(&f);
     assert_eq!(read(&f.b.join("instructions/git.md")), "b's rule\n");
@@ -113,7 +104,7 @@ fn keep_mine_leaves_a_pull_blocked_on_an_item_it_doesnt_name() {
 /// in recovery, and the error says how to finish.
 #[test]
 fn keep_mine_that_cant_put_a_file_back_leaves_it_in_recovery() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let (_, remote) = kept_clash(&f);
     let skill = f.b.join("personal/pdf/SKILL.md");
@@ -144,7 +135,7 @@ fn keep_mine_that_cant_put_a_file_back_leaves_it_in_recovery() {
 /// before it is in recovery, with the command to bring it back.
 #[test]
 fn keep_mine_never_overwrites_a_save_made_during_its_restore() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let (base, _) = kept_clash(&f);
     let (skill, notes) = (f.b.join("personal/pdf/SKILL.md"), f.b.join("personal/pdf/notes.md"));
@@ -177,40 +168,13 @@ fn keep_mine_never_overwrites_a_save_made_during_its_restore() {
     assert!(kept.contains(&"b's edit\n".to_string()) && kept.contains(&"b's notes\n".to_string()), "{kept:?}");
 }
 
-/// Items named before the first pull may clash only through an unpushed
-/// commit the pull turns back into Draft; a name that can't clash at
-/// all is refused before anything changes.
-#[test]
-fn keep_mine_takes_names_that_clash_only_in_an_unpushed_commit() {
-    let f = Fleet::new();
-    let (a, b) = (f.a(), f.b());
-    write(&f.a.join("personal/pdf/SKILL.md"), "a's edit\n");
-    write(&f.a.join("instructions/git.md"), "a's rule\n");
-    a.commit(&[item("skill:pdf"), item("rule:git")], "a", None).unwrap();
-    a.push().unwrap();
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's edit\n");
-    b.commit(&[item("skill:pdf")], "b", None).unwrap();
-    write(&f.b.join("instructions/git.md"), "b's rule\n");
-    b.fetch().unwrap();
-    let head = git(&f.b, &["rev-parse", "HEAD"]);
-    let bogus = Keep::Items(vec![item("rule:git"), item("rule:style")]);
-    let err = keep(&b, &bogus).unwrap_err().to_string();
-    assert!(err.contains("`rule:style` is neither in the draft nor in an unpushed commit"), "{err}");
-    assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), head, "nothing changed");
-    let both = Keep::Items(vec![item("rule:git"), item("skill:pdf")]);
-    let kept = keep(&b, &both).unwrap();
-    assert_eq!(kept.kept, [item("skill:pdf"), item("rule:git")]);
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
-    assert!(read(&f.b.join("instructions/git.md")).ends_with("b's rule\n"));
-}
-
 /// A directory made at a kept path while it is restored stops the
 /// restore safely: the directory stays, the kept version stays in
 /// recovery with the command to bring it back, and nothing is left that
 /// stops the next pull.
 #[test]
 fn a_directory_in_the_way_of_a_restore_is_left_alone() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let (base, _) = kept_clash(&f);
     let skill = f.b.join("personal/pdf/SKILL.md");
@@ -243,7 +207,7 @@ fn a_directory_in_the_way_of_a_restore_is_left_alone() {
 #[test]
 fn a_nested_git_repository_survives_a_pull_and_keep_mine() {
     for ignored in [false, true] {
-        let f = Fleet::new();
+        let f = Clones::new();
         let b = f.b();
         // One where the new Baseline has a skill, one in place of a file it changes.
         let nested = [f.b.join("personal/cl"), f.b.join("personal/pdf/ref.md")];
@@ -273,93 +237,6 @@ fn a_nested_git_repository_survives_a_pull_and_keep_mine() {
     }
 }
 
-/// The pull's un-commit stages a committed clash: that staging is the
-/// keep's own once journaled. Interrupted after that and before the keep
-/// reset it, settling resets it while it is still exactly that; staged
-/// since by the user, it is left as it is and reported. Interrupted
-/// before it was journaled (after the file moved), its ownership is
-/// uncertain: left as it is, and reported.
-#[test]
-fn an_interrupted_keep_resets_only_its_own_staging() {
-    for (user_stages, journaled) in [(false, true), (true, true), (false, false)] {
-        let f = Fleet::new();
-        let b = f.b();
-        committed_clash(&f);
-        match journaled {
-            true => interrupt_keep(&b, Point::KeepOwned, Some("SKILL.md")),
-            false => interrupt_keep(&b, Point::KeepMoved, Some("SKILL.md")),
-        }
-        let staged = || git(&f.b, &["diff", "--cached", "--name-only"]);
-        assert!(staged().contains("personal/pdf/SKILL.md"), "the un-commit's, not reset yet");
-        if user_stages {
-            write(&f.b.join("personal/pdf/SKILL.md"), "staged by the user\n");
-            git(&f.b, &["add", "personal/pdf/SKILL.md"]);
-        }
-        let report = finish_keeping_now(&b).unwrap();
-        let skill_staged = || staged().lines().any(|l| l == "personal/pdf/SKILL.md");
-        match (user_stages, journaled) {
-            (false, true) => assert!(!skill_staged(), "reset: it was the keep's own"),
-            (true, _) => {
-                assert!(skill_staged(), "the user's staging stays");
-                assert!(report.iter().any(|u| u.error.contains("was staged since the keep stopped")), "{report:?}");
-            }
-            (false, false) => {
-                assert!(skill_staged(), "not journaled as its own: left as it is");
-                assert!(report.iter().any(|u| u.error.contains("didn't record as its own")), "{report:?}");
-            }
-        }
-        assert!(report.iter().any(|u| u.entry.is_some()), "{report:?}");
-    }
-}
-
-/// A plain pull that turned a committed clash back into Draft staged it:
-/// a later keep takes that staging as the operation's own; once the
-/// user stages something else there, it is theirs, and refused.
-#[test]
-fn keep_mine_tells_a_pull_s_staging_from_the_user_s() {
-    let f = Fleet::new();
-    let b = f.b();
-    committed_clash(&f);
-    assert!(matches!(pull(&b).unwrap(), PullOutcome::Blocked { uncommitted, .. } if uncommitted.len() == 1));
-    assert!(git(&f.b, &["diff", "--cached", "--name-only"]).contains("personal/pdf/SKILL.md"), "staged by the pull");
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's edit, staged again\n");
-    git(&f.b, &["add", "personal/pdf/SKILL.md"]);
-    let err = keep(&b, &Keep::All).unwrap_err().to_string();
-    assert!(err.contains("has a staged change"), "{err}");
-    git(&f.b, &["restore", "--staged", "--", "personal/pdf/SKILL.md"]);
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's edit\n");
-    // Committed and pulled once more: the pull's own staging again.
-    b.commit(&[item("skill:pdf")], "b again", None).unwrap();
-    assert!(matches!(pull(&b).unwrap(), PullOutcome::Blocked { .. }));
-    let kept = keep(&b, &Keep::All).unwrap();
-    assert_eq!(kept.kept, [item("skill:pdf")]);
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
-}
-
-/// A pull stopped right after its un-commit moved the branch, before it
-/// recorded what it staged: a keep can't tell that staging from the
-/// user's, so it refuses, and nothing is lost.
-#[test]
-fn an_un_commit_stopped_before_recording_its_staging_counts_as_the_user_s() {
-    let f = Fleet::new();
-    let b = f.b();
-    committed_clash(&f);
-    let crash = failpoints::catch(|| {
-        let _crash =
-            failpoints::install(
-                |point, _| if point == Point::PullUncommitted { Action::Crash } else { Action::Continue },
-            );
-        pull(&b)
-    })
-    .unwrap_err();
-    assert_eq!(crash.point, Point::PullUncommitted);
-    assert!(!f.b.join(".git/sk1ll-uncommitted.json").exists(), "recorded only once the branch moved");
-    let err = keep(&b, &Keep::All).unwrap_err().to_string();
-    assert!(err.contains("has a staged change"), "{err}");
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
-    assert!(git(&f.b, &["diff", "--cached", "--name-only"]).contains("personal/pdf/SKILL.md"));
-}
-
 /// An interrupted keep's report stays until the user acts: each version
 /// adopted (which brings back exactly what the user had) or discarded
 /// drops out, and the report goes with the last.
@@ -368,7 +245,7 @@ fn an_un_commit_stopped_before_recording_its_staging_counts_as_the_user_s() {
 fn an_interrupted_keep_s_report_stays_until_each_version_is_acted_on() {
     use std::os::unix::fs::PermissionsExt;
     for adopt_both in [true, false] {
-        let f = Fleet::new();
+        let f = Clones::new();
         let b = f.b();
         let (_, remote) = kept_clash(&f);
         interrupt_keep(&b, Point::KeepSettle, None);
@@ -438,7 +315,7 @@ fn an_interrupted_keep_s_report_stays_until_each_version_is_acted_on() {
 #[test]
 fn keep_mine_refuses_a_kept_path_the_user_staged() {
     for case in ["same", "different", "removed"] {
-        let f = Fleet::new();
+        let f = Clones::new();
         let b = f.b();
         kept_clash(&f);
         let rel = "personal/pdf/SKILL.md";
@@ -465,7 +342,7 @@ fn keep_mine_refuses_a_kept_path_the_user_staged() {
 
 #[test]
 fn an_interrupted_keep_preserves_originals_and_later_edits_at_every_checkpoint() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (base, upstream) = kept_clash(&f);
     let rel = "personal/pdf/SKILL.md";
     let notes = "personal/pdf/notes.md";

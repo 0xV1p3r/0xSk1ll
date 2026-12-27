@@ -1,12 +1,10 @@
 //! `sk1ll explain`.
 use anyhow::Result;
 use sk1ll_core::LinkMode;
-use sk1ll_core::explain::{
-    AssignmentState, Explanation, HarnessExplanation, Issue, PlacementState, Setting, SettingSource,
-};
+use sk1ll_core::explain::{Explanation, HarnessExplanation, Issue, PlacementState, Setting, SettingSource};
 use sk1ll_daemon::local_api::{ExplainQuery, endpoints as ep};
 
-use crate::fleet::Session;
+use crate::session::Session;
 use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]
@@ -35,16 +33,6 @@ pub(crate) fn run(s: &Session, args: ExplainArgs) -> Result<()> {
 fn print_explanation(e: &Explanation) {
     let id = e.id.as_ref().map_or("no Item ID yet".to_string(), |id| format!("Item ID {id}"));
     println!("{} ({})", terminal_text(&e.item.to_string()), terminal_text(&id));
-    match e.assignment {
-        AssignmentState::Current => {}
-        AssignmentState::Stale => println!(
-            "STALE ASSIGNMENT: not connected to the Server, so on and off below are as it last sent them and may have \
-             changed since"
-        ),
-        AssignmentState::Awaiting => {
-            println!("NO ASSIGNMENT YET: the Server hasn't sent one, so whether it is on or off is unknown");
-        }
-    }
     if e.harnesses.is_empty() {
         println!("sync writes into no harness on this Machine; `sk1ll harnesses --all` lists those to turn on");
     }
@@ -71,16 +59,11 @@ fn print_explanation(e: &Explanation) {
 }
 
 fn setting(setting: &Setting) -> String {
-    let state = match setting.enabled {
-        Some(true) => "on",
-        Some(false) => "off",
-        None => return "on or off: unknown, no Assignment received yet".into(),
-    };
+    let state = if setting.enabled { "on" } else { "off" };
     let why = match setting.source {
         SettingSource::Explicit => "set for this item",
         SettingSource::HarnessDefault => "the harness's default for new items",
         SettingSource::NewHarnessDefault => "the default for a harness without an Assignment",
-        SettingSource::Unknown => "unknown",
     };
     format!("{state}: {why}")
 }

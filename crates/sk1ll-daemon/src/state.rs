@@ -1,19 +1,6 @@
-//! The daemon's persisted state: who this machine is in the fleet and how to
-//! reach the server. Holds the machine token, so it is written with mode 0600;
-//! the token is never written anywhere else (git gets it from the
-//! environment, see [`crate::auth`]).
-//!
-//! It also keeps what a restart must not forget about the server's Baseline
-//! ([`PullRecord`]): the Baseline last known and whether the Machine is
-//! Blocked on it. A standalone daemon has no state file and keeps that record
-//! in [`standalone_record_path`]. The record also tracks whether this Machine
-//! has completed its first Draft commit.
-//!
-//! Next to it, also private: the last assignment snapshot the server sent
-//! (revision and content together, so they can't disagree), tagged with the
-//! registration it belongs to ([`DaemonState::registration_key`]): a
-//! snapshot of another registration (one a rejoin replaced, half-written
-//! when the process stopped) is never loaded as this one's.
+//! The daemon's persisted state besides the Assignment file: what a restart
+//! must not forget about the Baseline ([`PullRecord`]), and the Assignment's
+//! revision. Every file is private (mode 0600, in a 0700 directory).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +9,9 @@ use anyhow::Context;
 use serde::{Deserialize, Serialize};
 use sk1ll_proto::{AssignmentSnapshot, ItemRef};
 
-/// Where the Machine stands against the server's Baseline: what the last pull
+use crate::local_api::{Confirmed, Source};
+
+/// Where the Machine stands against the incoming tip: what the last pull
 /// (or reconcile) found.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -31,14 +20,25 @@ pub enum PullState {
     #[default]
     Clear,
     /// `baseline` clashes with these Draft items, so the Machine stays on its
-    /// old Baseline (Blocked).
-    Blocked { baseline: String, items: Vec<ItemRef> },
+    /// old Baseline (Blocked). Pinned to where it came from: a restart
+    /// tries this very commit again.
+    Blocked {
+        #[serde(default)]
+        source: Option<Source>,
+        baseline: String,
+        items: Vec<ItemRef>,
+    },
     /// A pull stopped half-way and has yet to finish, so the working tree is
-    /// partial. `baseline`: the remote commit its journal moves onto (empty
+    /// partial. `source`: `None` for a merge made here. `baseline`: the commit its journal moves onto (empty
     /// if the journal could not be read); a restart decides from it, not
     /// from whatever was fetched since, whether the pull finished. `items`:
     /// the Draft items in its way, if that is what stopped it.
-    Pending { baseline: String, items: Vec<ItemRef> },
+    Pending {
+        #[serde(default)]
+        source: Option<Source>,
+        baseline: String,
+        items: Vec<ItemRef>,
+    },
 }
 
 /// What the daemon remembers about the Baseline and first Draft commit across restarts.
@@ -50,20 +50,20 @@ pub enum PullState {
 /// pull finds a block again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRecord {
-    /// The server's Baseline as last announced, fetched or pushed.
-    #[serde(default, deserialize_with = "or_default")]
-    pub server_baseline: Option<String>,
     #[serde(default, deserialize_with = "or_default")]
     pub pull: PullState,
-    /// The server refused to take `commit` for good, until `HEAD` moves on.
+    /// What the Git backup had when it was last reached.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Confirmed>,
+    /// The backup refused to take `commit` for good, until `HEAD` moves on.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
     pub push_refused: Option<PushRefusal>,
-    /// This Machine has committed a Draft locally, or pushed one when joined.
+    /// This Machine has committed a Draft.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
     pub draft_commit_complete: bool,
 }
 
-/// A push the server refused for good (see [`PullRecord::push_refused`]).
+/// A push the remote refused for good (see [`PullRecord::push_refused`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PushRefusal {
     /// The commit it refused.
@@ -87,91 +87,7 @@ where
     }))
 }
 
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DaemonState {
-    pub machine_id: String,
-    /// Base URL, e.g. `https://server.example`, without a trailing slash.
-    pub server_url: String,
-    /// Machine token: API bearer token and git password. Shown once at join.
-    pub token: String,
-    /// The local clone.
-    pub repo: PathBuf,
-    /// The machine was removed from the fleet; the daemon no longer manages it.
-    #[serde(default)]
-    pub revoked: bool,
-    /// As of the last time the daemon wrote it; the running daemon's
-    /// lifecycle owns it.
-    #[serde(default, flatten)]
-    pub record: PullRecord,
-}
-
-impl std::fmt::Debug for DaemonState {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DaemonState")
-            .field("machine_id", &self.machine_id)
-            .field("server_url", &crate::auth::redact(&self.server_url))
-            .field("token", &"<redacted>")
-            .field("repo", &self.repo)
-            .field("revoked", &self.revoked)
-            .field("record", &self.record)
-            .finish()
-    }
-}
-
-impl DaemonState {
-    /// A new registration: not revoked, nothing known about the Baseline yet.
-    pub fn new(machine_id: String, server_url: String, token: String, repo: PathBuf) -> Self {
-        Self { machine_id, server_url, token, repo, revoked: false, record: PullRecord::default() }
-    }
-
-    /// Identifies this registration locally: each join gets a new token.
-    pub fn registration_key(&self) -> String {
-        sk1ll_core::hash::hash_str(&format!("{}\0{}\0{}", self.server_url, self.machine_id, self.token))
-    }
-
-    /// `None` if the machine hasn't joined.
-    pub fn load(path: &Path) -> anyhow::Result<Option<Self>> {
-        match fs::read_to_string(path) {
-            Ok(text) => Ok(Some(serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => match fs::symlink_metadata(path) {
-                Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                _ => Err(e).with_context(|| format!("reading {}", path.display())),
-            },
-            Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
-        }
-    }
-
-    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
-        let body = serde_json::to_string_pretty(self)?;
-        write_private(path, format!("{body}\n").as_bytes())
-    }
-
-    /// The repo's `origin`: `http://host/git/repo.git`, without credentials.
-    pub fn repo_url(&self) -> String {
-        format!("{}{}", self.server_url, sk1ll_proto::REPO_PATH)
-    }
-
-    /// `ws(s)://host/api/ws`.
-    pub fn ws_url(&self) -> String {
-        let url = &self.server_url;
-        let ws = if let Some(rest) = url.strip_prefix("https://") {
-            format!("wss://{rest}")
-        } else if let Some(rest) = url.strip_prefix("http://") {
-            format!("ws://{rest}")
-        } else {
-            url.clone()
-        };
-        format!("{ws}/api/ws")
-    }
-}
-
-/// Where a standalone daemon keeps its [`PullRecord`]: it has no state file,
-/// whose presence means joined.
-pub fn standalone_record_path(state: &Path) -> PathBuf {
-    state.with_file_name("standalone-state.json")
-}
-
-/// Which repo a standalone [`PullRecord`] is about: its canonical path and
+/// Which repo a [`PullRecord`] is about: its canonical path and
 /// git directory, and the git directory's inode, so a record never follows
 /// another repo to the same path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,17 +110,17 @@ impl RepoIdentity {
 }
 
 #[derive(Serialize, Deserialize)]
-struct StandaloneRecord {
+struct StoredRecord {
     #[serde(default)]
     repo: Option<RepoIdentity>,
     #[serde(flatten)]
     record: PullRecord,
 }
 
-/// A standalone daemon's [`PullRecord`] for the repo at `root`; the default
+/// The [`PullRecord`] for the repo at `root`; the default
 /// if there is none, or if it is about another repo (or none).
 pub fn load_record(path: &Path, root: &Path) -> anyhow::Result<PullRecord> {
-    let stored: StandaloneRecord = match fs::read_to_string(path) {
+    let stored: StoredRecord = match fs::read_to_string(path) {
         Ok(text) => serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PullRecord::default()),
         Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
@@ -220,31 +136,15 @@ pub fn load_record(path: &Path, root: &Path) -> anyhow::Result<PullRecord> {
 }
 
 pub fn save_record(path: &Path, root: &Path, record: &PullRecord) -> anyhow::Result<()> {
-    let stored = StandaloneRecord { repo: RepoIdentity::of(root), record: record.clone() };
+    let stored = StoredRecord { repo: RepoIdentity::of(root), record: record.clone() };
     let body = serde_json::to_string_pretty(&stored)?;
     write_private(path, format!("{body}\n").as_bytes())
 }
 
-/// A stored snapshot and the registration it belongs to (`None`: standalone).
-#[derive(Serialize, Deserialize)]
-pub(crate) struct StoredSnapshot {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    owner: Option<String>,
-    #[serde(flatten)]
-    snapshot: AssignmentSnapshot,
-}
-
-impl StoredSnapshot {
-    pub(crate) fn new(snapshot: &AssignmentSnapshot, owner: Option<&str>) -> Self {
-        Self { owner: owner.map(str::to_string), snapshot: snapshot.clone() }
-    }
-}
-
-/// The persisted assignment snapshot. `Ok(None)` if there is none, or if
-/// `owner` is given and the snapshot belongs to another registration (or to
-/// none); an unreadable one is an error, which the daemon treats like none.
-pub fn load_snapshot(path: &Path, owner: Option<&str>) -> anyhow::Result<Option<AssignmentSnapshot>> {
-    parse_snapshot(path, read_snapshot(path)?.as_deref(), owner)
+/// The Assignment and its revision as last recorded. `Ok(None)` if there is
+/// no record yet; an unreadable one is an error.
+pub fn load_snapshot(path: &Path) -> anyhow::Result<Option<AssignmentSnapshot>> {
+    parse_snapshot(path, read_snapshot(path)?.as_deref())
 }
 
 /// The stored snapshot's exact bytes, `None` if there is none: what a
@@ -262,25 +162,14 @@ pub(crate) fn read_snapshot(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
 }
 
 /// [`load_snapshot`] of `bytes` read from `path`.
-pub(crate) fn parse_snapshot(
-    path: &Path,
-    bytes: Option<&[u8]>,
-    owner: Option<&str>,
-) -> anyhow::Result<Option<AssignmentSnapshot>> {
+pub(crate) fn parse_snapshot(path: &Path, bytes: Option<&[u8]>) -> anyhow::Result<Option<AssignmentSnapshot>> {
     let Some(bytes) = bytes else { return Ok(None) };
-    let stored: StoredSnapshot =
-        serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?;
-    if owner.is_some() && stored.owner.as_deref() != owner {
-        tracing::warn!("{} belongs to another registration of this Machine; ignoring it", path.display());
-        return Ok(None);
-    }
-    Ok(Some(stored.snapshot))
+    Ok(Some(serde_json::from_slice(bytes).with_context(|| format!("parsing {}", path.display()))?))
 }
 
-/// Writes the snapshot (revision and assignment in one file) atomically,
-/// tagged with `owner`, the registration it belongs to.
-pub fn save_snapshot(path: &Path, snap: &AssignmentSnapshot, owner: Option<&str>) -> anyhow::Result<()> {
-    let body = serde_json::to_string_pretty(&StoredSnapshot::new(snap, owner))?;
+/// Writes the snapshot (revision and assignment in one file) atomically.
+pub fn save_snapshot(path: &Path, snap: &AssignmentSnapshot) -> anyhow::Result<()> {
+    let body = serde_json::to_string_pretty(snap)?;
     write_private(path, format!("{body}\n").as_bytes())
 }
 

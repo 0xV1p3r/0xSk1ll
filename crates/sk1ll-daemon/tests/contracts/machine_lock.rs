@@ -85,7 +85,7 @@ fn a_lock_is_keyed_on_the_file_not_its_name() {
     let first = Config { state: dir.path().join("s/first.json"), ..base("p") };
     let second = Config { state: dir.path().join("s/second.json"), ..base("q") };
     let held = MachineLock::acquire(&first).unwrap();
-    assert!(MachineLock::try_acquire(&second).unwrap().is_none(), "standalone-assignment.json is shared");
+    assert!(MachineLock::try_acquire(&second).unwrap().is_none(), "assignment-revision.json is shared");
     drop(held);
     // Nothing shared: two Machines.
     let _p = MachineLock::acquire(&base("p")).unwrap();

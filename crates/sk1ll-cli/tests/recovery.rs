@@ -208,13 +208,11 @@ fn two_machines() -> (Machine, Machine, tempfile::TempDir) {
     (a, b, origin)
 }
 
-/// The route the Blocked message gives works, also after committing the
-/// clashing item: the pull turns the conflicting unpushed commit back into
-/// Draft (nothing lost), restore keeps that version in recovery, the pull
-/// goes through, and adopting the entry brings the version back as Draft
-/// on the new Baseline, ready to commit again.
+/// The route the Blocked message gives works: restore keeps this Machine's
+/// version in recovery, the pull goes through, and adopting the entry brings
+/// the version back as Draft on the new Baseline, ready to commit.
 #[test]
-fn a_blocked_machine_that_committed_the_clash_follows_the_hint_out() {
+fn a_blocked_machine_follows_the_hint_out() {
     let (a, b, _origin) = two_machines();
     let skill = |repo: &Path| fs::read_to_string(repo.join("personal/pdf/SKILL.md")).unwrap();
     fs::write(b.repo.root().join("personal/pdf/SKILL.md"), "b's edit\n").unwrap();
@@ -226,19 +224,8 @@ fn a_blocked_machine_that_committed_the_clash_follows_the_hint_out() {
     assert!(blocked.contains("`sk1ll restore skill:pdf`"), "{blocked}");
     assert!(!blocked.contains("commit or restore"), "{blocked}");
     let status = run(&b, &["status"]).unwrap();
-    assert!(status.contains("blocked: the pull of baseline") && status.contains("sk1ll restore skill:pdf"), "{status}");
+    assert!(status.contains("blocked: the update to") && status.contains("sk1ll restore skill:pdf"), "{status}");
     assert!(status.contains("nothing to place") && !status.contains("in sync"), "{status}");
-    // What the docs used to suggest: commit the clashing item.
-    run(&b, &["commit", "pdf"]).unwrap();
-    let blocked = run(&b, &["pull"]).unwrap_err();
-    assert!(blocked.contains("turned 1 unpushed commit back into Draft"), "{blocked}");
-    assert!(blocked.contains("`sk1ll restore skill:pdf`"), "{blocked}");
-    assert_eq!(skill(b.repo.root()), "b's edit\n", "nothing lost");
-    assert!(run(&b, &["draft"]).unwrap().contains("M skill:pdf"));
-    // Pushing says the same.
-    let push = run(&b, &["push"]).unwrap_or_else(|e| e);
-    assert!(!push.contains("commit or restore"), "{push}");
-
     let restored = run(&b, &["restore", "pdf"]).unwrap();
     let id = restored
         .lines()
@@ -277,18 +264,12 @@ fn a_blocked_machine_keeps_its_version_in_one_step() {
     run(&a, &["commit", "pdf", "rule:git", "--push"]).unwrap();
     fs::write(b.repo.root().join("personal/pdf/SKILL.md"), "b's edit\n").unwrap();
     fs::write(b.repo.root().join("instructions/git.md"), "b's rule\n").unwrap();
-    // Committing the clash first changes nothing: the pull turns it back into Draft.
-    run(&b, &["commit", "pdf"]).unwrap();
-
-    // The Draft's clash is found first.
     let blocked = run(&b, &["pull"]).unwrap_err();
-    assert!(blocked.contains("`sk1ll pull --keep rule:git`"), "{blocked}");
+    assert!(blocked.contains("`sk1ll pull --keep skill:pdf rule:git`"), "{blocked}");
     let status = run(&b, &["status"]).unwrap();
-    assert!(status.contains("`sk1ll pull --keep rule:git`"), "{status}");
-    // Keeping it finds the commit's clash next, which isn't named: still
-    // Blocked, on both, and the Draft is as it was.
+    assert!(status.contains("`sk1ll pull --keep skill:pdf rule:git`"), "{status}");
+    // One that isn't named keeps it Blocked, and the Draft is as it was.
     let still = run(&b, &["pull", "--keep", "git"]).unwrap_err();
-    assert!(still.contains("turned 1 unpushed commit back into Draft"), "{still}");
     assert!(still.contains("`sk1ll pull --keep skill:pdf rule:git`"), "{still}");
     assert_eq!(skill(b.repo.root()), "b's edit\n");
     assert!(read(&b.repo.root().join("instructions/git.md")).ends_with("b's rule\n"));
@@ -314,6 +295,98 @@ fn a_blocked_machine_keeps_its_version_in_one_step() {
     run(&b, &["pull", "--keep-all"]).unwrap();
     assert_eq!(skill(b.repo.root()), "b again\n");
     assert!(run(&b, &["pull", "--keep", "pdf"]).unwrap().contains("already on the latest baseline"));
+}
+
+/// Commits on both sides leave everything as it is until `resolve` shows
+/// them and the user settles each file both changed; the other Machine then
+/// only pulls.
+#[test]
+fn histories_that_went_apart_are_integrated_as_the_user_settles_them() {
+    let (a, b, _origin) = two_machines();
+    let skill = |m: &Machine| fs::read_to_string(m.repo.root().join("personal/pdf/SKILL.md")).unwrap();
+    assert!(run(&b, &["resolve"]).unwrap().contains("nothing to resolve"));
+    fs::write(a.repo.root().join("personal/pdf/SKILL.md"), "a's edit\n").unwrap();
+    fs::write(a.repo.root().join("instructions/style.md"), "a's style\n").unwrap();
+    run(&a, &["commit", "--all", "-m", "a changes pdf", "--push"]).unwrap();
+    fs::write(b.repo.root().join("personal/pdf/SKILL.md"), "b's edit\n").unwrap();
+    run(&b, &["commit", "pdf"]).unwrap();
+    let before = b.repo.head();
+    let error = run(&b, &["pull"]).unwrap_err();
+    assert!(error.contains("nothing was changed") && error.contains("`sk1ll resolve backup`"), "{error}");
+    assert_eq!((b.repo.head(), skill(&b)), (before.clone(), "b's edit\n".into()));
+    let status = run(&b, &["status"]).unwrap();
+    assert!(status.contains("integrate them with `sk1ll resolve backup`"), "{status}");
+    let error = run(&b, &["push"]).unwrap_err();
+    assert!(error.contains("sk1ll resolve"), "{error}");
+
+    let preview = run(&b, &["resolve", "--dry-run"]).unwrap();
+    assert!(preview.contains("a changes pdf") && preview.contains("rule:style"), "{preview}");
+    assert!(preview.contains("changed on both sides:\n  personal/pdf/SKILL.md\n"), "{preview}");
+    for (args, expected) in [
+        (&["resolve", "--yes"][..], "settle each of these with --ours, --theirs or --file:\n  personal/pdf/SKILL.md"),
+        (&["resolve", "--ours", "personal/pdf/SKILL.md"], "requires terminal confirmation or `--yes`"),
+        (&["resolve", "--ours", "sk1ll.toml", "--yes"], "is not one of the files changed on both sides"),
+        (&["resolve", "laptop", "--yes"], "didn't go apart from this Machine; these did: backup"),
+    ] {
+        let error = run(&b, args).unwrap_err();
+        assert!(error.contains(expected), "{args:?}: {error}");
+        assert_eq!(b.repo.head(), before, "{args:?}");
+    }
+    let merged = b.root().join("merged.md");
+    fs::write(&merged, "both edits\n").unwrap();
+    let file = format!("personal/pdf/SKILL.md={}", merged.display());
+    let done = run(&b, &["resolve", "backup", "--file", &file, "--yes"]).unwrap();
+    assert!(done.contains("both histories are one again"), "{done}");
+    assert_eq!(skill(&b), "both edits\n");
+    assert!(b.repo.root().join("instructions/style.md").is_file());
+    run(&b, &["push"]).unwrap();
+    run(&a, &["pull"]).unwrap();
+    assert_eq!((a.repo.head(), skill(&a)), (b.repo.head(), "both edits\n".into()));
+}
+
+/// The backup is optional: named, automated, checked and dropped, with the
+/// last commit it confirmed; `clone` brings a Machine back from it, and
+/// nothing goes into a Harness before the user confirms.
+#[test]
+fn a_backup_is_named_confirmed_and_cloned_from() {
+    let a = with_pdf();
+    let bare = a.root().join("backup.git");
+    init_bare(&bare);
+    assert!(run(&a, &["backup"]).unwrap().contains("no backup"));
+    assert!(run(&a, &["push"]).unwrap_err().contains("sk1ll backup set"));
+    run(&a, &["commit", "--all"]).unwrap();
+    let set = run(&a, &["backup", "set", path(&bare)]).unwrap();
+    assert!(set.contains(path(&bare)) && set.contains("no commit of this Machine is confirmed there yet"), "{set}");
+    assert!(run(&a, &["status"]).unwrap().contains("`sk1ll push` sends them"));
+    assert!(run(&a, &["push"]).unwrap().contains("pushed to the backup"));
+    let shown = run(&a, &["backup"]).unwrap();
+    let confirmed = format!("last confirmed commit: {} at ", &a.repo.head()[..10]);
+    assert!(shown.contains("it has every commit") && shown.contains(&confirmed), "{shown}");
+    assert!(run(&a, &["backup", "auto", "on"]).unwrap().contains("on their own"));
+    assert!(run(&a, &["backup", "auto", "off"]).unwrap().contains("with `sk1ll push`"));
+
+    let mut b = Machine::new();
+    let harness = b.harness("h");
+    fs::remove_dir_all(b.repo.root()).unwrap();
+    let cloned = run(&b, &["clone", path(&bare)]).unwrap();
+    assert!(cloned.contains("cloned the skills repo into") && cloned.contains("sk1ll harnesses confirm"), "{cloned}");
+    assert_eq!(b.repo.head(), a.repo.head());
+    assert!(run(&b, &["sync", "--dry-run"]).unwrap().contains("pdf"));
+    for sync in [&["sync"][..], &["sync", "--force"]] {
+        assert!(run(&b, sync).unwrap_err().contains("sk1ll harnesses confirm"));
+        assert!(!harness.join("pdf").exists(), "not before the user confirmed the harnesses");
+    }
+    assert!(run(&b, &["status"]).unwrap().contains("sk1ll harnesses confirm"));
+    assert!(run(&b, &["harnesses", "confirm"]).unwrap_err().contains("pass --yes"));
+    let confirmed = run(&b, &["harnesses", "confirm", "--yes"]).unwrap();
+    assert!(confirmed.contains("1 skill") && confirmed.contains("  h "), "{confirmed}");
+    assert!(harness.join("pdf/SKILL.md").is_file());
+    assert!(run(&b, &["harnesses", "confirm"]).unwrap().contains("nothing to confirm"));
+    assert!(run(&b, &["clone", path(&bare)]).unwrap_err().contains("already a skills repo"));
+
+    let head = a.repo.head();
+    assert!(run(&a, &["backup", "remove"]).unwrap().contains("no backup"));
+    assert_eq!(a.repo.head(), head);
 }
 
 /// What an interrupted keep left is printed by `status` and by every
@@ -372,10 +445,9 @@ fn draft_conflicts_and_recover_list_only_read() {
     assert_eq!(run_on(&repo, &daemon.socket, &["recover", "list"]).unwrap(), "");
 }
 
-/// A commit whose tree the server would refuse for good (a file through a
-/// filter driver) is refused before anything is committed or pushed.
+/// A commit whose tree no Machine could apply (a file through a filter driver) is refused before anything is committed or pushed.
 #[test]
-fn commit_refuses_a_tree_the_server_would_refuse() {
+fn commit_refuses_a_tree_no_machine_could_apply() {
     let (a, _b, _origin) = two_machines();
     let before = a.repo.head();
     fs::write(a.repo.root().join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
@@ -474,10 +546,12 @@ fn previews_leave_a_pending_rename_and_the_harnesses_byte_identical() {
         &root.join("repo"),
         RenameRequest { from: "a".into(), to: "new-a".into(), replace: false },
         &assignment,
-        None,
     )
     .unwrap();
-    pending.apply_config(&config).unwrap();
+    // As the rename leaves it when it stops after its first write.
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, text.replace("[harnesses.a]", "[harnesses.new-a]")).unwrap();
+    pending.renamed_config(&config).unwrap();
     let before = tree(root);
 
     let status = run(&fixture, &["status"]).unwrap();
@@ -489,10 +563,10 @@ fn previews_leave_a_pending_rename_and_the_harnesses_byte_identical() {
     run(&fixture, &["render", "new-a"]).unwrap();
 
     assert_eq!(tree(root), before, "a preview changed the filesystem");
-    assert!(RenameIntent::exists(&state, &config).unwrap());
+    assert!(RenameIntent::load(&state, &config).unwrap().is_some());
     // A sync, which changes things, finishes the rename.
     run(&fixture, &["sync"]).unwrap();
-    assert!(!RenameIntent::exists(&state, &config).unwrap());
+    assert!(RenameIntent::load(&state, &config).unwrap().is_none());
     let assignment = sk1ll_core::Assignment::load(&fixture.assignment()).unwrap();
     assert!(!assignment.harnesses.contains_key("a"));
     assert!(!assignment.skill_enabled("new-a", &"disabled-id".parse().unwrap()));

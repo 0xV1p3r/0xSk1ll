@@ -1,9 +1,8 @@
 //! The machine lock: one engine at a time per Machine ([ADR 0008]).
 //!
 //! What an engine changes is mostly the Machine's, not a repo's:
-//! `machine.toml` and a pending Harness rename, the Assignment (the
-//! standalone file and its revision, or a joined Machine's snapshot and its
-//! mirror), the state file and the harness directories `machine.toml` names.
+//! `machine.toml` and a pending Harness rename, the Assignment
+//! (its file and its revision), the state file and the harness directories `machine.toml` names.
 //! So whatever repo it manages, an engine holds this lock before it reads any
 //! of that and until it ends: the daemon for its whole life, a command's
 //! engine in the CLI for the command. A second engine on the same Machine, for
@@ -13,15 +12,14 @@
 //! It is a set of OS file locks, one for each file an engine writes outside
 //! the repo, the harness directories and sk1ll's state directory
 //! ([`Config::machine_files`]): the state file, `machine.toml`, the
-//! Assignment file and the files kept beside the state file (a joined
-//! Machine's Assignment snapshot, a standalone one's revision and pull
-//! record, the notifications shown). A pending Harness rename is kept in the
+//! Assignment file and the files kept beside the state file (the
+//! Assignment's revision, the notifications shown). A pending Harness rename is kept in the
 //! state directory under `machine.toml`'s real path, so `machine.toml`'s lock
 //! covers it. Each lock is keyed on the file itself, not on the name it is
 //! configured by: its real path (every symlink resolved, its own too, and its
 //! directory canonical, see [`sk1ll_core::real_path`]), so two names for one
 //! file (a symlinked `machine.toml`, two state files in one directory sharing
-//! `standalone-assignment.json`) are one lock. The lock files all live in one
+//! `assignment-revision.json`) are one lock. The lock files all live in one
 //! directory of sk1ll's own, `locks/` in [`Config::state_dir`], each named by
 //! the hash of the real path it stands for, so none is created beside a
 //! user's file (a `machine.toml` in a dotfiles repo, say), and nothing is

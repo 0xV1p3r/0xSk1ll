@@ -27,12 +27,10 @@ pub struct RenameIntent {
     #[serde(skip)]
     file: PathBuf,
     pub request: RenameRequest,
-    pub operation_id: String,
     pub routed_rules: Vec<String>,
-    authority: Option<String>,
     before_config: String,
     after_config: String,
-    before_assignment: Option<Assignment>,
+    before_assignment: Assignment,
 }
 
 impl RenameIntent {
@@ -43,26 +41,12 @@ impl RenameIntent {
         Ok(state.join("harness-rename").join(format!("{}.json", crate::real_path::key(config)?)))
     }
 
-    pub fn exists(state: &Path, config: &Path) -> Result<bool> {
-        let path = Self::path(state, config)?;
-        match std::fs::symlink_metadata(&path) {
-            Ok(_) => Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error).at(path),
-        }
-    }
-
-    pub fn load(state: &Path, config: &Path, authority: Option<&str>) -> Result<Option<Self>> {
+    pub fn load(state: &Path, config: &Path) -> Result<Option<Self>> {
         let path = Self::path(state, config)?;
         let Some(text) = read_text(&path, false)? else { return Ok(None) };
         let mut intent: Self =
             serde_json::from_str(&text).map_err(|e| Error::Parse { path: path.clone(), message: e.to_string() })?;
         intent.file = path;
-        if intent.authority.as_deref() != authority {
-            return Err(Error::Changed(
-                "the pending Harness rename belongs to a different Assignment authority".into(),
-            ));
-        }
         Ok(Some(intent))
     }
 
@@ -72,10 +56,9 @@ impl RenameIntent {
         config: &Path,
         repo: &Path,
         request: RenameRequest,
-        authoritative: &Assignment,
-        authority: Option<&str>,
+        assignment: &Assignment,
     ) -> Result<Self> {
-        if let Some(intent) = Self::load(state, config, authority)? {
+        if let Some(intent) = Self::load(state, config)? {
             if intent.request == request {
                 return Ok(intent);
             }
@@ -87,7 +70,7 @@ impl RenameIntent {
         // A harness of that name is refused first: --replace can't help there.
         let before = Snapshot::take(config)?;
         let edit = MachineConfig::rename_harness(&before, &request.from, &request.to)?;
-        if authoritative.harnesses.contains_key(&request.to) && !request.replace {
+        if assignment.harnesses.contains_key(&request.to) && !request.replace {
             return Err(Error::Changed(format!(
                 "harness `{}` is gone from this Machine but still has an Assignment; use --replace to overwrite it \
                  with `{}`'s",
@@ -111,12 +94,10 @@ impl RenameIntent {
         let intent = Self {
             file: Self::path(state, config)?,
             request,
-            operation_id: ulid::Ulid::generate().to_string(),
             routed_rules,
-            authority: authority.map(str::to_string),
             before_config: before.text()?,
             after_config: edit.text,
-            before_assignment: authority.is_none().then(|| authoritative.clone()),
+            before_assignment: assignment.clone(),
         };
         let body = serde_json::to_vec(&intent).expect("serializing Harness rename intent");
         if let Some(dir) = intent.file.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -130,25 +111,16 @@ impl RenameIntent {
         Ok(intent)
     }
 
-    pub fn apply_config(&self, config: &Path) -> Result<()> {
-        self.set_config(config, &self.before_config, &self.after_config)
-    }
-
-    pub fn rollback_config(&self, config: &Path) -> Result<()> {
-        self.set_config(config, &self.after_config, &self.before_config)?;
-        self.finish()
-    }
-
-    fn set_config(&self, config: &Path, from: &str, to: &str) -> Result<()> {
+    fn apply_config(&self, config: &Path) -> Result<()> {
         let file = Snapshot::take(config)?;
         let current = file.text()?;
-        if current == to {
+        if current == self.after_config {
             return Ok(());
         }
-        if current != from {
+        if current != self.before_config {
             return Err(Error::Changed(format!("{} changed during the pending Harness rename", config.display())));
         }
-        file.replace(to)
+        file.replace(&self.after_config)
     }
 
     /// The machine config at `config` once renamed, without writing it:
@@ -170,10 +142,7 @@ impl RenameIntent {
     /// The Assignment file's exact bytes, what they hold and what the
     /// rename makes of it (see [`RenameIntent::renamed_assignment`]).
     fn renamed_from(&self, path: &Path) -> Result<(Option<Vec<u8>>, Assignment, Assignment)> {
-        let before = self
-            .before_assignment
-            .as_ref()
-            .ok_or_else(|| Error::Invalid("this Harness rename needs the Server".into()))?;
+        let before = &self.before_assignment;
         let mut after = before.clone();
         after.rename_harness(&self.request.from, &self.request.to);
         let (bytes, current) = Assignment::observe(path)?;
@@ -183,11 +152,11 @@ impl RenameIntent {
         Ok((bytes, current, after))
     }
 
-    /// Makes both writes of a machine-local rename and finishes it. The
+    /// Makes both writes of the rename and finishes it. The
     /// Assignment file is written only if it still holds what the rename
     /// was made from: a hand edit that landed meanwhile fails the rename,
     /// which stays pending, rather than being replaced.
-    pub fn apply_standalone(&self, config: &Path, path: &Path) -> Result<()> {
+    pub fn apply(&self, config: &Path, path: &Path) -> Result<()> {
         let (bytes, current, after) = self.renamed_from(path)?;
         self.apply_config(config)?;
         if current != after && !after.swap(path, bytes.as_deref())? {
@@ -196,7 +165,7 @@ impl RenameIntent {
         self.finish()
     }
 
-    pub fn finish(&self) -> Result<()> {
+    fn finish(&self) -> Result<()> {
         match std::fs::remove_file(&self.file) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

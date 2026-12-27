@@ -16,7 +16,6 @@
 use std::path::PathBuf;
 
 use super::*;
-use crate::Joined;
 
 macro_rules! endpoints {
     ($(
@@ -47,10 +46,12 @@ macro_rules! endpoints {
 endpoints! {
     /// This machine.
     Status: GET "/status", (), () => StatusView;
-    /// Creates the repo; standalone without a repo only.
+    /// Creates the repo, where there is none.
     Init: POST "/init", (), () => ();
-    /// The inventory. Baseline membership comes from the applied
-    /// origin/main commit, never from the working tree.
+    /// Takes the repo from a Git remote, where there is none.
+    Clone: POST "/clone", (), CloneRequest => ();
+    /// The inventory. Baseline membership comes from `HEAD`,
+    /// never from the working tree.
     Items: GET "/items", Fresh, () => Vec<ItemView>;
     /// The repo's skills, rules and imports as `sk1ll list` and `status`
     /// show them.
@@ -69,7 +70,7 @@ endpoints! {
     Explain: GET "/explain", &'a ExplainQuery, () => Explanation;
     /// 409 if the file changed.
     WriteSkillFile: POST "/skills/file", (), WriteFileRequest => ();
-    /// Unmanaged Adopt; needs a Server connection when joined.
+    /// Unmanaged Adopt.
     AdoptUnmanaged: POST "/skills/adopt", (), ConflictTarget => ();
     CreateItem: POST "/items/create", (), CreateItemRequest => ();
     /// A Draft deletion.
@@ -91,6 +92,14 @@ endpoints! {
     Pull: POST "/pull", (), () => PullResult;
     /// A Blocked pull keeping the Draft's version of clashing items.
     PullKeep: POST "/pull/keep", (), PullKeepRequest => PullKeepResult;
+    /// Names, drops or automates the Git backup.
+    ChangeBackup: POST "/backup", (), BackupChange => Option<BackupView>;
+    /// Fetches from the backup, applying nothing.
+    CheckBackup: POST "/backup/check", (), () => Option<BackupView>;
+    /// A preview of integrating a history that went apart; changes nothing.
+    Divergence: GET "/divergence", &'a DivergenceQuery, () => MergePreview;
+    /// Integrates it as settled, in one commit with both as parents.
+    ResolveDivergence: POST "/divergence/resolve", (), ResolveRequest => PullResult;
     /// Harness content sk1ll won't overwrite on its own.
     Conflicts: GET "/conflicts", Fresh, () => Vec<ConflictView>;
     /// Every recovered entry.
@@ -122,12 +131,15 @@ endpoints! {
     /// A reviewed disable or remove: turns the harness's items off and
     /// syncs, then makes the change only if nothing it placed is left.
     TakeOutHarness: POST "/harnesses/take-out", (), HarnessChangeRequest => HarnessTakenOut;
+    /// Ends the review of a repo that came from elsewhere, and syncs.
+    ConfirmHarnesses: POST "/harnesses/confirm", (), () => ();
     SetupHarnesses: GET "/setup/harnesses", (), () => Vec<HarnessChoice>;
-    /// Standalone without a repo only.
+    /// While there is no repo, or its Harnesses are under review, only.
     SetSetupHarness: POST "/setup/harnesses/{name}", &'a str, SetHarnessEnabled => Vec<HarnessChoice>;
     /// Adds the [`HarnessCandidate`]s the client's variables point at that
     /// the user kept (by variable and home) or, unattended, every one that
-    /// overlaps nothing; standalone without a repo only.
+    /// overlaps nothing; while there is no repo, or its Harnesses are under
+    /// review, only.
     AdoptCandidates: POST "/setup/candidates/adopt", (), AdoptCandidatesRequest => Vec<AdoptedCandidate>;
     /// The preset instances the client's variables point at, not yet added;
     /// changes nothing.
@@ -135,8 +147,7 @@ endpoints! {
     /// A preset instance in a home the user chose, and the name it is
     /// offered under; changes nothing.
     SuggestInstance: POST "/harnesses/instance", (), InstanceRequest => InstanceSuggestion;
-    /// The repo's imports and the upstream updates the server (or this
-    /// machine) found.
+    /// The repo's imports and the upstream updates this Machine found.
     Imports: GET "/imports", (), () => ImportsView;
     /// Checks the imports for upstream updates here.
     CheckImports: POST "/imports/check", (), () => ImportsView;
@@ -159,38 +170,36 @@ endpoints! {
     /// meanwhile is refused with 409 and a fresh preview.
     SyncNow: POST "/sync", (), SyncRequest => SyncResult;
     Push: POST "/push", (), () => PushResult;
-    /// Joins again through the running daemon, which then restarts itself.
-    Join: POST "/join", (), JoinApiRequest => Joined;
     /// One `GET /events` notification per server-sent event, see
     /// [`Client::events`](crate::client::Client::events).
     Events: GET "/events", (), () => EventStream;
 
-    // Assignment: this Machine's is written here, another's at the server.
-
-    /// The Server's current assignment and revision, read together.
-    Assignment: GET "/machines/{id}/assignment", &'a str, () => AssignmentSnapshot;
-    SetAssignment: PUT "/machines/{id}/assignment", &'a str, AssignmentChanges => AssignmentUpdate;
-    /// [`SetHarnessAssignment`] of any Machine and Harness.
-    SetMachineHarnessAssignment: POST "/machines/{id}/assignment/harness/{harness}", (&'a str, &'a str),
-        super::SetHarnessAssignment => AssignmentUpdate;
+    /// This Machine's Assignment and its revision, read together.
+    Assignment: GET "/assignment", (), () => AssignmentSnapshot;
+    SetAssignment: PUT "/assignment", (), AssignmentChanges => AssignmentUpdate;
     /// One of this Machine's Harnesses on or off.
     SetHarnessAssignment: POST "/assignment/harness/{harness}", &'a str, super::SetHarnessAssignment => AssignmentUpdate;
     RenameHarness: POST "/assignment/rename-harness", (), HarnessRenameRequest => HarnessRenameResult;
+    /// A Harness here or on a linked Machine gets another's Assignment.
+    CopyAssignment: POST "/assignment/copy", (), CopyAssignmentRequest => AssignmentUpdate;
     /// One of this Machine's Harnesses gets another's Assignment.
     CopyHarnessAssignment: POST "/assignment/copy-harness", (), HarnessCopyRequest => AssignmentUpdate;
 
-    // Server pass-throughs.
-
-    Fleet: GET "/fleet", (), () => FleetView;
-    RemoveMachine: DELETE "/machines/{id}", &'a str, () => ();
-    Orphans: GET "/assignment/orphans", (), () => OrphansView;
-    PruneOrphans: POST "/assignment/orphans/prune", (), super::PruneOrphans => OrphansPruned;
-    CopyMachineAssignment: POST "/machines/{id}/assignment/copy-from", &'a str, MachineAssignmentCopy => AssignmentUpdate;
-    PreviewAssignmentCopy: POST "/machines/{id}/assignment/copy-from/preview", &'a str, MachineAssignmentCopy
-        => AssignmentCopyPreview;
-    Log: GET "/log", &'a LogQuery, () => Vec<LogEntry>;
-    /// The distinct machines, harnesses and authors in the whole log.
-    LogFacets: GET "/log/facets", (), () => super::LogFacets;
-    Undo: POST "/log/{id}/undo", i64, () => AssignmentUpdate;
-    JoinCode: POST "/join-codes", (), JoinCodeRequest => super::JoinCode;
+    /// The linked Machines, as last heard of. `{id}` below is a Machine's
+    /// identity, or its name if only one has it.
+    Peers: GET "/peers", (), () => PeersView;
+    /// Whether an SSH destination can be connected to and who answers there,
+    /// or what stands in the way. Changes nothing; a link to that
+    /// destination is tried again at once if all is well.
+    ProbePeer: POST "/peers/probe", (), ProbePeerRequest => PeerCheck;
+    AddPeer: POST "/peers", (), AddPeerRequest => PeersView;
+    AnswerPeer: POST "/peers/{id}/answer", &'a str, AnswerPeerRequest => PeersView;
+    RemovePeer: DELETE "/peers/{id}", &'a str, () => PeersView;
+    SetPeerDestinations: PUT "/peers/{id}/destinations", &'a str, super::SetPeerDestinations => PeersView;
+    /// Machines on this one's tailnet, as destinations to suggest.
+    Tailnet: GET "/tailnet", (), () => TailnetView;
+    LetPeerManage: POST "/peers/{id}/manage", &'a str, super::LetPeerManage => PeersView;
+    /// 409 if its Assignment moved on, 503 if it isn't connected or didn't
+    /// say whether it made the change.
+    SetPeerAssignment: PUT "/peers/{id}/assignment", &'a str, AssignmentChanges => AssignmentUpdate;
 }

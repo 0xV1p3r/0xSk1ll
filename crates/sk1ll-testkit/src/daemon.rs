@@ -1,14 +1,12 @@
 //! A `sk1ll-daemon` process per Machine, driven through its local API.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use sk1ll_daemon::DaemonState;
 use sk1ll_daemon::client::Client;
-use sk1ll_daemon::local_api::{Connection, StatusView};
+use sk1ll_daemon::local_api::endpoints as ep;
+use sk1ll_daemon::local_api::{CommitRequest, CommitResponse, StatusView};
 
-use crate::server::Server;
 use crate::{Harness, Home, InstructionsFormat, MachineToml};
 
 /// The harness every [`DaemonMachine`] has.
@@ -21,6 +19,10 @@ pub const HARNESS: &str = "agent";
 /// socket. The daemon logs to `<home>/daemon.log`, which is printed when a
 /// test panics and copied into `$SK1LL_TEST_LOG_DIR` when that is set. The
 /// daemon is killed when dropped.
+///
+/// Its SSH client is a script that knows only the Machines
+/// [`reaches`](Self::reaches) named: it runs their `peer-serve` in this
+/// host's processes, with their HOME.
 pub struct DaemonMachine {
     pub id: String,
     pub home: Home,
@@ -45,6 +47,16 @@ impl DaemonMachine {
         let harness = Harness::copy(HARNESS, h.join("agent/skills"))
             .instructions(h.join("agent/rules"), InstructionsFormat::Rules);
         MachineToml::new().id(id).harness(harness).write(&home.config_dir().join("machine.toml"));
+        let ssh = h.join("ssh");
+        script(
+            &ssh,
+            &format!(
+                "while [ \"$1\" != -- ]; do shift; done\nhost='{}'/\"$2\"\n\
+                 [ -x \"$host\" ] || {{ echo \"ssh: connect to host $2: No route to host\" >&2; exit 255; }}\n\
+                 echo $$ >> \"$host.pids\"\nexec \"$host\"\n",
+                h.join("hosts").display()
+            ),
+        );
         let client = Client::new(home.socket());
         Self { id: id.into(), client, bin: bin.into(), child: None, env: Vec::new(), home }
     }
@@ -56,10 +68,11 @@ impl DaemonMachine {
     }
 
     /// The daemon binary with this Machine's HOME, quick debounce and
-    /// reconnects, `RUST_LOG=info` and the environment added.
+    /// retries, `RUST_LOG=info` and the environment added.
     pub fn command(&self) -> Command {
         let mut cmd = self.home.command(&self.bin);
-        cmd.env("SK1LL_DEBOUNCE", "100ms").env("SK1LL_RECONNECT_MAX", "1s").env("RUST_LOG", "info");
+        cmd.env("SK1LL_DEBOUNCE", "100ms").env("SK1LL_PEER_RETRY", "200ms").env("SK1LL_BACKUP_RETRY", "300ms");
+        cmd.env("SK1LL_SSH", self.home.path().join("ssh")).env("RUST_LOG", "info");
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
         cmd
     }
@@ -83,25 +96,59 @@ impl DaemonMachine {
         self.home.path().join("agent/rules")
     }
 
-    /// `daemon.json`: written when the Machine joins.
+    /// What the daemon remembers across restarts.
     pub fn state_path(&self) -> PathBuf {
-        self.home.config_dir().join("daemon.json")
+        self.home.config_dir().join("daemon-state.json")
     }
 
-    /// The stored daemon state; panics if the Machine never joined.
-    pub fn state(&self) -> DaemonState {
-        DaemonState::load(&self.state_path()).unwrap().expect("joined")
-    }
-
-    /// The joined Machine's Assignment snapshot file.
-    pub fn snapshot_path(&self) -> PathBuf {
-        self.home.config_dir().join("daemon-assignment.json")
-    }
-
-    /// The Assignment file: a standalone Machine's own, or the copy of the
-    /// Server's.
+    /// The Assignment file.
     pub fn assignment_path(&self) -> PathBuf {
         self.home.state_dir().join("assignment.json")
+    }
+
+    /// Gives the repo the bare Git remote at `bare`, made if it isn't there,
+    /// as its backup.
+    pub fn back_up_to(&self, bare: &Path) {
+        if !bare.exists() {
+            crate::git::init_bare(bare);
+        }
+        crate::git::git(&self.repo(), &["remote", "add", "origin", bare.to_str().unwrap()]);
+    }
+
+    /// Makes `other` answer at the SSH destination `host` from here.
+    pub fn reaches(&self, host: &str, other: &DaemonMachine) {
+        let mut serve = other.home.command(&other.bin);
+        serve.arg("peer-serve");
+        let env: Vec<String> = serve
+            .get_envs()
+            .filter_map(|(key, value)| Some(format!("{}='{}'", key.to_str()?, value?.to_str()?)))
+            .collect();
+        let line = format!("exec env {} '{}' peer-serve\n", env.join(" "), other.bin.display());
+        script(&self.home.path().join("hosts").join(host), &line);
+    }
+
+    /// Makes the SSH destination `host` answer with `body`, a shell script.
+    pub fn answers(&self, host: &str, body: &str) {
+        script(&self.home.path().join("hosts").join(host), body);
+    }
+
+    /// Has the Tailscale client here answer `tailscale status --json` with
+    /// `status`; there is none until then.
+    pub fn tailscale(&self, status: &str) {
+        let body = format!("[ \"$*\" = \"status --json\" ] || exit 2\ncat <<'STATUS'\n{status}\nSTATUS\n");
+        script(&self.home.path().join("tailscale"), &body);
+    }
+
+    /// Cuts the way to `host`: nothing answers there any more, and the
+    /// connections through it break.
+    pub fn cut(&self, host: &str) {
+        let hosts = self.home.path().join("hosts");
+        std::fs::remove_file(hosts.join(host)).unwrap();
+        let pids = hosts.join(format!("{host}.pids"));
+        for pid in std::fs::read_to_string(&pids).unwrap_or_default().lines() {
+            let _ = Command::new("kill").arg(pid).stderr(Stdio::null()).status();
+        }
+        let _ = std::fs::remove_file(pids);
     }
 
     /// What the daemon logged so far.
@@ -111,23 +158,6 @@ impl DaemonMachine {
 
     fn log_path(&self) -> PathBuf {
         self.home.path().join("daemon.log")
-    }
-
-    /// Runs `sk1ll-daemon join` against `server` with a fresh code; returns
-    /// what it printed.
-    pub async fn join(&self, server: &Server) -> String {
-        self.join_with(server, &server.join_code().await).await
-    }
-
-    /// Runs `sk1ll-daemon join` with `code`, which must succeed.
-    pub async fn join_with(&self, server: &Server, code: &str) -> String {
-        let mut cmd = self.command();
-        let args: [OsString; 6] =
-            ["join".into(), server.url().into(), code.into(), "--id".into(), self.id.clone().into(), "--repo".into()];
-        cmd.args(args).arg(self.repo());
-        let out = tokio::task::spawn_blocking(move || cmd.output().unwrap()).await.unwrap();
-        assert!(out.status.success(), "join: {}", String::from_utf8_lossy(&out.stderr));
-        crate::text(&out)
     }
 
     /// Starts the daemon process, without waiting for it.
@@ -140,12 +170,6 @@ impl DaemonMachine {
     pub async fn start(&mut self) {
         self.spawn();
         crate::eventually(|| async { self.client.status().await.ok().map(drop) }).await;
-    }
-
-    /// Starts the daemon; returns once it is connected to its server.
-    pub async fn start_connected(&mut self) {
-        self.start().await;
-        crate::eventually(|| async { (self.status().await.connection == Connection::Connected).then_some(()) }).await;
     }
 
     /// Starts a daemon that must exit with an error; returns how it exited.
@@ -180,6 +204,48 @@ impl DaemonMachine {
         crate::write(&path, text);
         path
     }
+
+    /// [`write`](Self::write), and a new personal skill gets the explicit
+    /// Item ID [`skill_id`] names, so tests can toggle it before a refresh
+    /// would write it one; IDs are never derived from names.
+    pub fn write_repo(&self, rel: &str, body: &str) {
+        let path = self.write(rel, body);
+        if let Some(name) = rel.strip_prefix("personal/").and_then(|p| p.strip_suffix("/SKILL.md")) {
+            let sidecar = path.parent().unwrap().join(".sk1ll-id");
+            if sidecar.symlink_metadata().is_err() {
+                std::fs::write(sidecar, format!("{}\n", skill_id(name))).unwrap();
+            }
+        }
+    }
+
+    /// The `SKILL.md` of `name` in the harness.
+    pub fn harness_skill(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.skills().join(name).join("SKILL.md")).ok()
+    }
+
+    /// Commits every draft item. Reads the Draft fresh: the last Snapshot may
+    /// have been taken between two edits made just before, and list only one.
+    pub async fn commit_all(&self) -> CommitResponse {
+        let draft = self.client.draft_fresh().await.unwrap();
+        let items: Vec<String> = draft.into_iter().map(|d| d.item.to_string()).collect();
+        self.commit(&items.iter().map(String::as_str).collect::<Vec<_>>()).await
+    }
+
+    pub async fn commit(&self, items: &[&str]) -> CommitResponse {
+        let items = items.iter().map(|s| s.to_string()).collect();
+        self.client.call::<ep::Commit>((), &CommitRequest { items, ..Default::default() }).await.unwrap()
+    }
+
+    /// The repo's committed tip.
+    pub fn head(&self) -> String {
+        crate::git::git(&self.repo(), &["rev-parse", "HEAD"])
+    }
+}
+
+/// A fixed, explicit Item ID for the skill `name`
+/// (see [`DaemonMachine::write_repo`]).
+pub fn skill_id(name: &str) -> sk1ll_core::ItemId {
+    sk1ll_core::ItemId::from_text(&format!("id-{name}")).unwrap()
 }
 
 impl Drop for DaemonMachine {
@@ -194,4 +260,14 @@ impl Drop for DaemonMachine {
             eprintln!("---- daemon log of {} ----\n{}", self.id, self.log());
         }
     }
+}
+
+fn script(path: &Path, body: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    // Renamed into place: a running script is never rewritten, and nothing
+    // executes a file still open for writing.
+    let new = path.with_extension("new");
+    crate::write(&new, &format!("#!/bin/sh\n{body}"));
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::rename(new, path).unwrap();
 }

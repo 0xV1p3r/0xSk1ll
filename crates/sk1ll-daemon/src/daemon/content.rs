@@ -48,7 +48,7 @@ pub(super) fn check_draft_review(
 impl Daemon {
     /// Gives each item whose Item ID is a duplicate a new one, then reconciles.
     pub(crate) fn repair_ids(&self, eng: &mut Engine) -> Result<usize> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let count = Repo::open(self.repo_root())?.repair_ids()?;
         self.reconcile(eng)?;
@@ -63,7 +63,7 @@ impl Daemon {
     }
 
     pub(super) fn restore_locally(&self, eng: &mut Engine, req: RestoreRequest) -> Result<RestoreResponse> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open_git_only(self.repo_root())?;
         let draft = repo.draft()?;
@@ -98,7 +98,7 @@ impl Daemon {
     }
 
     pub(crate) fn write_skill_file(&self, eng: &mut Engine, req: &crate::local_api::WriteFileRequest) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         if !sk1ll_core::content::write_file(&Repo::open(self.repo_root())?, req)? {
             return Err(Error::Conflict("File changed on disk".into()));
@@ -111,7 +111,7 @@ impl Daemon {
         eng: &mut Engine,
         req: &crate::local_api::EditTags,
     ) -> Result<crate::local_api::ItemTags> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
         // Tags go by Item ID, so a hand-made item gets its ID first.
@@ -122,7 +122,7 @@ impl Daemon {
     }
 
     pub(crate) fn create_item(&self, eng: &mut Engine, req: crate::local_api::CreateItemRequest) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
         match (&req.bundled, req.kind.as_str()) {
@@ -135,7 +135,7 @@ impl Daemon {
     }
     /// Restore brings the same Item ID and its toggles back.
     pub(crate) fn delete_item(&self, eng: &mut Engine, req: crate::local_api::DeleteItemRequest) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let deleted = Repo::open(self.repo_root())?.delete_item(&req.kind, &req.name);
         self.reconcile(eng)?;
@@ -147,7 +147,7 @@ impl Daemon {
         req: crate::local_api::RenameItemRequest,
     ) -> Result<crate::local_api::RenameItemResponse> {
         use sk1ll_core::repo::RenameError;
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
         // A hand-made item gets its Item ID first, so the rename keeps it.

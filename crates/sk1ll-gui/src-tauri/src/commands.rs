@@ -62,8 +62,12 @@ macro_rules! command {
 }
 
 command!(init() => Init((), &()));
+command!(clone_repo(url: String) => Clone((), &CloneRequest { url }));
+command!(change_backup(change: BackupChange) => ChangeBackup((), &change));
+command!(check_backup() => CheckBackup((), &()));
+command!(divergence(source: Source) => Divergence(&DivergenceQuery { source }, &()));
+command!(resolve_divergence(request: ResolveRequest) => ResolveDivergence((), &request));
 command!(status() => Status((), &()));
-command!(fleet() => Fleet((), &()));
 command!(items() => Items(Fresh::default(), &()));
 command!(skills() => Skills((), &()));
 command!(skill_tree(query: ContentQuery) => SkillTree(&query, &()));
@@ -92,6 +96,7 @@ command!(dismiss_keep_notes() => DismissKeepNotes((), &()));
 command!(harnesses() => Harnesses((), &()));
 command!(setup_harnesses() => SetupHarnesses((), &()));
 command!(set_setup_harness(name: String, enabled: bool) => SetSetupHarness(&name, &SetHarnessEnabled { enabled }));
+command!(confirm_harnesses() => ConfirmHarnesses((), &()));
 command!(suggest_instance(request: InstanceRequest) => SuggestInstance((), &request));
 command!(render_instructions(name: String) => RenderInstructions(&name, &()));
 command!(preview_sync() => PreviewSync(SyncPreviewQuery::default(), &()));
@@ -121,24 +126,20 @@ command!(
     import_changes(name: String, upstream: String) =>
     ImportChanges((&name, &ImportChangesQuery { upstream: Some(upstream) }), &())
 );
+command!(assignment() => Assignment((), &()));
+command!(set_assignment(changes: AssignmentChanges) => SetAssignment((), &changes));
+command!(peers() => Peers((), &()));
+command!(probe_peer(destination: String) => ProbePeer((), &ProbePeerRequest { destination }));
+command!(set_peer_destinations(id: String, destinations: Vec<String>) => SetPeerDestinations(&id, &SetPeerDestinations { destinations }));
+command!(tailnet() => Tailnet((), &()));
+command!(add_peer(request: AddPeerRequest) => AddPeer((), &request));
 command!(
-    preview_assignment_copy(machine: String, copy: MachineAssignmentCopy) =>
-    PreviewAssignmentCopy(&machine, &copy)
+    answer_peer(id: String, request: String, accept: bool) =>
+    AnswerPeer(&id, &AnswerPeerRequest { request, accept })
 );
-command!(
-    copy_machine_assignment(machine: String, copy: MachineAssignmentCopy) =>
-    CopyMachineAssignment(&machine, &copy)
-);
-command!(assignment(machine: String) => Assignment(&machine, &()));
-command!(set_assignment(machine: String, changes: AssignmentChanges) => SetAssignment(&machine, &changes));
-command!(log(query: LogQuery) => Log(&query, &()));
-command!(orphans() => Orphans((), &()));
-command!(prune_orphans() => PruneOrphans((), &PruneOrphans::default()));
-command!(log_facets() => LogFacets((), &()));
-command!(undo(entry: i64) => Undo(entry, &()));
-command!(join(request: JoinApiRequest) => Join((), &request));
-command!(join_code(scope: Scope) => JoinCode((), &JoinCodeRequest { scope }));
-command!(remove_machine(machine: String) => RemoveMachine(&machine, &()));
+command!(remove_peer(id: String) => RemovePeer(&id, &()));
+command!(let_peer_manage(id: String, allow: bool) => LetPeerManage(&id, &LetPeerManage { allow }));
+command!(set_peer_assignment(id: String, changes: AssignmentChanges) => SetPeerAssignment(&id, &changes));
 command!(push() => Push((), &()));
 command!(create_item(request: CreateItemRequest) => CreateItem((), &request));
 command!(delete_item(request: DeleteItemRequest) => DeleteItem((), &request));
@@ -274,10 +275,10 @@ fn home_spelling(path: &std::path::Path, home: Option<&std::path::Path>) -> Stri
     }
 }
 
-/// Opens the fleet deployment guide in the system browser.
+/// Opens the guide to connecting two Machines in the system browser.
 #[tauri::command]
-pub async fn open_fleet_deployment_docs() -> Result<()> {
-    open_in_browser("https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/fleet.md#deploy-the-server".into()).await
+pub async fn open_machines_docs() -> Result<()> {
+    open_in_browser("https://github.com/0xV1p3r/0xSk1ll/blob/main/docs/machines.md#connect-two-machines".into()).await
 }
 
 /// Opens a web address in the system browser. The addresses can come from Imports and other

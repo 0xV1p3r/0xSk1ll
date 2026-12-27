@@ -38,16 +38,6 @@ export function AppUpdateNotice({ canLeave }: { canLeave: () => boolean }) {
   </Alert>;
 }
 
-// What the "This app is out of date" banner offers when the app can update itself.
-export function UpdateToServerRelease({ canLeave }: { canLeave: () => boolean }) {
-  const { supported, update, checking } = useAppUpdate();
-  if (!supported) return null;
-  return <div className="flex flex-wrap items-center gap-2">
-    {update ? <UpdateButton canLeave={canLeave} label={`Update to ${update.version} and restart`} />
-      : <Button variant="outline" size="sm" disabled={checking} onClick={() => void checkForUpdate()}><Pending pending={checking}>Check for updates</Pending></Button>}
-  </div>;
-}
-
 // Settings: check now, turn the startup check on or off, and install.
 export function AppUpdateSettings({ canLeave }: { canLeave: () => boolean }) {
   const { supported, checking, checked, update, error } = useAppUpdate();

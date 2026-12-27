@@ -1,6 +1,6 @@
 [package]
 name = "sk1ll-proto"
-description = "Wire types shared by the 0xSk1ll server, daemon and GUI"
+description = "Wire types shared by the 0xSk1ll daemons, CLI and GUI"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,7 +10,6 @@ publish.workspace = true
 [dependencies]
 sk1ll-core.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

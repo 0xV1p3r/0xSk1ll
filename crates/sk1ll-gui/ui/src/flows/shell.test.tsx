@@ -5,7 +5,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { dialog, heading, launch, main, nav, notify } from './harness';
 
 it('closes the theme menu on selection and keeps the selected theme', async () => {
-  const { user } = launch('fleet');
+  const { user } = launch('linked');
   await heading('Library');
   const trigger = screen.getByRole('button', { name: 'Theme' });
   await user.click(trigger);
@@ -26,40 +26,32 @@ it('closes the theme menu on selection and keeps the selected theme', async () =
   await user.click(screen.getByRole('menuitemradio', { name: 'System' }));
 });
 
-it('keeps a standalone Machine to its own screens and never asks for Fleet data, even in the background', async () => {
-  for (const hash of ['', '#/fleet', '#/assignment-log']) {
-    const { view } = launch('standalone', { hash });
-    await heading('Library');
-    expect(nav().queryByRole('button', { name: 'Fleet' })).toBeNull();
-    expect(nav().queryByRole('button', { name: 'Assignment log' })).toBeNull();
-    expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual(['Library', 'Draft', 'Conflicts', 'Imports', 'Assignment', 'Settings']);
-    view.unmount();
-  }
+it('goes on asking for the status, and drops an address of a screen that is gone', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon } = launch('standalone');
+  const { daemon } = launch('alone', { hash: '#/gone' });
   await heading('Library');
+  expect(screen.getByRole('status', { name: 'Daemon connected' })).toBeTruthy();
   const polls = daemon.sent('status').length;
   await act(() => vi.advanceTimersByTimeAsync(16000));
   expect(daemon.sent('status').length).toBeGreaterThan(polls);
-  for (const cmd of ['fleet', 'log', 'log_facets']) expect(daemon.sent(cmd)).toEqual([]);
 });
 
 it('opens the screen named in the address, the Library otherwise, and moves focus to each screen it goes to', async () => {
-  const draft = launch('fleet', { hash: '#/draft' });
+  const draft = launch('linked', { hash: '#/draft' });
   await heading('Draft');
   draft.view.unmount();
-  const { user } = launch('fleet', { hash: '#/unknown' });
+  const { user } = launch('linked', { hash: '#/unknown' });
   await heading('Library');
-  expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual(['Library', 'Draft', 'Conflicts', 'Imports', 'Fleet', 'Assignment matrix', 'Assignment log', 'Settings']);
-  expect(await nav().findByLabelText('3 machines need attention')).toBeTruthy();
-  await user.click(nav().getByRole('button', { name: 'Fleet' }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Fleet', level: 1 })));
-  expect(window.location.hash).toBe('#/fleet');
-  expect(nav().getByRole('button', { name: 'Fleet' }).getAttribute('aria-current')).toBe('page');
+  expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual(['Library', 'Draft', 'Conflicts', 'Imports', 'Assignment', 'Machines', 'Settings']);
+  expect(await nav().findByLabelText('1 linked Machine to look at')).toBeTruthy();
+  await user.click(nav().getByRole('button', { name: 'Machines' }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Machines', level: 1 })));
+  expect(window.location.hash).toBe('#/machines');
+  expect(nav().getByRole('button', { name: 'Machines' }).getAttribute('aria-current')).toBe('page');
 });
 
 it('jumps anywhere from the command palette, matching every word in any order, and gives focus back when dismissed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   const trigger = screen.getByRole('button', { name: /^Jump to/ });
   for (const dismiss of [() => user.keyboard('{Escape}'), async () => user.click((await dialog('Jump to')).getByRole('button', { name: 'Close' }))]) {
@@ -74,9 +66,9 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   let input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, '  laptop   machine ');
   expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Machine: laptop']);
-  expect(input.getAttribute('aria-activedescendant')).toBe('cmd-machine-laptop');
+  expect(input.getAttribute('aria-activedescendant')).toBe('cmd-machine-peer-laptop');
   await user.keyboard('{Enter}');
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Fleet', level: 1 })));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'laptop', level: 3 })));
 
   // A query word nothing matches empties the list and says so.
   await user.click(trigger);
@@ -108,7 +100,7 @@ it('jumps anywhere from the command palette, matching every word in any order, a
 });
 
 it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills' });
   await user.keyboard('{Control>}k{/Control}');
   const input = await screen.findByRole('combobox', { name: 'Search commands' });
@@ -122,7 +114,7 @@ it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifica
 });
 
 it('keeps the palette highlight on its command while the list changes, and runs an action once at a time in one toast', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills' });
   await user.keyboard('{Control>}k{/Control}');
   let input = await screen.findByRole('combobox', { name: 'Search commands' });
@@ -153,7 +145,7 @@ it('keeps the palette highlight on its command while the list changes, and runs 
 });
 
 it('asks before Back closes a dialog with typed text', async () => {
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills' });
   await user.keyboard('{Control>}k{/Control}');
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'new skill{Enter}');
@@ -170,7 +162,7 @@ it('asks before Back closes a dialog with typed text', async () => {
 });
 
 it('covers the App while the Daemon is gone, and gives back the open dialog with its text', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills' });
   await user.keyboard('{Control>}k{/Control}');
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'new skill{Enter}');
@@ -197,7 +189,7 @@ it('covers the App while the Daemon is gone, and gives back the open dialog with
 });
 
 it('offers Retry when the Library can\'t be read at first, not an empty Library', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library', setup: d => d.override('skills', () => Promise.reject({ message: 'skills repo is locked' })) });
+  const { daemon, user } = launch('linked', { hash: '#/library', setup: d => d.override('skills', () => Promise.reject({ message: 'skills repo is locked' })) });
   await heading('Library');
   expect(await main().findByText('skills repo is locked')).toBeTruthy();
   expect(main().queryByText('Nothing in the Library yet')).toBeNull();
@@ -208,7 +200,7 @@ it('offers Retry when the Library can\'t be read at first, not an empty Library'
 
 it('toggles the sidebar with Ctrl+B outside text fields and dialogs, and remembers it only in a wide window', async () => {
   const width = window.innerWidth;
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills' });
   const state = () => document.querySelector('[data-slot="sidebar"]')!.getAttribute('data-state');
   try {
@@ -228,7 +220,7 @@ it('toggles the sidebar with Ctrl+B outside text fields and dialogs, and remembe
 });
 
 it('finds a new place for the focus when the focused control is disabled, and returns it afterwards', async () => {
-  launch('fleet', { hash: '#/settings' });
+  launch('linked', { hash: '#/settings' });
   await heading('Settings');
   const control = document.body.appendChild(document.createElement('button'));
   control.focus();
@@ -240,31 +232,31 @@ it('finds a new place for the focus when the focused control is disabled, and re
 });
 
 it('refreshes what each Daemon notification touches and leaves the rest alone', async () => {
-  const { daemon } = launch('fleet', { hash: '#/library' });
+  const { daemon } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await screen.findByRole('table', { name: 'Skills' });
-  const watched = ['skills', 'imports', 'fleet'];
+  const watched = ['skills', 'imports', 'peers'];
   await waitFor(() => expect(watched.every(cmd => daemon.sent(cmd).length)).toBe(true));
   const refreshed = async (event: Parameters<typeof notify>[0], expected: string[], payload?: unknown) => {
     const before = watched.map(cmd => daemon.sent(cmd).length);
     await notify(event, payload);
     await waitFor(() => expect(watched.filter((cmd, i) => daemon.sent(cmd).length > before[i])).toEqual(expected));
   };
-  // A Draft change can add an Import, so the Library and Imports reload; the Fleet doesn't.
+  // A Draft change can add an Import, so the Library and Imports reload; the linked Machines don't.
   daemon.content.push({ name: 'triage', item: 'skill:triage', id: 'id-triage', type: 'personal', description: null, draft: 'added', in_baseline: false,
     path: `${daemon.status.repo}/personal/triage`, enabled_harnesses: [], clashes_with_repo: false, tags: [], variants: [] });
   await refreshed('draft', ['skills', 'imports']);
   expect(await screen.findByRole('row', { name: /^View Personal triage/ })).toBeTruthy();
-  // Fleet changes never reload what is open in the Library.
-  await refreshed('fleet', ['fleet']);
+  // Other Machines never reload what is open in the Library.
+  await refreshed('peers', ['peers']);
   await refreshed('imports', ['imports']);
-  await refreshed('assignment', ['skills', 'fleet']);
+  await refreshed('assignment', ['skills', 'peers']);
   await refreshed('status', ['skills']);
-  await refreshed('daemon-connection', ['skills', 'imports', 'fleet'], { reachable: true, message: null, retry_in_ms: 0 });
+  await refreshed('daemon-connection', ['skills', 'imports', 'peers'], { reachable: true, message: null, retry_in_ms: 0 });
 });
 
 it('reads status once on startup and once per Refresh, even if clicked again while waiting', async () => {
-  const { daemon, user } = launch('standalone');
+  const { daemon, user } = launch('alone');
   await heading('Library');
   const startup = daemon.sent('status').length;
   let respond!: () => void;
@@ -281,7 +273,7 @@ it('reads status once on startup and once per Refresh, even if clicked again whi
 
 it('ignores a late poll after Refresh has reported a disconnect', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon, user, view } = launch('standalone');
+  const { daemon, user, view } = launch('alone');
   await heading('Library');
   let respond!: () => void;
   daemon.override('status', () => new Promise(resolve => { respond = () => resolve(daemon.status); }));
@@ -290,21 +282,21 @@ it('ignores a late poll after Refresh has reported a disconnect', async () => {
   await user.click(screen.getByRole('button', { name: 'Refresh' }));
   await act(async () => respond());
   expect(screen.getByText('Daemon is not running')).toBeTruthy();
-  expect(screen.getByLabelText('Daemon Disconnected')).toBeTruthy();
+  expect(screen.getByLabelText('Daemon disconnected')).toBeTruthy();
   // A frame still waiting on the fake clock would stop jsdom's animation frames for the tests after this one.
   view.unmount();
   await act(() => vi.advanceTimersByTimeAsync(50));
 });
 
-it.each(['Fleet', 'Assignment log', 'Settings', 'Imports'])('shares one fleet and imports read with the sidebar on %s', async name => {
-  const { daemon } = launch('fleet', { hash: '#/' + name.toLowerCase().replaceAll(' ', '-') });
+it.each(['Machines', 'Settings', 'Imports'])('shares one peers and imports read with the sidebar on %s', async name => {
+  const { daemon } = launch('linked', { hash: '#/' + name.toLowerCase().replaceAll(' ', '-') });
   await heading(name);
-  for (const command of ['fleet', 'imports']) expect(daemon.sent(command)).toHaveLength(1);
+  for (const command of ['peers', 'imports']) expect(daemon.sent(command)).toHaveLength(1);
 });
 
 it('finishes a slow status read and queues one more during a stream of events', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon } = launch('standalone', { setup: d => {
+  const { daemon } = launch('alone', { setup: d => {
     d.override('status', () => new Promise(resolve => setTimeout(() => resolve(d.status), 1000)));
   } });
   for (let i = 0; i < 6; i++) {
@@ -313,14 +305,4 @@ it('finishes a slow status read and queues one more during a stream of events', 
   }
   expect(daemon.sent('status')).toHaveLength(2);
   expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeTruthy();
-});
-
-it('takes a revoked Machine straight to the join code, also from Settings itself', async () => {
-  const { user } = launch('revoked');
-  await heading('Library');
-  await user.click(await screen.findByRole('button', { name: 'Rejoin in Settings' }));
-  await heading('Settings');
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Join code')));
-  await user.click(screen.getByRole('button', { name: 'Enter join code' }));
-  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Join code')));
 });

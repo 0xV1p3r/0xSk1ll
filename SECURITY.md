@@ -13,16 +13,22 @@ Only the latest release gets fixes.
 
 ## The trust model in brief
 
-- A `fleet` Machine token or the admin token can create join codes, change
-  Assignments, undo Assignment log entries, prune orphan toggles, and remove
-  Machines across the Fleet. A `self` Machine token can only change its own
-  Assignment, undo log entries affecting itself, prune its own orphan
-  toggles, and remove itself. Creating join codes requires `fleet` scope
-  or the admin token.
-- Both Machine scopes can read fleet state and push changes to the shared
-  Baseline. Give a join code only to a Machine you trust with that access.
-- The server speaks plain HTTP. Put a TLS proxy in front of it whenever
-  machines reach it over a network you don't trust.
+- Skills and Rules are instructions for your agents, and a Skill can hold
+  scripts they run. Whoever can commit to your skills repo can change what
+  your agents do: every linked Machine, and anyone who can push to a Git
+  backup you pull from. Link only Machines you trust that far.
+- A link needs SSH access and the user's approval on both Machines. The
+  daemon refuses hosts missing from `known_hosts`. The protocol exchanges
+  commits, status and, where the target Machine allows it, Assignment
+  changes. It can't run a command, read a file or show a Draft's contents or
+  Recovery. The SSH key itself can do whatever your account allows, unless
+  you [restrict it to `sk1ll peer serve`](docs/machines.md#restrict-the-ssh-key).
+  Tailscale SSH ignores that restriction: see
+  [On a tailnet](docs/machines.md#on-a-tailnet).
+- Ending a link stops the exchange, not SSH access. Remove the key from
+  `authorized_keys` yourself.
+- The Git backup is reached with your own Git credentials, which sk1ll
+  doesn't store. The remote's host can read everything you push.
 - The daemon's local API is a Unix socket only its user can open.
 - Imported skills are content written by their authors and run by your
   agents. Review an import (`sk1ll diff`) before you commit it.

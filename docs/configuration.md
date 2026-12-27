@@ -31,7 +31,7 @@ enabled = true
 skills = "~/.gemini/skills"   # gemini's skills directory; without it gemini gets its instructions only
 ```
 
-First-run setup (the GUI wizard, `sk1ll setup`, joining a fleet without a repo, or `sk1ll init` on a machine without a `machine.toml`) offers the opt-in presets it finds, and the config directories [found in the environment](#found-in-the-environment), as on and writes these lines for the ones you keep. Setup skips any candidate whose destinations overlap an enabled harness or the skills repo and reports the overlap. `sk1ll init` on a machine that already has a `machine.toml` adds nothing. Anywhere else, an opt-in preset found on the machine is listed as available: `sk1ll harnesses` mentions it on stderr, and `sk1ll harnesses --all` and Settings list it with **Enable**. `sk1ll harnesses enable <name>` writes the lines above after the usual preview; for gemini, it adds the skills directory unless the entry sets `skills` already (`skills = ""` keeps gemini to its instructions).
+First-run setup (the GUI wizard, `sk1ll setup`, or `sk1ll init` or `sk1ll clone` on a Machine without a `machine.toml`) offers the opt-in presets it finds, and the config directories [found in the environment](#found-in-the-environment), as on and writes these lines for the ones you keep. Setup skips any candidate whose destinations overlap an enabled harness or the skills repo and reports the overlap. `sk1ll init` on a machine that already has a `machine.toml` adds nothing. Anywhere else, an opt-in preset found on the machine is listed as available: `sk1ll harnesses` mentions it on stderr, and `sk1ll harnesses --all` and Settings list it with **Enable**. `sk1ll harnesses enable <name>` writes the lines above after the usual preview; for gemini, it adds the skills directory unless the entry sets `skills` already (`skills = ""` keeps gemini to its instructions).
 
 The presets of 0.1.0 (`claude`, `codex`, `opencode`, and `gemini`'s instructions) are still included whenever their directory exists.
 
@@ -65,7 +65,7 @@ The harness's **kind** is the preset it is, or is an instance of. A Rule with `h
 
 The `sk1ll` command and the app read `CLAUDE_CONFIG_DIR` (for `claude`), `CODEX_HOME` (`codex`) and `COPILOT_HOME` (`copilot`) from their own environment and pass them to the daemon (or the engine a command runs), which works out the candidates. A `~` in a value is the command's or the app's home, which they expand before sending; the daemon ignores a value that isn't then an absolute path without `..`, and writes the directory as that absolute path, also inside its own home: a `~/` would follow the home of whichever daemon reads `machine.toml` later. Only a `~/` you type yourself (`sk1ll harnesses add --home`, the app's **Config folder** field) is kept as `~/`, meaning the daemon's home. The daemon doesn't read them from its own environment: as a user service it rarely has your shell's variables. A variable naming a directory that is not the preset's own home, nor the `home` of a harness that is on or in `machine.toml`, is a candidate instance. Its name is the directory's, without leading dots, lowercased, with other characters than letters, digits, `-` and `_` as `-`, at most 64 (`~/.claude_2` is `claude_2`, `~/.Claude Work` is `claude-work`). If that is empty, a preset's name or taken, it is `<preset>-2`, `<preset>-3` and so on. The same rule suggests the name of a folder you add in Settings with **Add another config folder**.
 
-- First-run setup (as for [opt-in presets](#opt-in-presets)) offers each candidate as on and writes `preset` and `home` for the ones you keep. A candidate is shown with what it overlaps and isn't offered when it overlaps what a change can't: a harness that is on, a built-in preset that comes on by itself once its directory exists, the skills repo, or a candidate offered before it. Only the ones you kept are added, as they were shown: one that wasn't offered stays out even if a later choice (turning off what it overlapped) makes it eligible. Only the kept ones are checked against each other, so one you declined never makes one you kept overlap it. One that setup can't add after all (it now overlaps a harness you turned on, it is found in another directory, or its name was taken meanwhile) is reported with why, and the others are still added. While a Harness rename is pending, nothing is added: finish the rename first. `sk1ll init` and `sk1ll join`, which ask nothing, add every candidate that overlaps nothing. `sk1ll setup` on an existing repo asks too, with the answer off by default.
+- First-run setup (as for [opt-in presets](#opt-in-presets)) offers each candidate as on and writes `preset` and `home` for the ones you keep. A candidate is shown with what it overlaps and isn't offered when it overlaps what a change can't: a harness that is on, a built-in preset that comes on by itself once its directory exists, the skills repo, or a candidate offered before it. Only the ones you kept are added, as they were shown: one that wasn't offered stays out even if a later choice (turning off what it overlapped) makes it eligible. Only the kept ones are checked against each other, so one you declined never makes one you kept overlap it. One that setup can't add after all (it now overlaps a harness you turned on, it is found in another directory, or its name was taken meanwhile) is reported with why, and the others are still added. While a Harness rename is pending, nothing is added: finish the rename first. `sk1ll init` and `sk1ll clone`, which ask nothing, add every candidate that overlaps nothing. `sk1ll setup` on an existing repo asks too, with the answer off by default.
 - Anywhere else a candidate is only listed: `sk1ll harnesses` mentions it on stderr, and `sk1ll harnesses --all` and Settings → Harnesses list it, with **Enable** in Settings. `sk1ll harnesses enable <name>` (or **Enable**) adds it, as `sk1ll harnesses add <name> --preset <preset> --home <dir>` would, after the usual preview.
 
 ```sh
@@ -75,13 +75,13 @@ CLAUDE_CONFIG_DIR=~/.claude_2 sk1ll harnesses enable claude_2
 
 The app sees the environment it was started with, which for a desktop launcher is the session's, not your shell's. sk1ll never globs for directories such as `~/.claude*`: add any other directory with `sk1ll harnesses add`.
 
-A new instance starts as any new Harness does: everything off on a joined Machine. To start it with what the preset's Harness has, copy that Assignment as you add it:
+A new instance starts as any new Harness does, with everything on. To start it with what the preset's Harness has instead, copy that Assignment as you add it:
 
 ```sh
 sk1ll harnesses add claude_2 --preset claude --home ~/.claude_2 --copy-assignment-from claude
 ```
 
-The preview says so, and its sync plan already uses the copy. `claude_2` gets `claude`'s Assignment, both defaults and every toggle, before `machine.toml` changes, so the first sync places what `claude` has on and nothing else. A Harness that `claude` copies from but that is off, and so was never reported to the Server, copies as everything off, in the preview too. Only a Harness that isn't synced into yet (a new one, or one that is off) takes a copy with its change: the copy would otherwise sync at its old paths first. To change a Harness that is on, make the change, then copy with `sk1ll assign`. On a joined Machine the copy is made at the Server, which needs a connection; offline the change is refused, so add the Harness without the flag and copy later. If the copy fails, `machine.toml` stays as it was. `machine.toml` also stays as it was if this Machine can't store the copy the Server confirmed, since the first sync would then plan without it: the error says the Server kept it. If `machine.toml` changed since the preview, the copy stands and the error says so: preview again. To copy again later, or onto a Harness that exists, run `sk1ll assign claude_2 --copy-from claude`. In Settings, **Add another config folder** on a preset's row does the same, copying by default when the preset is on.
+The preview says so, and its sync plan already uses the copy. `claude_2` gets `claude`'s Assignment, both defaults and every toggle, before `machine.toml` changes, so the first sync places what `claude` has on and nothing else. Only a Harness that isn't synced into yet (a new one, or one that is off) takes a copy with its change: the copy would otherwise sync at its old paths first. To change a Harness that is on, make the change, then copy with `sk1ll assign`. If the copy fails, `machine.toml` stays as it was. If `machine.toml` changed since the preview, the copy stands and the error says so: preview again. To copy again later, or onto a Harness that exists, run `sk1ll assign claude_2 --copy-from claude`. In Settings, **Add another config folder** on a preset's row does the same, copying by default when the preset is on.
 
 ## machine.toml
 
@@ -110,9 +110,9 @@ A custom harness name uses lowercase letters, digits, `-` and `_`. Paths are abs
 
 ### Desktop notifications
 
-The Daemon shows desktop notifications when a pull becomes Blocked, Conflicts
-increase, the Machine is revoked, authentication is rejected for two minutes,
-or Import checks report new failures. The Daemon runs independently of the desktop app.
+The Daemon shows desktop notifications when a newer commit leaves the Machine
+Blocked, histories went apart, Conflicts increase, or Import checks report new
+failures. The Daemon runs independently of the desktop app.
 Repeated alerts of the same kind wait ten minutes unless the affected list
 grows. The Daemon keeps notification history next to its state file.
 
@@ -161,11 +161,11 @@ sk1ll harnesses disable kiro --take-out   # nothing is left behind
 
 Harness-wide changes set both defaults and every stored toggle. Items without a toggle inherit the resulting default.
 
-In Settings, the preview of a disable or remove that would leave content behind offers **Take out and turn off** (or **Take out and remove**), which does the same, and **Leave in place**. A joined machine writes the Assignment to the Server first.
+In Settings, the preview of a disable or remove that would leave content behind offers **Take out and turn off** (or **Take out and remove**), which does the same, and **Leave in place**.
 
-The change is then applied and the harnesses synced. It goes through the daemon when one manages the repo, else through the engine the command runs. The CLI asks for confirmation on a terminal. Pass `--yes` in scripts. Turning a Harness back on restores its toggles. Renaming a Harness moves both defaults and its toggles to the new name. Renaming a preset disables the original preset and makes the new Harness an instance of it with the same settings, so it keeps its kind. A joined machine reports its new set of harnesses to the server with its next status.
+The change is then applied and the harnesses synced. It goes through the daemon when one manages the repo, else through the engine the command runs. The CLI asks for confirmation on a terminal. Pass `--yes` in scripts. Turning a Harness back on restores its toggles. Renaming a Harness moves both defaults and its toggles to the new name. Renaming a preset disables the original preset and makes the new Harness an instance of it with the same settings, so it keeps its kind.
 
-A Harness rename records an intent before changing `machine.toml`. If the command loses its connection, the Daemon retries the move before reporting its Harnesses. You can also repeat the same rename. In standalone mode, the next sync finishes a pending rename using the local Assignment. Use `--replace` if the destination already has an Assignment you want to replace. The command lists Rules that still name the old Harness in `harnesses:`, unless they name its kind too. Update those Rules separately to route them to the new Harness.
+A Harness rename records an intent before changing `machine.toml`. If the command stops part-way, the next sync finishes the rename. You can also repeat the same rename. Use `--replace` if the destination already has an Assignment you want to replace. The command lists Rules that still name the old Harness in `harnesses:`, unless they name its kind too. Update those Rules separately to route them to the new Harness.
 
 Apply checks that `machine.toml` still matches the file, bytes and permissions seen at preview. If the check fails, preview again before applying. **Open configuration** in Settings works even if the file contains invalid TOML. If the file is missing, it creates it with mode 0600. sk1ll writes the new text to a temporary file only it created, next to the file (a symlinked `machine.toml` stays a link, and its target gets the new text), with the file's permissions (0600 for a new file) and, where allowed, its owner and group, then renames it into place. ACLs and extended attributes are not kept. A save that lands in the instant between that last check and the rename is lost; see [Known limitations](known-limitations.md).
 
@@ -220,11 +220,11 @@ A `block` mixes several rules, so it can't be adopted. Move that edit into `inst
 
 `adopt` also takes an unmanaged skill, one that sits in a harness's skills directory without sk1ll tracking it. sk1ll copies it to `personal/<name>/` as a draft. Identical copies in other harnesses are adopted at the same time and explicitly enabled there. Copies with different content stay unmanaged. Sync moves the original copies into recovery (see [known limitations](known-limitations.md)), and other harnesses follow their default for new skills.
 
-`adopt` refuses a name that already exists in the repo. The exception is an identical personal copy, so you can retry an interrupted adopt. On a joined machine, adopt needs a running daemon connected to the server. The [Skills API](skills-api.md#adopt-and-fork) describes the exact sequence.
+`adopt` refuses a name that already exists in the repo. The exception is an identical personal copy, so you can retry an interrupted adopt. The [Skills API](skills-api.md#adopt-and-fork) describes the exact sequence.
 
 ## Assignment
 
-Assignment decides which skills and rules each harness gets. Standalone items start enabled. A joined Machine without a copied Assignment starts with both defaults off. A harness you enable later starts the same way: everything enabled on a standalone Machine, everything off on a joined one, where the server gives it an all-off column. A joined Machine places nothing in it until you turn its items on.
+Assignment decides which skills and rules each harness gets. Everything starts enabled, also in a harness you enable later. A repo that came from a clone or another Machine places nothing until you have reviewed which harnesses are on (`sk1ll harnesses confirm`, `sk1ll setup` or the app).
 
 ```sh
 sk1ll assign claude skill pdf off           # one toggle
@@ -234,11 +234,11 @@ sk1ll assign codex --default-rules on       # default for new rules
 
 Changing a default first records every existing item's current value as an explicit toggle, so existing items keep their state.
 
-`sk1ll assign <harness> --copy-from <other>` gives a Harness exactly what another Harness of the same Machine has: both defaults and every explicit toggle, replacing its own, without recording anything for items that follow a default. Add `--machine <id>` for another fleet Machine's Harnesses. `sk1ll harnesses add --copy-assignment-from` does it for a Harness as it is added (see [Several config directories of one tool](#several-config-directories-of-one-tool)). To copy between Machines, use `sk1ll fleet copy-assignment`.
+`sk1ll assign <harness> --copy-from <other>` gives a Harness exactly what another Harness of the same Machine has: both defaults and every explicit toggle, replacing its own, without recording anything for items that follow a default. Add `--from <machine>` to copy a linked Machine's Harness, and `--machine <machine>` to change one there. `sk1ll harnesses add --copy-assignment-from` does it for a Harness as it is added (see [Several config directories of one tool](#several-config-directories-of-one-tool)).
 
-Item toggles use Item IDs. `sk1ll assign` resolves the name in the local repo and fails if there is no such item. A rename preserves the Item ID and keeps the Assignment across the Fleet. Deleting an item and creating it again gives it a new ID, so it follows the defaults. That holds for an item re-created by hand too: Item IDs are never derived from names, so the Daemon or the next mutating command writes it a fresh one. Until an item has an Item ID it has no toggle and follows the defaults. Changing a default records every item's value by Item ID, so it is refused while a pending Pull leaves an item without one.
+Item toggles use Item IDs. `sk1ll assign` resolves the name in the local repo and fails if there is no such item. A rename preserves the Item ID and keeps the Assignment on every Machine. Deleting an item and creating it again gives it a new ID, so it follows the defaults. That holds for an item re-created by hand too: Item IDs are never derived from names, so the Daemon or the next mutating command writes it a fresh one. Until an item has an Item ID it has no toggle and follows the defaults. Changing a default records every item's value by Item ID, so it is refused while a pending Pull leaves an item without one.
 
-An `assignment.json` file has this shape. The keys under `skills` and `rules` are Item IDs. Imports use the `skills` map. `new_harnesses_default` is what a harness without an entry gets: everything enabled (`true`, the default when it's missing) or everything off (`false`, as on every joined Machine).
+An `assignment.json` file has this shape. The keys under `skills` and `rules` are Item IDs. Imports use the `skills` map. `new_harnesses_default` is what a harness without an entry gets: everything enabled (`true`, the default when it's missing) or everything off (`false`).
 
 ```json
 {
@@ -254,6 +254,15 @@ An `assignment.json` file has this shape. The keys under `skills` and `rules` ar
 }
 ```
 
-A standalone machine keeps assignment in `~/.local/state/sk1ll/assignment.json` (override with `--assignment` or `SK1LL_ASSIGNMENT`). The daemon watches this file and applies changes from either the GUI or CLI. Standalone Machines have no Assignment log. The desktop Assignment matrix offers revision-guarded Undo for bulk changes. [ADR 0004](adr/0004-standalone-assignment-is-machine-local.md) records this choice. A joined machine sends every change to the server, which keeps a log with per-entry undo. [ADR 0001](adr/0001-assignment-is-server-state.md) explains why assignment isn't stored in the repo.
+The file is `~/.local/state/sk1ll/assignment.json` (override with `--assignment` or `SK1LL_ASSIGNMENT`). It never enters the repo, and this Machine is the only one that decides it ([ADR 0004](adr/0004-assignment-is-machine-local.md)). The daemon watches it and applies hand edits as well as changes from the app and the CLI. A toggle whose Item ID no item has is inert and stays, so an item that comes back finds its toggle again. The app's Assignment matrix offers Undo for the latest change while the Assignment is still what that change left. Linked Machines can see the Assignment, and change it only [if you let them](machines.md#change-another-machines-assignment).
 
-Join codes expire after `SK1LL_SERVER_JOIN_CODE_TTL` (default `24h`), using the server duration syntax.
+## Backup
+
+`[backup]` in `machine.toml` has one key, which `sk1ll backup auto on` sets:
+
+```toml
+[backup]
+automatic = true   # push every commit in the background; default: false
+```
+
+The backup itself is the skills repo's `origin` remote. See [Back up to a Git remote](machines.md#back-up-to-a-git-remote).
