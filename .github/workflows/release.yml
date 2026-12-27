@@ -1,9 +1,9 @@
 name: Release
 
 # Push a tag like v0.1.0. This builds the Linux archives and the .deb, then
-# opens a draft GitHub release to review and publish. Publishing it builds the
-# server image (server-image.yml) and, for a stable tag, offers the .deb to the
-# app's updater: latest.json is its manifest, at releases/latest.
+# opens a draft GitHub release to review and publish. Publishing it
+# offers the .deb of a stable tag to the app's updater: latest.json is its
+# manifest, at releases/latest.
 #
 # The build jobs never see the updater signing key. The sign job, in the
 # `release` environment (v* tags only, approved by hand), signs the finished
@@ -74,7 +74,7 @@ jobs:
         run: |
           export SK1LL_COMMIT="${SK1LL_COMMIT::10}"
           (cd crates/sk1ll-gui/ui && pnpm install --frozen-lockfile)
-          cargo build --release --locked -p sk1ll-cli -p sk1ll-server
+          cargo build --release --locked -p sk1ll-cli
           # The .deb ships the CLI next to the app, so the app starts a daemon of its own version.
           mkdir -p crates/sk1ll-gui/src-tauri/binaries
           cp target/release/sk1ll crates/sk1ll-gui/src-tauri/binaries/sk1ll-x86_64-unknown-linux-gnu
@@ -82,7 +82,7 @@ jobs:
           (cd crates/sk1ll-gui/ui && pnpm tauri build --config src-tauri/tauri.release.conf.json \
             --config '{"bundle":{"createUpdaterArtifacts":false}}')
       - name: Package
-        run: scripts/package-release.sh x86_64 target/release/sk1ll target/release/sk1ll-server target/release/sk1ll-gui
+        run: scripts/package-release.sh x86_64 target/release/sk1ll target/release/sk1ll-gui
       - name: Add the .deb
         run: cp target/release/bundle/deb/*.deb dist/
       - uses: actions/upload-artifact@v7.0.2
@@ -92,7 +92,7 @@ jobs:
           if-no-files-found: error
 
   linux-aarch64:
-    # CLI and server only. Needs GitHub's arm64 Linux runners on this plan.
+    # CLI only. Needs GitHub's arm64 Linux runners on this plan.
     needs: verify
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
@@ -107,9 +107,9 @@ jobs:
           SK1LL_COMMIT: ${{ github.sha }}
         run: |
           export SK1LL_COMMIT="${SK1LL_COMMIT::10}"
-          cargo build --release --locked -p sk1ll-cli -p sk1ll-server
+          cargo build --release --locked -p sk1ll-cli
       - name: Package
-        run: scripts/package-release.sh aarch64 target/release/sk1ll target/release/sk1ll-server
+        run: scripts/package-release.sh aarch64 target/release/sk1ll
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: linux-aarch64

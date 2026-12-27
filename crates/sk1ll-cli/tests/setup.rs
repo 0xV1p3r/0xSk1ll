@@ -8,9 +8,9 @@ use std::{
     process::{Output, Stdio},
 };
 
-use sk1ll_testkit::{Harness, Home, Machine, outcome, server::Server, text, write};
+use sk1ll_testkit::{Harness, Home, outcome, text, write};
 
-use common::{BIN, join_fleet, run, runtime};
+use common::{BIN, path, run, with_pdf};
 
 struct Setup {
     home: Home,
@@ -53,7 +53,6 @@ impl Setup {
             .arg(root.join("daemon.json"))
             .arg("--daemon-socket")
             .arg(root.join("absent.sock"))
-            .env_remove("SK1LL_SERVER_ADMIN_TOKEN")
             .arg("setup")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -66,9 +65,9 @@ impl Setup {
 }
 
 #[test]
-fn setup_creates_a_standalone_repo_with_the_chosen_harnesses() {
+fn setup_creates_a_repo_with_the_chosen_harnesses() {
     let fixture = Setup::new();
-    // Only this machine, keep `a`, drop `b`.
+    // A new repo, keep `a`, drop `b`.
     let out = fixture.setup("1\n\nn\n");
     let stdout = String::from_utf8_lossy(&out.stdout);
     assert!(out.status.success(), "{stdout}{}", String::from_utf8_lossy(&out.stderr));
@@ -91,7 +90,7 @@ fn setup_creates_a_standalone_repo_with_the_chosen_harnesses() {
     let again = fixture.setup("\ny\n");
     let stdout = String::from_utf8_lossy(&again.stdout);
     assert!(again.status.success(), "{stdout}{}", String::from_utf8_lossy(&again.stderr));
-    assert!(stdout.contains("Using the skills repo at") && !stdout.contains("How will this machine"), "{stdout}");
+    assert!(stdout.contains("Using the skills repo at") && !stdout.contains("Where does this machine"), "{stdout}");
     assert!(stdout.contains("Sync b (") && stdout.contains("custom daemon socket"), "{stdout}");
     let machine = sk1ll_core::MachineConfig::load(&fixture.home.path().join("machine.toml")).unwrap();
     assert_ne!(machine.harnesses["b"].enabled, Some(false));
@@ -228,32 +227,23 @@ fn setup_reports_a_kept_config_directory_it_skipped() {
 }
 
 #[test]
-fn setup_validates_answers_and_explains_first_machine_deployment() {
-    for (answers, code, prompts, error) in [
-        ("4\n1\nmaybe\n", 1, &["enter 1, 2 or 3", "answer y or n"][..], "setup needs answers on standard input"),
-        (
-            "2\n\n\nftp://x\nhttp://127.0.0.1:1\n\n",
-            1,
-            &["must start with http:// or https://"],
-            "join code is required",
-        ),
-        (
-            "3\n\n\n",
-            1,
-            &["Join as the first machine", "deployment section in docs/fleet.md"],
-            "setup needs answers on standard input",
-        ),
+fn setup_validates_answers() {
+    for (answers, prompts, error) in [
+        ("4\n1\nmaybe\n", &["enter 1, 2 or 3", "answer y or n"][..], "setup needs answers on standard input"),
+        ("2\n\n", &["Git URL"], "Git URL is required"),
+        ("2\n/nonexistent/backup.git\n", &["Git URL"], "/nonexistent/backup.git"),
+        ("3\n", &["custom daemon socket"], "needs the daemon"),
     ] {
         let fixture = Setup::new();
         let output = fixture.setup(answers);
-        assert_eq!(output.status.code(), Some(code), "{}", text(&output));
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output));
         let stdout = String::from_utf8(output.stdout).unwrap();
         for expected in prompts {
             assert!(stdout.contains(expected), "{stdout}");
         }
         let stderr = String::from_utf8(output.stderr).unwrap();
         assert!(stderr.contains(error), "{stderr}");
-        assert!(!fixture.home.path().join("repo").exists());
+        assert!(!fixture.home.path().join("repo/.git").exists());
     }
 }
 
@@ -280,32 +270,25 @@ fn setup_prints_a_shell_command_that_accepts_spaces_and_apostrophes() {
     assert!(!root.join("a/pdf").exists(), "the printed command previews only");
 }
 
+/// From a Git remote, the harnesses are chosen before anything goes into
+/// one; declined, that waits, and setup picks it up again.
 #[test]
-fn setup_turns_on_existing_fleet_items_and_defaults_for_new_items() {
-    runtime().block_on(async {
-        let server = Server::start().await;
-        let bootstrap = Machine::new();
-        join_fleet(&bootstrap, &server, "first", None);
-        run(&bootstrap, &["new", "skill", "pdf"]).unwrap();
-        run(&bootstrap, &["new", "rule", "git"]).unwrap();
-        run(&bootstrap, &["commit", "--all", "--push"]).unwrap();
+fn setup_takes_the_repo_from_a_git_remote_and_reviews_the_harnesses() {
+    let source = with_pdf();
+    let bare = source.root().join("backup.git");
+    sk1ll_testkit::git::init_bare(&bare);
+    run(&source, &["commit", "--all"]).unwrap();
+    run(&source, &["backup", "set", path(&bare)]).unwrap();
+    run(&source, &["push"]).unwrap();
 
-        let fixture = Setup::new();
-        let code = server.join_code().await;
-        let output = fixture.setup(&format!("2\n\n\n{}\n{code}\n\n\n\n", server.url()));
-        let stdout = outcome(output).unwrap();
-        assert!(stdout.contains("turned on everything for box"), "{stdout}");
-
-        let snapshot: sk1ll_proto::AssignmentSnapshot = server.get("/machines/box/assignment").await;
-        let repo = sk1ll_core::Repo::open(fixture.home.path().join("repo")).unwrap();
-        let pdf = repo.skills().unwrap().pop().unwrap().id.unwrap();
-        let git = repo.rules().unwrap().pop().unwrap().id.unwrap();
-        for harness in ["a", "b"] {
-            let assignment = snapshot.assignment.harness(harness);
-            assert!(assignment.new_skills_default && assignment.new_rules_default);
-            assert!(snapshot.assignment.skill_enabled(harness, &pdf));
-            assert!(snapshot.assignment.rule_enabled(harness, &git));
-            assert!(fixture.home.path().join(harness).join("pdf/SKILL.md").is_file());
-        }
-    });
+    let fixture = Setup::new();
+    let placed = |harness: &str| fixture.home.path().join(harness).join("pdf/SKILL.md").is_file();
+    // Keep `a`, drop `b`, and not yet.
+    let out = outcome(fixture.setup(&format!("2\n{}\n\nn\nn\n", bare.display()))).unwrap();
+    assert!(out.contains("Put 1 skill and 0 rules into these harnesses now?"), "{out}");
+    assert!(out.contains("until you run `sk1ll harnesses confirm`") && !out.contains("backup set"), "{out}");
+    assert!(!placed("a") && !placed("b"));
+    let out = outcome(fixture.setup("\n\n\n")).unwrap();
+    assert!(out.contains("Using the skills repo at") && out.contains("[Y/n]"), "{out}");
+    assert!(placed("a") && !placed("b"), "{out}");
 }

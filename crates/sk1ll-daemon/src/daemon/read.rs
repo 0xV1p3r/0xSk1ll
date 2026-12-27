@@ -16,7 +16,7 @@ impl Daemon {
         let repo = Repo::open_git_only(self.repo_root())?;
         let draft = repo.draft()?;
         let items = items.iter().map(|i| ItemRef::resolve(i, &draft)).collect::<Result<Vec<_>, _>>()?;
-        let message = default_commit_message(&items, self.ident.machine_id());
+        let message = default_commit_message(&items, &self.machine_id);
         Ok(CommitMessage { items, message })
     }
 
@@ -103,7 +103,7 @@ impl Daemon {
         let baseline_ids = claims_at(baseline.as_deref(), &baseline_paths);
         let head_ids = if head == baseline { baseline_ids.clone() } else { claims_at(head.as_deref(), &head_paths) };
         // Malformed metadata and duplicate Item IDs (until `repair-ids`) are
-        // errors here. The report to the server stays partial instead.
+        // errors here. The Machine's report stays partial instead.
         sk1ll_core::content::item_ids_on_disk(root)?;
         let on_disk: BTreeMap<_, _> = sk1ll_core::item_id::working_inventory(root).items.into_iter().collect();
         for item in on_disk.keys() {
@@ -189,14 +189,9 @@ impl Daemon {
         let conflicts = (|| -> Result<Vec<_>> {
             let mut views = Vec::new();
             // A pending pull's tree is partial: the reconcile plans nothing then either.
-            if !pending && !self.view().revoked {
+            if !pending {
                 let repo = Repo::open(root)?;
-                let (harnesses, assignment) = match self.preview_inputs() {
-                    Ok(inputs) => inputs,
-                    // Waiting for the server's Assignment: the harnesses are left alone.
-                    Err(Error::Conflict(_)) if self.applied().is_none() => Default::default(),
-                    Err(e) => return Err(e),
-                };
+                let (harnesses, assignment) = self.preview_inputs()?;
                 let actions = sync::plan(&repo, &harnesses, &assignment, PlanOptions::default())?;
                 views.extend(actions.iter().filter(|a| a.kind == ActionKind::Conflict).map(conflict_view));
             }
@@ -260,14 +255,7 @@ impl Daemon {
         let repo = Repo::open(self.repo_root())?;
         let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
         let baseline = plumbing::baseline(repo.root())?;
-        let snapshot = self.applied();
-        let assignment = snapshot.as_ref().map(|s| s.assignment.clone()).unwrap_or_default();
-        let mut entries = sk1ll_core::content::list(&repo, &harnesses, &assignment, baseline.as_deref())?;
-        if snapshot.is_none() {
-            for entry in &mut entries {
-                entry.enabled_harnesses.clear();
-            }
-        }
+        let entries = sk1ll_core::content::list(&repo, &harnesses, &self.applied().assignment, baseline.as_deref())?;
         Ok(entries)
     }
 
@@ -368,9 +356,7 @@ impl Daemon {
             }
             _ => {
                 let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
-                let assignment =
-                    &snapshot.as_ref().ok_or_else(|| Error::Conflict("Awaiting Assignment".into()))?.assignment;
-                let files = sync::render_instructions(&repo, &harnesses, assignment, &view.harness)?;
+                let files = sync::render_instructions(&repo, &harnesses, &snapshot.assignment, &view.harness)?;
                 std::fs::write(&right, files.into_iter().map(|f| f.content).collect::<Vec<_>>().join("\n"))
                     .map_err(anyhow::Error::from)?;
             }

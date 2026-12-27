@@ -18,12 +18,12 @@ sk1ll-proto = { path = "../sk1ll-proto" }
 anyhow.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde_json.workspace = true
+tempfile.workspace = true
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "net", "time"] }
 
 [dev-dependencies]
-sk1ll-testkit = { workspace = true, features = ["server"] }
-tempfile.workspace = true
+sk1ll-testkit = { workspace = true, features = ["daemon"] }
 axum = "0.8"
-libc = "0.2"

@@ -13,15 +13,15 @@ body:
     id: version
     attributes:
       label: Version
-      description: The output of `sk1ll --version` (and `sk1ll-server --version` for fleet issues)
-      placeholder: sk1ll 0.5.0 (1a2b3c4d5e)
+      description: The output of `sk1ll --version`, on each Machine if several are involved
+      placeholder: sk1ll 0.5.1 (1a2b3c4d5e)
     validations:
       required: true
   - type: dropdown
     id: mode
     attributes:
-      label: Mode
-      options: [Standalone, Fleet]
+      label: Setup
+      options: [One Machine, One Machine with a backup, Linked Machines, Linked Machines with a backup]
     validations:
       required: true
   - type: input
@@ -36,5 +36,5 @@ body:
       label: Logs
       description: >
         `journalctl --user -u sk1ll-daemon` (or ~/.cache/sk1ll/daemon.log), with RUST_LOG=debug if you can
-        reproduce it. Remove tokens and join codes first.
+        reproduce it. Remove anything private first.
       render: text

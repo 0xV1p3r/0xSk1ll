@@ -1,0 +1,1219 @@
+{
+  "add_peer_request": {
+    "destination": "dev@laptop",
+    "machine": "m-laptop"
+  },
+  "assignment_snapshot": {
+    "harnesses": {
+      "claude": {
+        "new_rules_default": false,
+        "new_skills_default": true,
+        "rules": {
+          "01J0STYLE": true
+        },
+        "skills": {
+          "01J0DEPLOY": false
+        }
+      }
+    },
+    "new_harnesses_default": true,
+    "revision": 42
+  },
+  "check_step": {
+    "daemon": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "daemon"
+    },
+    "host": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "host"
+    },
+    "login": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "login"
+    },
+    "machine": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "machine"
+    },
+    "program": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "program"
+    },
+    "protocol": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "protocol"
+    },
+    "reach": {
+      "lasting": false,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "reach"
+    },
+    "repo": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "repo"
+    }
+  },
+  "key_setup": {
+    "asked": [
+      "dev@laptop's password: "
+    ],
+    "checked": {
+      "found": {
+        "brings_repo": false,
+        "linked": false,
+        "machine": {
+          "id": "m-laptop",
+          "name": "laptop"
+        },
+        "takes_repo": true,
+        "version": "0.5.0"
+      },
+      "host_key": {
+        "fingerprint": "SHA256:0f1e",
+        "host": "laptop (192.0.2.7)",
+        "kind": "ED25519",
+        "known_as": [
+          "laptop.lan"
+        ]
+      },
+      "offers_key": true,
+      "problem": {
+        "lasting": true,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "login"
+      }
+    },
+    "line": "command=\"...\",restrict ssh-ed25519 AAAA sk1ll@workstation",
+    "problem": "Permission denied (password)."
+  },
+  "link_state": {
+    "connected": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    },
+    "declined": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "declined",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    },
+    "offline": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "offline",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    },
+    "removed": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "removed",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    },
+    "waiting": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "waiting",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    }
+  },
+  "peer_check": {
+    "found": {
+      "brings_repo": false,
+      "linked": false,
+      "machine": {
+        "id": "m-laptop",
+        "name": "laptop"
+      },
+      "takes_repo": true,
+      "version": "0.5.0"
+    },
+    "host_key": {
+      "fingerprint": "SHA256:0f1e",
+      "host": "laptop (192.0.2.7)",
+      "kind": "ED25519",
+      "known_as": [
+        "laptop.lan"
+      ]
+    },
+    "offers_key": true,
+    "problem": {
+      "lasting": true,
+      "message": "ssh: connect to host laptop: No route to host",
+      "step": "login"
+    }
+  },
+  "peer_sync": {
+    "ahead": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "ahead"
+    },
+    "behind": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "behind"
+    },
+    "diverged": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "diverged"
+    },
+    "same": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "same"
+    },
+    "unknown": {
+      "assignment": {
+        "harnesses": {
+          "claude": {
+            "new_rules_default": false,
+            "new_skills_default": true,
+            "rules": {
+              "01J0STYLE": true
+            },
+            "skills": {
+              "01J0DEPLOY": false
+            }
+          }
+        },
+        "new_harnesses_default": true,
+        "revision": 42
+      },
+      "code": "482 913",
+      "destinations": [
+        {
+          "destination": "dev@laptop",
+          "in_use": false,
+          "own_key": true,
+          "problem": {
+            "lasting": false,
+            "message": "ssh: connect to host laptop: No route to host",
+            "step": "reach"
+          }
+        }
+      ],
+      "id": "m-laptop",
+      "last_contact": 1760000000,
+      "link": "connected",
+      "manageable": true,
+      "may_manage": true,
+      "name": "laptop",
+      "problem": {
+        "lasting": false,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "reach"
+      },
+      "report": {
+        "baseline": "9f3c2a17d4e1",
+        "behind": true,
+        "blocked": true,
+        "clashes": [
+          "skill:deploy"
+        ],
+        "conflicts": [
+          {
+            "harness": "codex",
+            "item": "skill:code-review"
+          }
+        ],
+        "diverged": true,
+        "drafts": [
+          "skill:release-notes",
+          "rule:style"
+        ],
+        "harnesses": [
+          {
+            "kind": "claude",
+            "name": "claude"
+          },
+          {
+            "kind": "claude",
+            "name": "claude_2"
+          },
+          {
+            "kind": null,
+            "name": "agents"
+          }
+        ],
+        "inventory_complete": false,
+        "inventory_error": "could not read ~/.codex/skills",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          }
+        ],
+        "push_refused": "the backup refused the push",
+        "unpushed": [
+          "skill:release-notes"
+        ]
+      },
+      "sync": "unknown"
+    }
+  },
+  "peers_view": {
+    "machine": {
+      "id": "m-workstation",
+      "name": "workstation"
+    },
+    "peers": [
+      {
+        "assignment": {
+          "harnesses": {
+            "claude": {
+              "new_rules_default": false,
+              "new_skills_default": true,
+              "rules": {
+                "01J0STYLE": true
+              },
+              "skills": {
+                "01J0DEPLOY": false
+              }
+            }
+          },
+          "new_harnesses_default": true,
+          "revision": 42
+        },
+        "code": "482 913",
+        "destinations": [
+          {
+            "destination": "dev@laptop",
+            "in_use": false,
+            "own_key": true,
+            "problem": {
+              "lasting": false,
+              "message": "ssh: connect to host laptop: No route to host",
+              "step": "reach"
+            }
+          }
+        ],
+        "id": "m-laptop",
+        "last_contact": 1760000000,
+        "link": "offline",
+        "manageable": true,
+        "may_manage": true,
+        "name": "laptop",
+        "problem": {
+          "lasting": false,
+          "message": "ssh: connect to host laptop: No route to host",
+          "step": "reach"
+        },
+        "report": {
+          "baseline": "9f3c2a17d4e1",
+          "behind": true,
+          "blocked": true,
+          "clashes": [
+            "skill:deploy"
+          ],
+          "conflicts": [
+            {
+              "harness": "codex",
+              "item": "skill:code-review"
+            }
+          ],
+          "diverged": true,
+          "drafts": [
+            "skill:release-notes",
+            "rule:style"
+          ],
+          "harnesses": [
+            {
+              "kind": "claude",
+              "name": "claude"
+            },
+            {
+              "kind": "claude",
+              "name": "claude_2"
+            },
+            {
+              "kind": null,
+              "name": "agents"
+            }
+          ],
+          "inventory_complete": false,
+          "inventory_error": "could not read ~/.codex/skills",
+          "items": [
+            {
+              "id": "01J0DEPLOY",
+              "item": "skill:deploy"
+            }
+          ],
+          "push_refused": "the backup refused the push",
+          "unpushed": [
+            "skill:release-notes"
+          ]
+        },
+        "sync": "behind"
+      },
+      {
+        "destinations": [],
+        "id": "m-laptop",
+        "link": "waiting",
+        "manageable": false,
+        "may_manage": false,
+        "name": "laptop",
+        "sync": "unknown"
+      }
+    ],
+    "requests": [
+      {
+        "at": 1760000000,
+        "brings_repo": false,
+        "code": "482 913",
+        "id": "sha256:0f1e",
+        "machine": {
+          "id": "m-laptop",
+          "name": "laptop"
+        }
+      }
+    ]
+  },
+  "set_up_key_request": {
+    "answers": [
+      {
+        "answer": "secret",
+        "question": "dev@laptop's password: "
+      }
+    ],
+    "destination": "dev@laptop"
+  },
+  "tailnet_view": {
+    "down": {
+      "machines": [
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "peer": "m-laptop",
+          "tailscale_ssh": false
+        },
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "tailscale_ssh": false
+        }
+      ],
+      "state": "down"
+    },
+    "missing": {
+      "machines": [
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "peer": "m-laptop",
+          "tailscale_ssh": false
+        },
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "tailscale_ssh": false
+        }
+      ],
+      "state": "missing"
+    },
+    "up": {
+      "machines": [
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "peer": "m-laptop",
+          "tailscale_ssh": false
+        },
+        {
+          "destination": "laptop.tail1234.ts.net",
+          "name": "laptop",
+          "online": true,
+          "tailscale_ssh": false
+        }
+      ],
+      "state": "up"
+    }
+  },
+  "toggle_kind": {
+    "new_rules_default": {
+      "enabled": false,
+      "harness": "claude",
+      "kind": "new_rules_default"
+    },
+    "new_skills_default": {
+      "enabled": false,
+      "harness": "claude",
+      "kind": "new_skills_default"
+    },
+    "rule": {
+      "enabled": null,
+      "harness": "claude",
+      "item_id": "01J0DEPLOY",
+      "kind": "rule",
+      "name": "deploy"
+    },
+    "skill": {
+      "enabled": true,
+      "harness": "claude",
+      "item_id": "01J0DEPLOY",
+      "kind": "skill",
+      "name": "deploy"
+    }
+  },
+  "trust_host_request": {
+    "destination": "dev@laptop",
+    "fingerprint": "SHA256:0f1e"
+  }
+}

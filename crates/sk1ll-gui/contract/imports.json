@@ -50,12 +50,6 @@
         "state": "modified"
       }
     ],
-    "skipped": [
-      {
-        "name": "private",
-        "reason": "not allowed by the Server"
-      }
-    ],
     "updates": [
       {
         "locked": "4e5f6a7b8c9d",

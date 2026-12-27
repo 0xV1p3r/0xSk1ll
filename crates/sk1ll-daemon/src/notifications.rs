@@ -3,14 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sk1ll_core::machine::MachineConfig;
 use tokio::sync::watch;
 
 use crate::daemon::Daemon;
-use crate::local_api::{Connection, StatusView};
 use crate::state::write_private;
 
 type Items = BTreeSet<String>;
@@ -18,9 +17,8 @@ type Items = BTreeSet<String>;
 #[derive(Debug, Clone, Copy, Ord, PartialOrd, Eq, PartialEq, Serialize, Deserialize)]
 enum Kind {
     Blocked,
+    Diverged,
     Conflict,
-    Revoked,
-    AuthRejected,
     Imports,
 }
 
@@ -28,9 +26,8 @@ impl Kind {
     fn title(self) -> &'static str {
         match self {
             Self::Blocked => "Baseline pull blocked",
+            Self::Diverged => "Histories went apart",
             Self::Conflict => "New harness Conflicts",
-            Self::Revoked => "Machine removed from the Fleet",
-            Self::AuthRejected => "Server authentication rejected",
             Self::Imports => "Import checks failed",
         }
     }
@@ -113,7 +110,6 @@ pub(crate) async fn run(d: Arc<Daemon>) {
         let path = d.cfg.notifications_path();
         let mut history = load(&path);
         let mut status = d.subscribe_view();
-        let mut rejected_since = None;
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tokio::select! {
@@ -122,7 +118,6 @@ pub(crate) async fn run(d: Arc<Daemon>) {
                 _ = failures.changed() => {}
             }
             let view = status.borrow_and_update().clone();
-            let auth = auth_items(&view, &mut rejected_since, Instant::now());
             if !enabled(&d) {
                 continue;
             }
@@ -140,14 +135,13 @@ pub(crate) async fn run(d: Arc<Daemon>) {
                 // The daemon remembers Blocked across restarts, so even its
                 // first report says whether the Machine is.
                 (Kind::Blocked, Some(blocked)),
+                (Kind::Diverged, Some(view.divergences.iter().map(|d| d.name.clone()).collect())),
                 (
                     Kind::Conflict,
-                    (view.repo_ready && !view.awaiting_assignment && !view.revoked).then(|| {
+                    view.repo_ready.then(|| {
                         view.report.conflicts.iter().map(|c| format!("{} in {}", c.item, c.harness)).collect()
                     }),
                 ),
-                (Kind::Revoked, Some(if view.revoked { machine() } else { Items::new() })),
-                (Kind::AuthRejected, auth),
                 (Kind::Imports, import_failures),
             ];
             let mut changed = false;
@@ -171,17 +165,6 @@ pub(crate) async fn run(d: Arc<Daemon>) {
     });
 }
 
-fn auth_items(view: &StatusView, since: &mut Option<Instant>, now: Instant) -> Option<Items> {
-    if view.connection == Connection::AuthRejected {
-        let started = *since.get_or_insert(now);
-        return (now.duration_since(started) >= Duration::from_secs(120))
-            .then(|| Items::from([view.machine_id.clone()]));
-    }
-    *since = None;
-    // Preserve history when the daemon has yet to authenticate after a restart.
-    matches!(view.connection, Connection::Connected | Connection::Standalone | Connection::Revoked).then(Items::new)
-}
-
 async fn poll_imports(d: &Arc<Daemon>, failures: watch::Sender<Option<Items>>) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -190,23 +173,14 @@ async fn poll_imports(d: &Arc<Daemon>, failures: watch::Sender<Option<Items>>) {
     loop {
         tick.tick().await;
         let view = d.view();
-        if !enabled(d) || view.revoked || !view.repo_ready {
+        if !enabled(d) || !view.repo_ready {
             continue;
         }
-        let result = if !d.remote.checks_imports()
-            && last_local.is_none_or(|last| last.elapsed() >= Duration::from_secs(3600))
-        {
+        let due = last_local.is_none_or(|last| last.elapsed() >= Duration::from_secs(3600));
+        if due {
             last_local = Some(tokio::time::Instant::now());
-            d.local_imports(true).await
-        } else {
-            d.local_imports(false).await
-        };
-        let result = match result {
-            Ok(imports) if !imports.imports.is_empty() && view.connection == Connection::Connected => {
-                Ok(crate::api::import_checks(d, imports).await)
-            }
-            other => other,
-        };
+        }
+        let result = d.local_imports(due).await;
         match result {
             Ok(view) if view.imports.is_empty() || (view.checked_at.is_some() && view.checked_at >= checked_at) => {
                 checked_at = if view.imports.is_empty() { None } else { view.checked_at };

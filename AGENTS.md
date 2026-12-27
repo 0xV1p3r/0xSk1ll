@@ -10,10 +10,10 @@ Run `just` to list them. `just setup` prepares a fresh worktree.
 |---|---|
 | `just check` | Version agreement, UI `tsc` + eslint, fmt, clippy `--all-features -D warnings`, failpoints kept out of normal builds |
 | `just test` | UI flow tests, then the whole Rust suite with HOME pointed at an empty dir. It fails if any test writes there |
-| `just test-fleet` | A real server and two daemons, end to end |
+| `just test-machines` | Two linked daemons and an optional backup, end to end |
 | `just verify` | Everything in CI's `check` job |
 | `just visual` | Screenshots of every `?mock=` scenario in light and dark mode, saved to `target/shots/` |
-| `just dev` | An isolated dev fleet you can poke at by hand |
+| `just dev` | Two isolated, linked Machines you can poke at by hand |
 
 Run `just verify` before you say a change is done. For GUI changes, also run `just visual` and look at the screenshots of the scenarios you touched.
 

@@ -9,18 +9,13 @@
 //! ([`Access::ReadOnly`], a CLI preview) changes nothing at all.
 //!
 //! No network I/O happens with the engine mutex held. An operation that
-//! talks to the server runs in steps: it checks and takes what it will send
-//! under the mutex, releases it for the network (git's clone, fetch and push
-//! through [`Daemon::network`], Assignment writes over the server session),
-//! then takes it again to apply the result, re-checking what the result
-//! depends on: an Assignment revision applied meanwhile wins over an older
-//! confirmation, a pull moves onto whatever was fetched last, an Adopt whose
-//! item changed meanwhile is a conflict, and a daemon that stopped managing
-//! meanwhile applies nothing. What every such step checks first is one token,
-//! the [`World`] it started in: still managing the same registration, and
-//! for what changes the harnesses, no Pull pending. Its lifecycle
-//! ([`Lifecycle`]) has a mutex of its own, so the session can mark it
-//! connected or offline at any time.
+//! talks to a remote runs in steps: it checks and takes what it will send
+//! under the mutex, releases it for the network (git's fetch and push
+//! through [`Daemon::network`]), then takes it again to apply the result,
+//! re-checking what the result depends on: a pull moves onto whatever was
+//! fetched last, and a repo that was replaced meanwhile has nothing applied
+//! to it. What every such step checks first is one token, the [`World`] it
+//! started in: still the same repo.
 //!
 //! Everything that brings the harnesses and the report in line with the repo
 //! is one reconcile over fingerprinted Inputs ([`reconcile`]): it plans and
@@ -50,9 +45,8 @@
 //!   operation makes the client ask again, and a read that failed while an
 //!   operation was running is retried before it is reported as a failure.
 //!
-//! What the outside sees ([`StatusView`]) lives in a `watch` channel: the server
-//! session sends a status whenever its report changes, and the local API and
-//! its event stream read from it. Its lifecycle fields are derived from the
+//! What the outside sees ([`StatusView`]) lives in a `watch` channel, which the
+//! local API and its event stream read from. Its lifecycle fields are derived from the
 //! [`Lifecycle`] whenever it is published ([`Daemon::publish`]).
 
 use std::path::{Path, PathBuf};
@@ -62,13 +56,14 @@ use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 use anyhow::Context;
 use sk1ll_core::{Assignment, EngineLock, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentSnapshot, MachineReport};
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 use crate::error::{Error, Result};
-use crate::lifecycle::Lifecycle;
-pub(crate) use crate::lifecycle::Link;
-use crate::local_api::{Connection, DaemonMode, Event, StatusView};
-use crate::state::{self, DaemonState, PullRecord};
+use crate::lifecycle::{Lifecycle, Standing};
+use crate::local_api::{Event, StatusView};
+use crate::peers::Peers;
+use crate::state::{self, PullRecord, RepoIdentity};
+use crate::store::AssignmentStore;
 use crate::watch::WatchRoot;
 use crate::{Config, MachineLock};
 
@@ -79,7 +74,8 @@ mod explain;
 mod harness_rename;
 mod harnesses;
 mod import;
-mod membership;
+mod incoming;
+mod peers;
 mod placement;
 mod pull;
 mod read;
@@ -87,7 +83,7 @@ mod reconcile;
 mod snapshot;
 mod views;
 
-pub(crate) use harness_rename::rename_write;
+pub(crate) use pull::{back_up_automatically, now};
 pub(crate) use reconcile::{RACY_WINDOW, run as reconcile_loop};
 pub(crate) use snapshot::Snapshot;
 use {placement::*, reconcile::*, views::*};
@@ -97,9 +93,9 @@ const BLOCK_NAME: &str = "instructions";
 
 /// What an operation that releases the engine mutex for the network checks
 /// again once it holds it again ([`Daemon::world`], [`Daemon::same_world`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct World {
-    epoch: u64,
+    repo: Option<RepoIdentity>,
 }
 
 /// What an engine may change, and how long it holds the [`MachineLock`].
@@ -107,8 +103,7 @@ pub(crate) enum Access {
     /// The daemon: holds the lock for its life and works in the background.
     Daemon(MachineLock),
     /// A command's engine in the CLI ([`crate::local`]): holds the lock for
-    /// the command, runs nothing in the background and connects to the
-    /// server only for a request that needs the session.
+    /// the command and runs nothing in the background.
     OnDemand(MachineLock),
     /// A command that only reads (a preview): holds no lock and changes
     /// nothing, not even what a reconcile would bring in line. Every engine
@@ -116,57 +111,17 @@ pub(crate) enum Access {
     ReadOnly,
 }
 
-/// Process identity. Standalone has no server credentials or fleet state.
-#[derive(Clone)]
-pub(crate) enum Mode {
-    Joined(DaemonState),
-    Standalone { machine_id: String, repo: PathBuf },
-}
-
-impl Mode {
-    pub(crate) fn machine_id(&self) -> &str {
-        match self {
-            Self::Joined(s) => &s.machine_id,
-            Self::Standalone { machine_id, .. } => machine_id,
-        }
-    }
-
-    pub(crate) fn repo(&self) -> &Path {
-        match self {
-            Self::Joined(s) => &s.repo,
-            Self::Standalone { repo, .. } => repo,
-        }
-    }
-
-    pub(crate) fn joined(&self) -> Result<&DaemonState> {
-        match self {
-            Self::Joined(s) => Ok(s),
-            Self::Standalone { .. } => {
-                Err(Error::Conflict("This Machine is standalone; join a Fleet to use this".into()))
-            }
-        }
-    }
-}
-
 pub(crate) struct Daemon {
     pub(crate) cfg: Config,
-    /// Fixed for the life of the process: machine id, server URL and token. A
-    /// rejoin restarts the process (see [`Daemon::rejoin`]). Its `revoked`
-    /// and record are as of startup; [`Daemon::lifecycle`] owns them.
-    pub(crate) ident: Mode,
-    /// Where the Assignment lives: the server, or the machine-local file.
-    pub(crate) store: Box<dyn crate::store::AssignmentStore>,
-    /// What the repo fetches from and pushes to: the server, or its origin.
-    pub(crate) remote: Box<dyn crate::remote::Remote>,
-    /// An engine in a CLI process ([`crate::local`]): it connects to the
-    /// server only when a request needs the session, and runs nothing in
-    /// the background.
-    on_demand: bool,
+    pub(crate) machine_id: String,
+    /// The skills repo: fixed for the life of the process.
+    repo: PathBuf,
+    pub(crate) store: AssignmentStore,
+    /// The Machines linked to this one.
+    pub(crate) peers: Peers,
     /// Held for the engine's life; `None` for a read-only one, which may
     /// change nothing (see [`Access`]).
     machine_lock: Option<MachineLock>,
-    /// Started the server session for a request (see [`Daemon::on_demand`]).
-    pub(crate) session_started: std::sync::Once,
     engine: Mutex<Engine>,
     /// What the daemon is doing. Never held across network I/O; the lock
     /// order is the engine mutex, then this, then the view.
@@ -174,30 +129,25 @@ pub(crate) struct Daemon {
     /// What the last reconcile failed at, to take back from the status once
     /// one is clean. Locked briefly, after any of the others.
     sync_error: Mutex<Option<String>>,
-    /// One git network operation on the repo at a time (clone, fetch, push):
+    /// One git network operation on the repo at a time (fetch, push):
     /// they run without the engine mutex, and git refuses concurrent ref
     /// updates.
     net: Arc<tokio::sync::Mutex<()>>,
-    /// One Assignment write at a time, from its checks to applying the
-    /// server's confirmation, as when the engine mutex covered all of it.
-    assignment_writes: tokio::sync::Mutex<()>,
+    /// One exchange with a linked Machine at a time, apart from `net`: a
+    /// backup that hangs never holds up a peer.
+    peer_net: Arc<tokio::sync::Mutex<()>>,
     /// One change to `machine.toml`'s harnesses at a time. A take-out holds
-    /// it from its preview check to the change, across its Assignment
-    /// write; taken before [`Daemon::assignment_writes`] where both are.
+    /// it from its preview check to the change, across its Assignment write.
     pub(crate) harness_changes: tokio::sync::Mutex<()>,
-    /// The applied assignment. `None` when it was lost (or never stored):
-    /// harnesses are left alone until the server sends one. Replaced only
-    /// with the engine mutex held ([`Daemon::apply_assignment`]); read by
-    /// anyone, readers without the engine mutex included.
-    applied: RwLock<Option<Arc<AssignmentSnapshot>>>,
+    /// The applied assignment. Replaced only with the engine mutex held
+    /// ([`Daemon::install_assignment`]); read by anyone, readers without the
+    /// engine mutex included.
+    applied: RwLock<Arc<AssignmentSnapshot>>,
     /// The readers' view of the last reconcile (see [`snapshot`]).
     snapshot: watch::Sender<Arc<Snapshot>>,
     view: watch::Sender<StatusView>,
     events: broadcast::Sender<Event>,
-    pub(crate) assignment_session: watch::Sender<Option<mpsc::Sender<crate::server::SessionWrite>>>,
-    pub(crate) restart_assignment_session: Notify,
     pub(crate) roots: watch::Sender<Vec<WatchRoot>>,
-    pub(crate) http: reqwest::Client,
     /// Wakes the background reconcile ([`reconcile::run`]).
     wakeups: Notify,
     /// The hashes of trees planning found unchanged (see [`HashCache`]).
@@ -209,7 +159,7 @@ pub(crate) struct Daemon {
 
 /// Mutable state, only touched with the engine mutex held.
 pub(crate) struct Engine {
-    /// Core's engine lock on the repo, held from startup (or from the clone).
+    /// Core's engine lock on the repo, held from startup (or from init).
     lock: Option<EngineLock>,
     /// The Inputs last reconciled successfully (see [`reconcile`]); `None`
     /// when the last reconcile failed, reported errors, or none ran yet, so
@@ -231,48 +181,26 @@ impl Daemon {
     pub(crate) async fn start(cfg: Config, patience: std::time::Duration) -> anyhow::Result<Arc<Self>> {
         use anyhow::Context;
         let machine = MachineLock::wait(&cfg, patience).await.context("not starting")?;
-        let state = DaemonState::load(&cfg.state)?;
-        Self::for_machine(cfg, state, Access::Daemon(machine), reconcile::RACY_WINDOW)
+        Self::for_machine(cfg, Access::Daemon(machine), reconcile::RACY_WINDOW)
     }
 
-    /// The engine for `cfg`'s Machine: joined if `state` says so. The
-    /// caller took the machine lock `access` carries before it read `state`.
-    /// `racy`: how long an Input must have been left alone to be recorded
+    /// The engine for `cfg`'s Machine. The caller took the machine lock
+    /// `access` carries before it read anything of the Machine. `racy`: how
+    /// long an Input must have been left alone to be recorded
     /// ([`reconcile::RACY_WINDOW`], unless a test says otherwise).
-    pub(crate) fn for_machine(
-        cfg: Config,
-        state: Option<DaemonState>,
-        access: Access,
-        racy: std::time::Duration,
-    ) -> anyhow::Result<Arc<Self>> {
-        let mode = match state {
-            Some(state) => Mode::Joined(state),
-            None => {
-                let machine = MachineConfig::load(&cfg.machine_config)?;
-                let repo = crate::locate_repo(cfg.repo.as_deref(), false)?;
-                Mode::Standalone { machine_id: machine.id, repo }
-            }
+    pub(crate) fn for_machine(cfg: Config, access: Access, racy: std::time::Duration) -> anyhow::Result<Arc<Self>> {
+        let machine_lock = match access {
+            Access::Daemon(lock) | Access::OnDemand(lock) => Some(lock),
+            Access::ReadOnly => None,
         };
-        Self::with_mode(cfg, mode, access, racy)
-    }
-
-    fn with_mode(cfg: Config, state: Mode, access: Access, racy: std::time::Duration) -> anyhow::Result<Arc<Self>> {
-        let (on_demand, machine_lock) = match access {
-            Access::Daemon(lock) => (false, Some(lock)),
-            Access::OnDemand(lock) => (true, Some(lock)),
-            Access::ReadOnly => (true, None),
-        };
-        let standalone = matches!(state, Mode::Standalone { .. });
-        let lifecycle = match &state {
-            Mode::Joined(s) => Lifecycle::joined(s.revoked, s.record.clone()),
-            Mode::Standalone { repo, .. } => {
-                let path = state::standalone_record_path(&cfg.state);
-                Lifecycle::standalone(state::load_record(&path, repo).unwrap_or_else(|e| {
-                    tracing::warn!("{e:#}; starting without a remembered Baseline");
-                    PullRecord::default()
-                }))
-            }
-        };
+        let machine_id = MachineConfig::load(&cfg.machine_config)?.id;
+        let repo = crate::locate_repo(cfg.repo.as_deref(), false)?;
+        let record = state::load_record(&cfg.state, &repo).unwrap_or_else(|e| {
+            tracing::warn!("{e:#}; starting without a remembered Baseline");
+            PullRecord::default()
+        });
+        let lifecycle = Lifecycle::new(record, Standing::read(&repo, &cfg.machine_config));
+        let peers = Peers::load(&cfg, machine_lock.is_some())?;
         // An Assignment file where sk1ll 0.3.0 kept it moves before anything
         // reads it. A read-only engine moves nothing: its store reads it there.
         let mut old_assignment = cfg.old_assignment_path();
@@ -280,75 +208,57 @@ impl Daemon {
             && let Some(old) = old_assignment.take()
             && let Err(e) = Assignment::move_from(&old, &cfg.assignment)
         {
-            let e = anyhow::Error::new(e).context(format!(
+            return Err(anyhow::Error::new(e).context(format!(
                 "can't move the Assignment from {} to {}; fix or remove the old file",
                 old.display(),
                 cfg.assignment.display()
-            ));
-            // A joined Machine's file is only a mirror of its snapshot.
-            if standalone {
-                return Err(e);
-            }
-            tracing::warn!("{e:#}");
+            )));
         }
-        let store = crate::store::for_machine(&cfg, state.joined().ok(), old_assignment);
-        let remote = crate::remote::for_machine(state.joined().ok());
+        let store = AssignmentStore::new(&cfg, old_assignment);
         // Only an engine that holds the machine lock records what it loads,
         // and only what changed (see `AssignmentStore::settle`).
         let snapshot = if machine_lock.is_some() { store.settle()? } else { store.load()? };
         let mut view = StatusView {
-            machine_id: state.machine_id().to_string(),
-            server_url: state.joined().ok().map(|s| s.server_url.clone()),
-            mode: if standalone { DaemonMode::Standalone } else { DaemonMode::Joined },
-            has_origin: remote.has_origin(state.repo()),
-            repo_ready: !standalone || state.repo().join(".git").exists(),
-            repo: state.repo().to_path_buf(),
-            headline: sk1ll_proto::MachineStatus::Offline,
-            connection: Connection::Connecting,
+            machine_id: machine_id.clone(),
+            backup: None,
+            divergences: Vec::new(),
+            stopped: None,
+            review_harnesses: sk1ll_core::git::plumbing::needs_harness_review(&repo).unwrap_or(false),
+            repo_ready: repo.join(".git").exists(),
+            repo: repo.clone(),
+            headline: sk1ll_proto::MachineStatus::InSync,
             last_error: None,
-            revoked: false,
-            server_baseline: None,
-            assignment_revision: snapshot.as_ref().map_or(0, |s| s.revision),
+            assignment_revision: snapshot.revision,
             version: sk1ll_core::VERSION.to_string(),
-            protocol: sk1ll_proto::PROTOCOL_VERSION,
-            server: None,
             // Read here too, for an engine that never reconciles (a preview).
-            keep_report: sk1ll_core::Repo::open_git_only(state.repo())
-                .and_then(|repo| repo.peek_keep_report())
-                .unwrap_or_default(),
-            awaiting_assignment: snapshot.is_none(),
-            auth_rejected_since: None,
+            keep_report: Repo::open_git_only(&repo).and_then(|repo| repo.peek_keep_report()).unwrap_or_default(),
             draft_commit_complete: false,
             // Before the first reconcile (a read-only engine never runs
             // one), behind is judged against the Baseline the repo is on.
             report: MachineReport {
-                baseline: sk1ll_core::git::plumbing::baseline(state.repo()).ok().flatten(),
+                baseline: sk1ll_core::git::plumbing::baseline(&repo).ok().flatten(),
                 ..MachineReport::default()
             },
         };
         lifecycle.apply(&mut view);
         Ok(Arc::new(Self {
             cfg,
-            ident: state,
+            machine_id,
+            repo,
             store,
-            remote,
-            on_demand,
+            peers,
             machine_lock,
-            session_started: std::sync::Once::new(),
-            applied: RwLock::new(snapshot.map(Arc::new)),
+            applied: RwLock::new(Arc::new(snapshot)),
             snapshot: watch::channel(Snapshot::initial()).0,
             lifecycle: Mutex::new(lifecycle),
             sync_error: Mutex::default(),
             net: Arc::default(),
-            assignment_writes: tokio::sync::Mutex::new(()),
+            peer_net: Arc::default(),
             harness_changes: tokio::sync::Mutex::new(()),
             engine: Mutex::new(Engine { lock: None, reconciled: None, full_at: None, racy }),
             view: watch::channel(view).0,
             events: broadcast::channel(256).0,
-            assignment_session: watch::channel(None).0,
-            restart_assignment_session: Notify::new(),
             roots: watch::channel(Vec::new()).0,
-            http: crate::server::http_client().build().context("building the HTTP client")?,
             wakeups: Notify::new(),
             hashes: sk1ll_core::hash::HashCache::with_racy_window(racy),
             draft_moved: AtomicBool::new(false),
@@ -356,10 +266,22 @@ impl Daemon {
     }
 
     pub(crate) fn init(&self, eng: &mut Engine) -> Result<()> {
-        if self.idle() || !self.is_standalone() || self.repo_root().join(".git").exists() {
-            return Err(Error::Conflict("Init requires a standalone machine without a repo".into()));
-        }
+        self.require_no_repo()?;
         let root = self.repo_root();
+        std::fs::create_dir_all(root).context("creating repo directory")?;
+        self.adopt_presets()?;
+        Repo::init_committed(root)?;
+        self.lock_repo(eng)?;
+        self.reconcile(eng).map(drop)
+    }
+
+    /// Fails unless a repo can be made or cloned here: nothing that exists
+    /// is ever replaced.
+    pub(crate) fn require_no_repo(&self) -> Result<()> {
+        let root = self.repo_root();
+        if root.join(".git").exists() {
+            return Err(Error::Conflict("this Machine has a skills repo already".into()));
+        }
         if let Ok(meta) = root.symlink_metadata()
             && (!meta.is_dir() || std::fs::read_dir(root).context("reading repo directory")?.next().is_some())
         {
@@ -368,14 +290,15 @@ impl Daemon {
                 root.display()
             )));
         }
-        std::fs::create_dir_all(root).context("creating repo directory")?;
-        // First-run setup ends here: take up the opt-in presets it kept on.
-        for warning in MachineConfig::adopt_detected_presets(&self.cfg.machine_config, root)? {
+        Ok(())
+    }
+
+    /// First-run setup ends here: takes up the opt-in presets it kept on.
+    pub(crate) fn adopt_presets(&self) -> Result<()> {
+        for warning in MachineConfig::adopt_detected_presets(&self.cfg.machine_config, self.repo_root())? {
             tracing::warn!("{warning}");
         }
-        Repo::init_committed(root)?;
-        self.lock_repo(eng)?;
-        self.reconcile(eng).map(drop)
+        Ok(())
     }
 
     /// Runs `f` with the engine on a blocking thread. The engine mutex is
@@ -425,7 +348,7 @@ impl Daemon {
         .map_err(|e| Error::Internal(anyhow::anyhow!("daemon read task failed: {e}")))?
     }
 
-    /// Runs `f`, a git network operation on the repo (clone, fetch, push), on
+    /// Runs `f`, a git network operation on the repo (fetch, push), on
     /// a blocking thread without the engine mutex, one at a time: `f` itself
     /// holds the lock, so a caller that stops waiting doesn't let the next
     /// one in while git still runs.
@@ -434,7 +357,25 @@ impl Daemon {
         T: Send + 'static,
         F: FnOnce(&Daemon) -> Result<T> + Send + 'static,
     {
-        let net = self.net.clone().lock_owned().await;
+        self.serialized(self.net.clone(), f).await
+    }
+
+    /// [`Daemon::network`] for what a linked Machine sent, which touches
+    /// that Machine's ref only.
+    pub(crate) async fn exchange<T, F>(self: &Arc<Self>, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Daemon) -> Result<T> + Send + 'static,
+    {
+        self.serialized(self.peer_net.clone(), f).await
+    }
+
+    async fn serialized<T, F>(self: &Arc<Self>, net: Arc<tokio::sync::Mutex<()>>, f: F) -> Result<T>
+    where
+        T: Send + 'static,
+        F: FnOnce(&Daemon) -> Result<T> + Send + 'static,
+    {
+        let net = net.lock_owned().await;
         let d = self.clone();
         tokio::task::spawn_blocking(move || {
             let _net = net;
@@ -508,19 +449,19 @@ impl Daemon {
     /// (`?fresh=true`): waits for a running engine operation, then
     /// reconciles. Unlike [`Daemon::caught_up`], it may wait.
     pub(crate) async fn fresh(self: &Arc<Self>) -> Result<Arc<Snapshot>> {
-        self.blocking(|d, eng| if d.idle() { Ok(()) } else { d.reconcile(eng).map(drop) }).await?;
+        self.blocking(|d, eng| d.reconcile(eng).map(drop)).await?;
         Ok(self.snapshot())
     }
 
-    /// The applied assignment, if there is one.
-    pub(crate) fn applied(&self) -> Option<Arc<AssignmentSnapshot>> {
+    /// The applied assignment.
+    pub(crate) fn applied(&self) -> Arc<AssignmentSnapshot> {
         self.applied.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// The repo, for readers: the same path as the engine's, which never
     /// changes while the process runs.
-    fn repo_root(&self) -> &Path {
-        self.ident.repo()
+    pub(crate) fn repo_root(&self) -> &Path {
+        &self.repo
     }
 
     pub(crate) fn view(&self) -> StatusView {
@@ -539,39 +480,21 @@ impl Daemon {
         let _ = self.events.send(e);
     }
 
-    pub(crate) fn is_standalone(&self) -> bool {
-        matches!(self.ident, Mode::Standalone { .. })
-    }
-
-    /// An engine in a CLI process ([`crate::local`]), bound to no socket:
-    /// it reaches the server only for the request it serves.
-    pub(crate) fn on_demand(&self) -> bool {
-        self.on_demand
-    }
-
     pub(crate) fn require_repo(&self) -> Result<()> {
-        if self.is_standalone() && !reconcile::repo_present(self.repo_root()) {
+        if !reconcile::repo_present(self.repo_root()) {
             return Err(Self::no_repo());
         }
         Ok(())
     }
 
-    /// Why a standalone daemon without its repo answers nothing about it.
+    /// Why a daemon without its repo answers nothing about it.
     pub(super) fn no_repo() -> Error {
-        Error::Conflict("this machine has no skills repo yet; set this machine up with `sk1ll setup`, or create one with `sk1ll init`".into())
+        Error::Conflict("this machine has no skills repo yet; set this machine up with `sk1ll setup`".into())
     }
 
     /// The current lifecycle.
     pub(crate) fn lifecycle(&self) -> Lifecycle {
         lock(&self.lifecycle).clone()
-    }
-
-    pub(crate) fn is_connected(&self) -> bool {
-        lock(&self.lifecycle).connected()
-    }
-
-    pub(crate) fn is_revoked(&self) -> bool {
-        lock(&self.lifecycle).revoked()
     }
 
     /// Changes the lifecycle (`t`) and the rest of the view (`f`) as one
@@ -586,7 +509,7 @@ impl Daemon {
         let mut lc = lock(&self.lifecycle);
         let before = lc.clone();
         let out = t(&mut lc);
-        let saved = if lc.persisted() != before.persisted() { self.save_lifecycle(&lc) } else { Ok(()) };
+        let saved = if *lc != before { state::save_record(&self.cfg.state, &self.repo, lc.record()) } else { Ok(()) };
         let mut draft_changed = false;
         let changed = self.view.send_if_modified(|v| {
             let old = v.clone();
@@ -595,7 +518,6 @@ impl Daemon {
             draft_changed = old.report.drafts != v.report.drafts;
             *v != old
         });
-        let fleet = before.connected() != lc.connected() || before.revoked() != lc.revoked();
         drop(lc);
         if changed {
             self.event(Event::Status);
@@ -604,32 +526,7 @@ impl Daemon {
             self.draft_moved.store(true, std::sync::atomic::Ordering::SeqCst);
             self.event(Event::Draft);
         }
-        if fleet {
-            self.event(Event::Fleet);
-        }
         (out, saved)
-    }
-
-    /// Writes the lifecycle's persistent part. A halted daemon writes
-    /// nothing: the state file may already hold its next registration.
-    fn save_lifecycle(&self, lc: &Lifecycle) -> anyhow::Result<()> {
-        if lc.halted() {
-            return Ok(());
-        }
-        let (revoked, record) = lc.persisted();
-        match &self.ident {
-            Mode::Joined(s) => DaemonState { revoked, record: record.clone(), ..s.clone() }.save(&self.cfg.state),
-            Mode::Standalone { repo, .. } => {
-                state::save_record(&state::standalone_record_path(&self.cfg.state), repo, record)
-            }
-        }
-    }
-
-    /// A lifecycle transition whose state file failure fails the caller.
-    fn transition<T>(&self, t: impl FnOnce(&mut Lifecycle) -> T) -> Result<T> {
-        let (out, saved) = self.publish(t, |_| {});
-        saved.context("saving the daemon state")?;
-        Ok(out)
     }
 
     /// A lifecycle transition whose state file failure only shows in the
@@ -648,46 +545,6 @@ impl Daemon {
         debug_assert!(saved.is_ok());
     }
 
-    /// The server session's connection changed.
-    /// `false`: the daemon has no connection any more (halted or removed).
-    pub(crate) fn set_link(&self, link: Link) -> bool {
-        self.note(|lc| lc.set_link(link))
-    }
-
-    /// The server answered 401 to the token. That can be a proxy or a server
-    /// misconfiguration as well as a removal while the daemon was away, so the
-    /// machine keeps being managed and the connection is retried; only the
-    /// server's `revoked` message revokes it. After `auth_warn_after`, the status
-    /// says the machine was probably removed.
-    pub(crate) fn set_auth_rejected(&self) {
-        let now = unix_now();
-        let since = std::cell::Cell::new(None);
-        let ((), saved) = self.publish(
-            |lc| since.set(lc.auth_rejected(now)),
-            |v| {
-                let Some(since) = since.get() else { return };
-                let message = if now - since >= self.cfg.auth_warn_after.as_secs() as i64 {
-                    format!(
-                        "the server has rejected this machine's token since {}h ago; it was probably removed from the fleet: \
-                         join again with `sk1ll join <server-url> <join-code>` (still managing the harnesses meanwhile)",
-                        (now - since) / 3600
-                    )
-                } else {
-                    "the server rejected this machine's token (HTTP 401); retrying. If it was removed from the fleet, \
-                     join again with `sk1ll join <server-url> <join-code>`"
-                        .to_string()
-                };
-                if v.last_error.as_deref() != Some(message.as_str()) {
-                    tracing::warn!("{message}");
-                }
-                v.last_error = Some(message);
-            },
-        );
-        if let Err(e) = saved {
-            self.set_error(format!("saving the daemon state: {e:#}"));
-        }
-    }
-
     pub(crate) fn set_error(&self, e: impl ToString) {
         let e = crate::auth::redact(&e.to_string());
         tracing::warn!("{e}");
@@ -703,42 +560,21 @@ impl Daemon {
     // -----------------------------------------------------------------------
     // Engine operations (blocking, with the engine mutex held)
 
-    pub(crate) fn ensure_managed(&self) -> Result<()> {
-        lock(&self.lifecycle).managed().map_err(|why| Error::Conflict(why.into()))?;
-        self.require_repo()
-    }
-
     /// The world an operation that releases the engine mutex starts in,
-    /// taken with the mutex held: managing, and which registration.
+    /// taken with the mutex held: which repo.
     pub(crate) fn world(&self) -> Result<World> {
-        self.ensure_managed()?;
-        Ok(World { epoch: lock(&self.lifecycle).epoch() })
+        self.require_repo()?;
+        Ok(World { repo: RepoIdentity::of(&self.repo) })
     }
 
-    /// With the engine mutex held again: whether the daemon still manages
-    /// the registration it managed when `world` was taken. A removal, a halt
-    /// for a rejoin or a restart since all fail it, so nothing that belonged
-    /// to the old registration is applied to (or saved over) the new one.
-    pub(crate) fn same_world(&self, world: World) -> Result<()> {
-        let lc = lock(&self.lifecycle);
-        lc.managed().map_err(|why| Error::Conflict(why.into()))?;
-        if lc.epoch() != world.epoch {
-            return Err(Error::Conflict("this Machine's registration changed meanwhile; nothing was applied".into()));
+    /// With the engine mutex held again: whether the repo is still the one
+    /// it was when `world` was taken, so nothing meant for one that was
+    /// replaced meanwhile is applied to the next.
+    pub(crate) fn same_world(&self, world: &World) -> Result<()> {
+        if self.world()? != *world {
+            return Err(Error::Conflict("the skills repo was replaced meanwhile; nothing was applied".into()));
         }
-        drop(lc);
-        self.require_repo()
-    }
-
-    /// [`Daemon::same_world`], and no Pull pending: what changes the
-    /// harnesses waits until the pull is finished (core refuses it too).
-    pub(crate) fn same_world_settled(&self, world: World) -> Result<()> {
-        self.same_world(world)?;
-        Ok(Repo::open_git_only(self.repo_root())?.require_no_pending_pull()?)
-    }
-
-    /// Nothing to manage: revoked, or about to restart.
-    fn idle(&self) -> bool {
-        lock(&self.lifecycle).idle()
+        Ok(())
     }
 
     /// Takes the engine lock on the repo if it exists and isn't held yet. Held
@@ -762,27 +598,17 @@ impl Daemon {
         }
     }
 
-    /// At startup: set up the repo if it isn't there yet (the fleet's
-    /// clone, without the engine mutex; it also drops credentials an older
-    /// version left in origin's URL), and bring the harnesses in line.
+    /// At startup: brings the harnesses in line.
     pub(crate) async fn startup(self: &Arc<Self>) -> Result<()> {
-        if self.idle() {
-            return Ok(());
-        }
-        // Git authenticates through the process environment (`prepare_process`).
-        if let Err(e) = self.network(|d| Ok(d.remote.set_up(d.repo_root()))).await? {
-            self.set_error(e);
-        }
         self.blocking(|d, eng| {
             d.lock_repo(eng)?;
+            d.forget_strangers()?;
             d.reconcile(eng).map(drop)
         })
-        .await
+        .await?;
+        self.advance().await;
+        Ok(())
     }
-}
-
-fn unix_now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

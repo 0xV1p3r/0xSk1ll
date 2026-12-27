@@ -1,0 +1,82 @@
+import { useCallback, useState } from 'react';
+import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogExit } from '@/components/ui/dialog';
+import { Field, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { api, errorStatus } from './api';
+import { useMutation, useResource } from './hooks';
+import { itemNames, plural, shortSha, splitItem } from './model';
+import { DiffView, ErrorNotice, KindBadge, Loading, Notice, Pending, Segmented, When } from './shared';
+import { unifiedDiff } from './textDiff';
+import { toast } from './toast';
+import type { CommitInfo, Divergence, Overlap, PullResult, Settlement } from './types';
+
+// A choice belongs to both versions it was made between: when either moves on, it is asked again.
+const keyOf = (overlap: Overlap) => JSON.stringify([overlap.path, overlap.ours, overlap.theirs]);
+const markers = /^(<{7}|>{7}) /m;
+
+function Commits({ title, commits }: { title: string; commits: CommitInfo[] }) {
+  return <section className="min-w-0 rounded-md border"><h3 className="border-b px-3 py-2 text-sm font-medium">{title}</h3>
+    <ul className="divide-y">{commits.map(commit => <li key={commit.id} className="px-3 py-2 text-sm"><p className="[overflow-wrap:anywhere]">{commit.subject}</p>
+      <p className="text-xs text-muted-foreground"><code className="font-mono">{shortSha(commit.id)}</code> · <When seconds={commit.at} focusable={false} />{commit.items.length > 0 && ` · ${itemNames(commit.items)}`}</p></li>)}</ul></section>;
+}
+function Settle({ overlap, theirs, settled, disabled, choose }: { overlap: Overlap; theirs: string; settled?: Settlement; disabled: boolean; choose: (settled: Settlement) => void }) {
+  const { kind, name } = splitItem(overlap.item);
+  const note = overlap.binary ? "Not text, so take one side's file." : overlap.ours === null ? `Deleted on this Machine, changed on ${theirs}.` : overlap.theirs === null ? `Changed on this Machine, deleted on ${theirs}.` : undefined;
+  const id = `merge-${encodeURIComponent(overlap.path)}`;
+  return <li className="flex flex-col gap-2 p-3"><div className="flex flex-wrap items-center gap-2"><span className="font-medium [overflow-wrap:anywhere]">{name}</span><KindBadge kind={kind} />
+    <code className="min-w-0 flex-1 font-mono text-xs [overflow-wrap:anywhere] text-muted-foreground">{overlap.path}</code>
+    <fieldset disabled={disabled}><Segmented label={`Version of ${overlap.path}`} value={settled?.take ?? null} options={[{ value: 'ours', label: 'This Machine' }, { value: 'theirs', label: theirs.charAt(0).toUpperCase() + theirs.slice(1) },
+      ...(overlap.binary ? [] : [{ value: 'content' as const, label: 'Edit' }])]}
+      onChange={take => choose(take === 'content' ? { take, text: overlap.merged ?? overlap.ours ?? overlap.theirs ?? '' } : { take })} /></fieldset></div>
+    {note && <p className="text-sm text-muted-foreground">{note}</p>}
+    {settled?.take === 'content' ? <Field><FieldLabel htmlFor={id}>Merged text</FieldLabel>
+      <Textarea id={id} className="max-h-96 min-h-48 font-mono text-xs" spellCheck={false} disabled={disabled} value={settled.text} aria-invalid={markers.test(settled.text)} onChange={event => choose({ take: 'content', text: event.target.value })} />
+      {markers.test(settled.text) && <p className="text-sm text-warning-foreground">Conflict markers are left in the text.</p>}</Field>
+      : !overlap.binary && <DiffView className="max-h-72" label={`${overlap.path}: this Machine's version against ${theirs}`} diff={unifiedDiff(overlap.path, overlap.ours, overlap.theirs)} />}
+  </li>;
+}
+/** Reviews a history that went apart from this Machine's, and integrates it. */
+export function ResolveDialog({ divergence, name, onClose, changed, reviewDraft }: { divergence: Divergence; name: string; onClose: () => void; changed: () => void; reviewDraft: () => void }) {
+  const load = useCallback(() => api.divergence(divergence.source), [divergence.source]);
+  const preview = useResource(load, divergence.commit), merge = useMutation(changed, 'Not integrated');
+  const [settled, setSettled] = useState<Record<string, Settlement>>({});
+  const [message, setMessage] = useState('');
+  const [moved, setMoved] = useState(false);
+  const { close, ...exit } = useDialogExit(onClose);
+  const data = preview.data;
+  const open = data?.overlaps.filter(overlap => { const choice = settled[keyOf(overlap)]; return !choice || (choice.take === 'content' && markers.test(choice.text)); }).length ?? 0;
+  const finish = (result: PullResult | undefined) => {
+    if (!result) return;
+    if (result.state === 'diverged') { setMoved(true); void preview.refresh(); return; }
+    toast(result.state === 'blocked' ? { title: 'Integrated, but not finished here', description: `${result.items.length ? itemNames(result.items) : 'A file'} changed meanwhile. Settle it in Draft.`, tone: 'warning' }
+      : { title: 'Both sides are one again' });
+    onClose();
+  };
+  return <Dialog {...exit} onOpenChange={next => { if (!next && !merge.pending) close(); }}><DialogContent busy={merge.pending} className="sm:max-w-4xl">
+    <DialogHeader><DialogTitle>Integrate {name}</DialogTitle>
+      <DialogDescription>This Machine and {name} each have commits the other lacks. Integrating makes one commit that has both. Until then each side keeps its own, and nothing is overwritten.</DialogDescription></DialogHeader>
+    <ErrorNotice title="Could not read both sides" error={preview.error} />{preview.loading && !data && <Loading />}
+    {moved && <Notice title="One side moved on" tone="warning">Review it again. Choices for unchanged files are kept.</Notice>}
+    {data && <><div className="grid gap-3 sm:grid-cols-2"><Commits title="Only on this Machine" commits={data.our_commits} /><Commits title={`Only on ${name}`} commits={data.their_commits} /></div>
+      <p className="text-sm">{data.incoming.length ? <>This Machine gets changes to <span className="font-medium">{itemNames(data.incoming)}</span>.</> : 'No item changes on this Machine.'}</p>
+      {data.draft_clashes.length > 0 && <Notice title="Your Draft changes the same items" tone="warning" action={<Button size="sm" variant="outline" onClick={() => { onClose(); reviewDraft(); }}>Review Draft</Button>}>Commit or Restore {itemNames(data.draft_clashes)} first.</Notice>}
+      {data.overlaps.length > 0 && <section><h3 className="mb-2 text-sm font-medium">Changed on both sides</h3><ul aria-label="Files changed on both sides" className="divide-y rounded-md border">
+        {data.overlaps.map(overlap => <Settle key={overlap.path} overlap={overlap} theirs={name} settled={settled[keyOf(overlap)]} disabled={merge.pending} choose={choice => setSettled(previous => ({ ...previous, [keyOf(overlap)]: choice }))} />)}</ul></section>}
+      <Field><FieldLabel htmlFor="merge-message">Message</FieldLabel><Input id="merge-message" value={message} disabled={merge.pending} placeholder="Optional" onChange={event => setMessage(event.target.value)} /></Field></>}
+    <ErrorNotice title="Not integrated" error={merge.error} />
+    <DialogFooter>{open > 0 && <span className="mr-auto self-center text-sm text-muted-foreground" role="status">{plural(open, 'file')} to settle</span>}
+      <Button variant="outline" disabled={merge.pending} onClick={close}>Cancel</Button>
+      <Button disabled={!data || preview.loading || open > 0 || data.draft_clashes.length > 0 || merge.pending} onClick={() => void merge.run(async () => {
+        setMoved(false);
+        try {
+          return await api.resolveDivergence({ ours: data!.ours, theirs: data!.theirs, message: message.trim() || undefined,
+            settled: Object.fromEntries(data!.overlaps.map(overlap => [overlap.path, settled[keyOf(overlap)]])) });
+        } catch (error) {
+          if (errorStatus(error) !== 409) throw error;
+          await preview.refresh(); setMoved(true);
+        }
+      }, finish)}><Pending pending={merge.pending}>Commit both together</Pending></Button></DialogFooter>
+  </DialogContent></Dialog>;
+}

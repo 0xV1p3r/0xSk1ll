@@ -250,10 +250,10 @@ fn an_entry_diffs_against_where_adopt_puts_it() {
 #[cfg(unix)]
 #[test]
 fn pull_entries_are_listed_classified() {
-    use common::{Fleet, item, pull};
+    use common::{Clones, item, pull};
     use sk1ll_core::PullOutcome;
     for case in ["pull", "restore", "restore keeping"] {
-        let f = Fleet::new();
+        let f = Clones::new();
         let b = f.b();
         let dest = f.b.join("instructions/git.md");
         let state = match case {

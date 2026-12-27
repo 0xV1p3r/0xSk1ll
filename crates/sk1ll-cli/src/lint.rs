@@ -6,7 +6,7 @@ use sk1ll_core::ItemRef;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{Finding, LintReport, Severity};
 
-use crate::fleet::Session;
+use crate::session::Session;
 use crate::{answer, plural, terminal_text};
 
 #[derive(clap::Args)]

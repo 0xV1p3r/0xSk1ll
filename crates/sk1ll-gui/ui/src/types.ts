@@ -2,82 +2,123 @@
 // ItemRef and PathBuf serialize as strings; timestamps are Unix seconds.
 export type ItemRef = string;
 export type ItemId = string;
-export type MachineStatus = 'offline' | 'blocked' | 'conflict' | 'behind' | 'drafting' | 'in_sync';
-export type Connection = 'connecting' | 'connected' | 'offline' | 'auth_rejected' | 'incompatible' | 'revoked' | 'standalone';
-// The Server's release and protocol, from the headers of its last handshake response.
-export interface ServerVersion { version: string | null; protocol: number | null }
+export type MachineStatus = 'blocked' | 'diverged' | 'conflict' | 'behind' | 'drafting' | 'in_sync';
 export interface MachineReport {
-  seq: number; items: { item: ItemRef; id: ItemId; placed_in?: string[] }[];
+  items: { item: ItemRef; id: ItemId; placed_in?: string[] }[];
   inventory_complete?: boolean; inventory_error?: string;
   baseline: string | null; drafts: ItemRef[]; unpushed: ItemRef[];
   // `kind`: the preset a Harness is, or is an instance of (`claude` for a second Claude Code config directory); null for a custom one.
   conflicts: { item: ItemRef; harness: string }[]; harnesses: { name: string; kind: string | null }[];
-  blocked: boolean; clashes: ItemRef[]; behind: boolean;
+  blocked: boolean; clashes: ItemRef[]; behind: boolean; diverged: boolean;
+  // An update stopped half-way: the items it waits for, if known.
+  pull_pending?: ItemRef[];
   push_refused?: string;
 }
+// Where commits come from besides this Machine: `backup`, or a linked Machine's identity.
+export type Source = string;
 export interface StatusView {
-  mode: 'joined' | 'standalone'; has_origin: boolean; repo_ready: boolean;
-  machine_id: string; server_url: string | null; repo: string; headline: MachineStatus; connection: Connection;
-  last_error: string | null; revoked: boolean; server_baseline: string | null; assignment_revision: number;
-  awaiting_assignment: boolean; auth_rejected_since: number | null; report: MachineReport;
-  draft_commit_complete: boolean;
+  machine_id: string; repo_ready: boolean; repo: string; headline: MachineStatus;
+  // The optional Git backup.
+  backup: BackupView | null;
+  // Histories that went apart from this Machine's.
+  divergences?: Divergence[];
+  // The update this Machine is Blocked on, or has yet to finish. `source` null: a merge made here.
+  stopped?: { source: Source | null; commit: string };
+  // The repo came from elsewhere: nothing goes into a Harness until the user confirms which ones.
+  review_harnesses?: boolean;
+  last_error: string | null; assignment_revision: number; report: MachineReport; draft_commit_complete: boolean;
   version?: string;
-  // The Daemon's protocol version, and what the Server last said about its versions.
-  protocol?: number; server?: ServerVersion | null;
   // What interrupted keeps left in recovery, until each version is adopted or discarded.
   keep_report?: Unkept[];
 }
+export interface Divergence { source: Source; name: string; commit: string }
+// `ahead`: it has newer commits to pull; `unrelated`: it holds another repo; `refused`: it refused this Machine's commits for good.
+export type BackupState = 'current' | 'pending' | 'ahead' | 'diverged' | 'unrelated' | 'refused';
+// `confirmed`: the newest commit of this Machine the backup is known to have, and when it had it.
+export interface BackupView { url: string; automatic: boolean; state: BackupState; confirmed?: { commit: string; at: number }; error?: string }
+export type BackupChange = { do: 'set'; url: string } | { do: 'remove' } | { do: 'automatic'; enabled: boolean };
 // A kept version still in recovery (`entry`, its recovery id), or a note (`entry` null).
 export interface Unkept { item: ItemRef; entry: string | null; error: string }
-// What a Machine may manage, from its join code.
-export type Scope = 'fleet' | 'self';
-// `registration`: random and new for every join (two joins can share a `joined_at` second).
-export interface MachineRow {
-  id: string; status: MachineStatus; connected: boolean; joined_at: number; last_seen: number | null;
-  report: MachineReport | null; scope?: Scope; registration?: string | null;
+export interface MachineName { id: string; name: string }
+// `declined`, `removed`: the other user's answer. Nothing is sent until this one asks again.
+export type LinkState = 'connected' | 'offline' | 'waiting' | 'declined' | 'removed';
+// What has to work to connect, in the order it is found out: a failure at one says that those before it passed.
+export type CheckStep = 'reach' | 'host' | 'login' | 'program' | 'protocol' | 'daemon' | 'machine' | 'repo';
+// `lasting`: it takes a user to fix, so it is tried again only now and then.
+export interface PeerProblem { step: CheckStep; message: string; lasting: boolean }
+// Where the commit it last said it applied stands against this Machine's. `unknown`: that commit isn't here.
+export type PeerSync = 'same' | 'behind' | 'ahead' | 'diverged' | 'unknown';
+// One way to reach a linked Machine over SSH. `own_key`: with the key dedicated to sk1ll. `problem`: why the last try there failed, also while another is in use.
+export interface PeerDestination { destination: string; in_use: boolean; own_key: boolean; problem?: PeerProblem }
+// A linked Machine. Unless it is connected, its report and Assignment are as of `last_contact`.
+export interface PeerView extends MachineName {
+  // Where this Machine reaches it, the preferred first; empty if it connects here.
+  destinations: PeerDestination[];
+  link: LinkState;
+  // While it has yet to agree: the code its user sees too.
+  code?: string;
+  problem?: PeerProblem; last_contact?: number;
+  // `may_manage`: it may change this Machine's Assignment; `manageable`: this Machine may change its.
+  may_manage: boolean; manageable: boolean;
+  sync: PeerSync; report?: MachineReport; assignment?: AssignmentSnapshot;
 }
-export interface FleetView { baseline: string | null; machines: MachineRow[] }
+// `id` names this very request: an answer to it answers no other.
+export interface PeerRequest { id: string; machine: MachineName; code: string; at: number; brings_repo: boolean }
+export interface PeersView { machine: MachineName; peers: PeerView[]; requests: PeerRequest[] }
+// The key of a host SSH has never seen. `known_as`: other hosts it already trusts with this very key.
+export interface HostKey { host: string; kind: string; fingerprint: string; known_as: string[] }
+export interface TrustHostRequest { destination: string; fingerprint: string }
+// `asked`: what SSH asks, in its words; an answer to one can be enough. `line`: what to add to authorized_keys by hand.
+export interface KeySetup { checked?: PeerCheck; asked: string[]; problem?: string; line?: string }
+export interface SetUpKeyRequest { destination: string; answers: { question: string; answer: string }[] }
+// Where connecting stopped, or who answers. `offers_key`: the key dedicated to sk1ll could be set up there. With `host_key`, trusting that key goes on.
+export interface PeerCheck { problem?: PeerProblem; host_key?: HostKey; offers_key: boolean; found?: FoundMachine }
+// `brings_repo`: this Machine has no repo and gets its; `takes_repo`: the other way round.
+// `linked`: it is linked or asked already, and adding it adds the destination.
+export interface FoundMachine { machine: MachineName; version: string; brings_repo: boolean; takes_repo: boolean; linked: boolean }
+// What Tailscale here knows. `missing`: it isn't installed; `down`: it isn't connected.
+export type TailnetState = 'missing' | 'down' | 'up';
+// `peer`: the linked Machine it is.
+export interface TailnetMachine { name: string; destination: string; online: boolean; tailscale_ssh: boolean; peer?: string }
+export interface TailnetView { state: TailnetState; machines: TailnetMachine[] }
+export interface AddPeerRequest { destination: string; machine: string }
 export interface HarnessAssignment {
   new_skills_default: boolean; new_rules_default: boolean;
   skills: Record<string, boolean>; rules: Record<string, boolean>;
 }
-// `new_harnesses_default`: what a Harness without an entry has, everything on (standalone) or off (a Fleet).
+// `new_harnesses_default`: what a Harness without an entry has.
 export interface Assignment { harnesses: Record<string, HarnessAssignment>; new_harnesses_default: boolean }
 export type ToggleKind = 'skill' | 'rule' | 'new_skills_default' | 'new_rules_default';
 export interface ToggleChange { harness: string; kind: ToggleKind; item_id?: ItemId; name?: string; enabled: boolean | null }
-// `expected`: apply only to this revision (and registration, when given), else HTTP 409 and nothing changes.
-export interface Expected { revision: number; registration?: string | null }
-export interface AssignmentChanges { changes: ToggleChange[]; expected?: Expected | null }
-// `registration` comes with a Server's GET of one Machine's Assignment.
-export interface AssignmentSnapshot extends Assignment { revision: number; registration?: string | null }
-// `registration`: which registration of the Machine it was read for (see `registrationOf`).
-export interface CachedAssignmentSnapshot { assignment: Assignment; revision: number; registration?: string | null }
-export interface AssignmentUpdate extends Omit<CachedAssignmentSnapshot, 'registration'> { entries: LogEntry[]; errors?: string[] }
-export type LogCause = { type: 'change' | 'orphan_pruned' | 'default_materialized' | 'machine_removed' | 'harness_added' }
-  | { type: 'undo'; entry: number } | { type: 'harness_renamed'; from: string; to: string };
-export interface LogEntry {
-  id: number; at: number; author: string; machine: string; harness: string; kind: ToggleKind;
-  item_id: ItemId | null; name: string | null; before: boolean | null; after: boolean | null; cause: LogCause;
-}
-// Filters run on the Server before `limit`, so the last id of a page is the next `before`.
-// `item` matches a substring of `<kind>:<name>` ignoring ASCII case; empty strings match everything.
-export interface Orphan { machine: string; harness: string; kind: 'skill' | 'rule'; item_id: ItemId; name: string | null }
-export interface OrphansView { orphans: Orphan[] }
-export interface OrphansPruned { entries: LogEntry[] }
-export interface LogQuery { machine?: string; harness?: string; author?: string; item?: string; before?: number; limit?: number }
-// Distinct values over the whole Assignment log, sorted.
-export interface LogFacets { machines: string[]; harnesses: string[]; authors: string[] }
+// `expected`: apply only to this revision, else HTTP 409 and nothing changes.
+export interface Expected { revision: number }
+// `replace`: Harnesses whose whole Assignment is replaced before `changes` (a copy, or its undo).
+export interface AssignmentChanges { changes: ToggleChange[]; replace?: Record<string, HarnessAssignment>; expected?: Expected | null }
+export interface AssignmentSnapshot extends Assignment { revision: number }
+export interface CachedAssignmentSnapshot { assignment: Assignment; revision: number }
+export interface AssignmentUpdate extends CachedAssignmentSnapshot { errors?: string[] }
 // The GUI bridge adds a byte fingerprint to the Daemon's Draft entry.
 export interface DraftEntry { item: ItemRef; change: 'added' | 'modified' | 'deleted'; paths: string[]; fingerprint: string }
 export interface DiffView { item: ItemRef; diff: string; target?: string }
 export interface CommitMessage { items: ItemRef[]; message: string }
 export interface ReviewedDraftItem { item: ItemRef; fingerprint: string }
 export interface CommitRequest { items: string[]; message?: string; author?: string; reviewed?: ReviewedDraftItem[] }
-export interface CommitResponse { sha: string; items: ItemRef[]; message: string; pushed: boolean; push_error: string | null; push_refused?: boolean; uncommitted?: boolean }
+export interface CommitResponse { sha: string; items: ItemRef[]; message: string }
 export interface RestoreRequest { items: string[]; all: boolean; reviewed?: ReviewedDraftItem[] }
 export interface RestoreResponse { discarded: ItemRef[]; kept?: string[]; overwritten?: string[] }
 export type PullResult = { state: 'up_to_date' } | { state: 'updated'; from: string | null; to: string }
-  | { state: 'blocked'; baseline: string; items: ItemRef[]; pending?: boolean; uncommitted?: string[] };
+  | { state: 'blocked'; baseline: string; items: ItemRef[]; pending?: boolean } | { state: 'diverged'; incoming: string };
+export interface CommitInfo { id: string; subject: string; author: string; at: number; items: ItemRef[] }
+// A file both sides changed. `ours` or `theirs` null: that side deleted it, or it isn't text (`binary`: take a side).
+// `merged`: Git's attempt, with conflict markers.
+export interface Overlap { path: string; item: ItemRef; ours: string | null; theirs: string | null; merged: string | null; binary: boolean }
+// What integrating `theirs` gives. `draft_clashes`: Draft items to commit or restore first.
+export interface MergePreview {
+  ours: string; theirs: string; base: string; our_commits: CommitInfo[]; their_commits: CommitInfo[];
+  incoming: ItemRef[]; overlaps: Overlap[]; draft_clashes: ItemRef[];
+}
+export type Settlement = { take: 'ours' } | { take: 'theirs' } | { take: 'content'; text: string };
+export interface ResolveDivergenceRequest { ours: string; theirs: string; settled: Record<string, Settlement>; message?: string }
 export interface PullKeepRequest { items: string[]; all: boolean }
 export interface PullKeepResult { pull: PullResult; kept?: ItemRef[] }
 export interface ConflictView {
@@ -152,7 +193,7 @@ export interface PlacementView {
 export interface HarnessPreview {
   fingerprint: string;
   path: string; name: string; before: HarnessView['harness'] | null; after: HarnessView['harness'] | null;
-  placed: PlacementView[]; warnings?: string[]; sync: PlacementView[]; awaiting_assignment: boolean;
+  placed: PlacementView[]; warnings?: string[]; sync: PlacementView[];
 }
 // `errors`: what the sync after the change failed to place; machine.toml changed either way.
 export interface HarnessApplied { harnesses: HarnessChoice[]; errors: string[] }
@@ -163,16 +204,11 @@ export type ServiceManager = 'systemd';
 export interface ServiceInfo { default_socket: boolean; binary: string | null; manager: ServiceManager; available: boolean; active: boolean; restartable: boolean; unit: string | null }
 export type DaemonStarted = ServiceManager | 'process';
 export interface ImportUpdate { name: string; source: string; ref: string; locked: string; upstream: string }
-// `skipped`: Imports the Server's import check settings kept it from checking.
-export interface ImportsView { imports?: ImportEntry[]; checked_at: number | null; updates: ImportUpdate[]; errors: { name: string; message: string }[]; skipped?: { name: string; reason: string }[] }
+export interface ImportsView { imports?: ImportEntry[]; checked_at: number | null; updates: ImportUpdate[]; errors: { name: string; message: string }[] }
 export interface ImportUpdated { name: string; old_commit: string | null; new_commit: string; changed: boolean }
-// `admin_token` replaces `code` for the first Machine of a new Fleet.
-export interface JoinApiRequest { server_url: string; code: string; admin_token?: string; machine_id?: string; copy_from?: string; repo?: string }
-export interface Joined { machine_id: string; repo: string; setup: 'cloned' | 'adopted'; harnesses: string[]; revision: number }
-export interface JoinCode { code: string; expires_at: number; scope: Scope }
 export interface CommandError { message: string; status: number | null; unreachable: boolean }
 export interface DaemonConnection { reachable: boolean; message: string | null; retry_in_ms: number }
-export type DaemonEvent = { type: 'status' | 'draft' | 'fleet' } | { type: 'assignment'; revision: number }
+export type DaemonEvent = { type: 'status' | 'draft' | 'peers' } | { type: 'assignment'; revision: number }
   | { type: 'imports'; updates: ImportUpdate[] };
 
 export interface ItemView { id: ItemId | null;
@@ -214,19 +250,17 @@ export interface Finding { code: string; severity: Severity; uncertain: boolean;
 export interface LintReport { findings: Finding[]; checked: number }
 // Why an item is, or isn't, in this Machine's Harnesses (one, or all).
 export interface ExplainQuery { item: string; harness?: string }
-// `stale`: the last Assignment the Server sent, which may have changed since; `awaiting`: none yet.
-export type AssignmentState = 'current' | 'stale' | 'awaiting';
-export type SettingSource = 'explicit' | 'harness_default' | 'new_harness_default' | 'unknown';
+export type SettingSource = 'explicit' | 'harness_default' | 'new_harness_default';
 export type PlacementState = 'placed' | 'pending' | 'pending_removal' | 'conflict' | 'not_placed' | 'unknown';
 export interface ExplainIssue { message: string; action: string | null; command: string | null }
 export interface HarnessExplanation {
-  harness: string; setting: { source: SettingSource; enabled: boolean | null };
+  harness: string; setting: { source: SettingSource; enabled: boolean };
   // Why it can't go there whatever its Assignment says; null: it applies.
   not_applicable: string | null;
   placement: { state: PlacementState; dest: string | null; mode: 'symlink' | 'copy' | null };
   issues: ExplainIssue[];
 }
-export interface Explanation { item: ItemRef; id: ItemId | null; assignment: AssignmentState; harnesses: HarnessExplanation[] }
+export interface Explanation { item: ItemRef; id: ItemId | null; harnesses: HarnessExplanation[] }
 export interface ContentQuery { item: string; hash?: string; harness?: string }
 export interface FileEntry { path: string; kind: 'file' | 'directory' | 'symlink'; size: number }
 export type WriteFileRequest = ContentQuery & { path: string; content: string; expected: string };
@@ -245,16 +279,6 @@ export type ImportState = 'clean' | 'modified' | 'missing';
 export interface ImportEntry { name: string; source: string; ref: string; path: string; locked: string | null; state: ImportState }
 export interface RemoveImportRequest { name: string; force: boolean }
 
-export interface MachineAssignmentCopy {
-  source: string;
-  mode: 'replace' | 'merge';
-  harnesses?: { from: string; to: string }[];
-  expected?: Expected;
-  source_expected?: Expected;
-}
-// `changes`: what the copy would toggle on the target.
-export interface CopyChange { harness: string; kind: ToggleKind; item_id?: ItemId; name?: string; before: boolean | null; after: boolean | null }
-export interface AssignmentCopyPreview { count: number; changes: CopyChange[]; target: Expected; source: Expected }
 // A newer app release (sk1ll-gui/src-tauri/src/updates.rs). `notes`: its CHANGELOG section; `date`: RFC 3339.
 export interface AvailableUpdate { version: string; current_version: string; notes: string | null; date: string | null }
 export type UpdateProgress = { stage: 'downloading'; percent: number | null } | { stage: 'installing' | 'restarting_daemon' | 'relaunching' };

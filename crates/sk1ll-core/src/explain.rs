@@ -16,24 +16,11 @@ use crate::{
     ToggleKind,
 };
 
-/// Which Assignment the explanation goes by.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AssignmentState {
-    /// This Machine's own, or the Server's with the connection up.
-    Current,
-    /// The last one the Server sent; it may have changed since.
-    Stale,
-    /// None yet: the Harnesses are left alone until the Server sends one.
-    Awaiting,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Explanation {
     pub item: ItemRef,
     /// `None`: it has none yet and follows the defaults.
     pub id: Option<ItemId>,
-    pub assignment: AssignmentState,
     pub harnesses: Vec<HarnessExplanation>,
 }
 
@@ -53,8 +40,7 @@ pub struct HarnessExplanation {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Setting {
     pub source: SettingSource,
-    /// `None` with [`SettingSource::Unknown`].
-    pub enabled: Option<bool>,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,8 +52,6 @@ pub enum SettingSource {
     HarnessDefault,
     /// The Harness has no Assignment of its own: what a new Harness gets.
     NewHarnessDefault,
-    /// No Assignment to read.
-    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,6 +113,16 @@ impl Issue {
         }
     }
 
+    /// The repo came from elsewhere, and the user has yet to say where its
+    /// content may go.
+    pub fn review_harnesses() -> Self {
+        Self::new(
+            "This Machine's Harnesses are under review: nothing from this repo is placed until you confirm them.",
+            "Choose the Harnesses, then confirm.",
+        )
+        .command("sk1ll harnesses confirm")
+    }
+
     /// A pull stopped half-way, `items` being in its way.
     pub fn pull_pending(items: &[ItemRef]) -> Self {
         let message = "A pull stopped half-way, so sync leaves the harnesses alone until it finishes.";
@@ -138,21 +132,6 @@ impl Issue {
             format!("Copy your edits to {} aside, restore them, then pull again.", names(items))
         };
         Self::new(message, action).command("sk1ll pull")
-    }
-
-    /// This Machine is not managed, and why: it was removed from the Fleet
-    /// (`revoked`), or its daemon is restarting.
-    pub fn unmanaged_machine(why: &str, revoked: bool) -> Self {
-        let action = if revoked { "Join the Fleet again to have it managed." } else { "Ask again in a moment." };
-        Self::new(format!("Nothing is synced: {why}."), action)
-    }
-
-    /// Joined, without an Assignment from the Server yet.
-    pub fn awaiting_assignment() -> Self {
-        Self::new(
-            "This Machine has no Assignment from the Server yet, so its harnesses are left alone.",
-            "Wait for the Server to send it, and check the connection if it doesn't.",
-        )
     }
 }
 
@@ -194,17 +173,15 @@ enum Held {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Presence {
     InRepo,
-    /// Gone from the repo, but in the Baseline or a commit.
-    Deleted {
-        committed: bool,
-    },
+    /// Gone from the repo, but in the Baseline.
+    Deleted,
     /// Its Item ID is another item's now.
     Renamed(ItemRef),
 }
 
 impl Subject {
     /// The item `input` names (`skill:<name>`, `rule:<name>` or a bare name):
-    /// in the repo as it is, else in `HEAD` or the Baseline. `None`: in
+    /// in the repo as it is, else in the Baseline. `None`: in
     /// neither. An ambiguous name is an error. Writes nothing.
     pub fn find(root: &Path, input: &str) -> Result<Option<Self>> {
         let kinds: Vec<ItemRef> = match input.split_once(':') {
@@ -240,14 +217,12 @@ impl Subject {
             }));
         }
         let head = plumbing::rev(root, "HEAD")?;
-        let revisions = [(head, false), (plumbing::baseline(root)?, true)];
-        for (revision, committed) in revisions {
-            let Some(revision) = revision else { continue };
+        if let Some(revision) = head {
             let found = crate::content::item_ids_at(root, &revision)?.into_iter().filter(|e| named(e)).collect();
-            let Some((item, id)) = one(found)? else { continue };
+            let Some((item, id)) = one(found)? else { return Ok(None) };
             let renamed =
                 id.as_ref().and_then(|id| inventory.items.iter().find(|(_, other)| other.as_ref() == Some(id)));
-            let presence = renamed.map_or(Presence::Deleted { committed }, |(to, _)| Presence::Renamed(to.clone()));
+            let presence = renamed.map_or(Presence::Deleted, |(to, _)| Presence::Renamed(to.clone()));
             let rule = match &item {
                 ItemRef::Rule(name) => rule_at(root, &revision, name, id.clone()),
                 _ => None,
@@ -277,17 +252,16 @@ impl Subject {
         shell_quote(&self.item.to_string())
     }
 
-    fn setting(&self, assignment: Option<&Assignment>, harness: &str) -> Setting {
-        let Some(assignment) = assignment else { return Setting { source: SettingSource::Unknown, enabled: None } };
+    fn setting(&self, assignment: &Assignment, harness: &str) -> Setting {
         let (toggle, default) = match self.is_skill() {
             true => (ToggleKind::Skill, ToggleKind::NewSkillsDefault),
             false => (ToggleKind::Rule, ToggleKind::NewRulesDefault),
         };
         let (source, enabled) = match assignment.harnesses.get(harness) {
-            None => (SettingSource::NewHarnessDefault, Some(assignment.new_harnesses_default)),
+            None => (SettingSource::NewHarnessDefault, assignment.new_harnesses_default),
             Some(entry) => match entry.value(toggle, self.id.as_ref()) {
-                Some(enabled) => (SettingSource::Explicit, Some(enabled)),
-                None => (SettingSource::HarnessDefault, entry.value(default, None)),
+                Some(enabled) => (SettingSource::Explicit, enabled),
+                None => (SettingSource::HarnessDefault, entry.value(default, None).unwrap_or(false)),
             },
         };
         Setting { source, enabled }
@@ -415,7 +389,7 @@ impl Subject {
         let (name, harness) = (target.name.as_str(), &target.harness);
         let setting = self.setting(machine.assignment, name);
         let not_applicable = self.not_applicable(target);
-        let on = setting.enabled == Some(true);
+        let on = setting.enabled;
         let wanted = on && not_applicable.is_none() && self.in_repo();
         let dest = self.dest(harness);
         let mut issues = Vec::new();
@@ -504,7 +478,7 @@ impl Subject {
         };
 
         if let Some((why, true)) = &not_applicable
-            && setting.enabled != Some(false)
+            && setting.enabled
             && state != PlacementState::Unknown
         {
             issues.push(
@@ -531,7 +505,7 @@ impl Subject {
                 "Rename or delete the personal skill to use the import.",
             ));
         }
-        if setting.enabled == Some(false)
+        if !setting.enabled
             && setting.source != SettingSource::Explicit
             && not_applicable.is_none()
             && self.in_repo()
@@ -569,7 +543,7 @@ impl Subject {
             let link = matches!(&action.item, Item::Skill { expected_index: Some(IndexEntry::Link { .. }), .. });
             return if link {
                 Issue::new(message, "Delete the link there, and the next sync puts back what belongs.")
-            } else if let Presence::Deleted { committed: false } = self.presence {
+            } else if let Presence::Deleted = self.presence {
                 Issue::new(message, "Restore the item to adopt the edit, or force a sync, which keeps it in recovery.")
                     .command(format!("sk1ll restore {}", self.quoted()))
             } else if self.in_repo() {
@@ -665,6 +639,16 @@ impl Subject {
                 format!("This Machine is behind the Baseline, Blocked by {}.", names(items)),
                 "Settle those items (keep or restore them) to get the newest version of this one.",
             )),
+            Pull::Diverged(with) if wanted => Some(
+                Issue::new(
+                    format!(
+                        "This Machine and {} both have commits the other lacks, so nothing new is applied from there.",
+                        with.join(", ")
+                    ),
+                    "Compare the two and integrate them.",
+                )
+                .command("sk1ll resolve"),
+            ),
             Pull::Behind if wanted => Some(
                 Issue::new("This Machine is behind the Baseline, which may have a newer version.", "Pull it.")
                     .command("sk1ll pull"),
@@ -680,19 +664,12 @@ impl Subject {
                 Issue::new(format!("It is named {to} now."), "Look at it under its new name.")
                     .command(format!("sk1ll explain {}", shell_quote(&to.to_string()))),
             ),
-            Presence::Deleted { committed: false } if on => Some(
+            Presence::Deleted if on => Some(
                 Issue::new(
                     "It is deleted in the Draft, so this Machine no longer places it.",
                     "Restore it to undo that.",
                 )
                 .command(format!("sk1ll restore {}", self.quoted())),
-            ),
-            Presence::Deleted { committed: true } if on => Some(
-                Issue::new(
-                    "Its deletion is committed but not pushed, so only this Machine no longer places it.",
-                    "Push to delete it for the other Machines too.",
-                )
-                .command("sk1ll push"),
             ),
             _ => None,
         }
@@ -727,13 +704,12 @@ impl Subject {
             )
             .command(format!("sk1ll commit {}", self.quoted())),
             Unsent::Unpushed { refused: Some(why) } => Issue::new(
-                format!("Its latest commit isn't on the other Machines, because the Server refused the push: {why}"),
+                format!("Its latest commit isn't backed up, because the Git backup refused it: {why}"),
                 "Fix that, then push again.",
             )
             .command("sk1ll push"),
             Unsent::Unpushed { refused: None } => {
-                Issue::new("Its latest commit isn't pushed, so other Machines don't have it.", "Push it.")
-                    .command("sk1ll push")
+                Issue::new("Its latest commit isn't in the Git backup.", "Push it.").command("sk1ll push")
             }
         })
     }
@@ -751,13 +727,13 @@ fn rule_at(root: &Path, revision: &str, name: &str, id: Option<ItemId>) -> Optio
     instructions::parse_rule(&String::from_utf8(text).ok()?, root.join(path), id).ok()
 }
 
-/// Every version of a Rule in `HEAD` and the Baseline that parses, read by one
+/// Every version of a Rule in the Baseline and the Git backup that parses, read by one
 /// git process.
 fn committed_rules(root: &Path) -> Vec<Rule> {
     let head = plumbing::rev(root, "HEAD").ok().flatten();
-    let baseline = plumbing::baseline(root).ok().flatten().filter(|baseline| Some(baseline) != head.as_ref());
+    let backup = plumbing::remote_head(root).ok().flatten().filter(|backup| Some(backup) != head.as_ref());
     let mut files = std::collections::BTreeSet::new();
-    for revision in [head, baseline].into_iter().flatten() {
+    for revision in [head, backup].into_iter().flatten() {
         let tracked = crate::content::tracked(root, &revision).unwrap_or_default();
         files.extend(tracked.into_iter().filter_map(|(path, mode, oid)| {
             let rule = matches!(ItemRef::for_path(Path::new(&path)), ItemRef::Rule(_));
@@ -835,8 +811,7 @@ impl Target {
 
 /// What is the same for every Harness of this Machine.
 pub struct Machine<'a> {
-    /// `None` without one.
-    pub assignment: Option<&'a Assignment>,
+    pub assignment: &'a Assignment,
     /// `None` if it can't be opened.
     pub repo: Option<&'a Repo>,
     pub pull: &'a Pull,
@@ -845,24 +820,25 @@ pub struct Machine<'a> {
     /// What the last sync failed with.
     pub sync_error: Option<String>,
     pub recovered: Vec<recovery::Entry>,
-    /// What of the item the rest of the Fleet doesn't have; `None` also
-    /// without a Fleet.
+    /// What of the item is only on this Machine; `None` also if it is linked to nothing.
     pub unsent: Option<&'a Unsent>,
 }
 
-/// Where this Machine stands against the Server's Baseline.
+/// Where this Machine stands against the tips it knows of.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pull {
     UpToDate,
     Behind,
     /// These items clash with the new Baseline.
     Blocked(Vec<ItemRef>),
+    /// The histories of these sources went apart from this Machine's.
+    Diverged(Vec<String>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unsent {
     Draft(Change),
-    /// `refused`: why the Server won't take the push.
+    /// `refused`: why the backup won't take the push.
     Unpushed {
         refused: Option<String>,
     },

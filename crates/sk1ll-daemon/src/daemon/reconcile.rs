@@ -8,9 +8,8 @@
 //! fingerprint differs from the one it last reconciled successfully.
 //!
 //! Every trigger goes through it: file events and the periodic tick wake the
-//! background task ([`Daemon::wake`], [`run`]); the server session's
-//! Assignment snapshots and nudges, and API mutations, call it under the
-//! engine mutex they hold, so their reply reflects the reconciled state.
+//! background task ([`Daemon::wake`], [`run`]); API mutations call it under
+//! the engine mutex they hold, so their reply reflects the reconciled state.
 //! A reconcile that failed, reported errors, or saw an input change within
 //! the racy window (see [`HashCache`]) records no fingerprint, so the next
 //! wake reconciles again. The first reconcile after startup, and then one at
@@ -24,6 +23,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use sk1ll_core::draft::Relation;
 use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_core::hash::{HashCache, Stamp};
 use sk1ll_core::recovery;
@@ -32,7 +32,7 @@ use sk1ll_core::{ItemRef, MachineConfig, PullOutcome, Repo};
 use sk1ll_proto::{ConflictRef, MachineReport};
 
 use crate::error::{Error, Result};
-use crate::local_api::{ConflictView, PlacementView};
+use crate::local_api::{ConflictView, PlacementView, Source};
 use crate::state::PullState;
 use crate::watch::WatchRoot;
 use sk1ll_core::git::plumbing;
@@ -51,8 +51,8 @@ pub(crate) struct Inputs {
     git: String,
     /// `machine.toml` and a pending Harness rename's intent.
     machine: String,
-    /// The applied Assignment's revision, and standalone its file.
-    assignment: (Option<u64>, Option<String>),
+    /// The applied Assignment's revision, and its file.
+    assignment: (u64, String),
     pull: PullState,
     harnesses: Vec<(String, String)>,
     displaced: String,
@@ -73,10 +73,8 @@ impl Inputs {
         let root = d.repo_root();
         let config = &d.cfg.machine_config;
         let intent = RenameIntent::path(&d.cfg.state_dir, config)?;
-        let assignment = match d.store.file() {
-            Some(file) => Some(settled(&file.display(), Stamp::through(file, None)?)),
-            None => None,
-        };
+        let file = d.store.file();
+        let assignment = settled(&file.display(), Stamp::through(file, None)?);
         let inputs = Self {
             repo: settled(&root.display(), working_tree(root)?),
             git: settled(&"git", git_dirs(root)?),
@@ -85,7 +83,7 @@ impl Inputs {
                 settled(&config.display(), Stamp::through(config, None)?),
                 settled(&intent.display(), Stamp::through(&intent, None)?)
             ),
-            assignment: (d.applied().map(|s| s.revision), assignment),
+            assignment: (d.applied().revision, assignment),
             pull: d.lifecycle().pull().clone(),
             harnesses: MachineConfig::load(config)?
                 .harnesses()
@@ -199,8 +197,7 @@ impl Daemon {
     /// Reconciles unless no Input changed since the last successful
     /// reconcile: finishes a stopped pull, recovers, writes missing Item IDs,
     /// plans and applies the sync, then publishes the report. Conflicts are
-    /// reported, never applied. Without an assignment, harnesses are left
-    /// alone. Returns what the sync failed to place (also published as the
+    /// reported, never applied. Returns what the sync failed to place (also published as the
     /// last error).
     pub(crate) fn reconcile(&self, eng: &mut Engine) -> Result<Vec<String>> {
         self.reconcile_with(eng, None).map(|outcome| outcome.errors)
@@ -209,9 +206,6 @@ impl Daemon {
     /// [`Daemon::reconcile`]; a `reviewed` plan is applied instead of a new
     /// one, always, and leaves the rest to the next reconcile.
     pub(super) fn reconcile_with(&self, eng: &mut Engine, reviewed: Option<ReviewedSync>) -> Result<ReconcileOutcome> {
-        if self.idle() {
-            return Ok(ReconcileOutcome::default());
-        }
         // An edit of the Assignment file is a new revision, an Input.
         self.refresh_assignment()?;
         let gathered = Inputs::gather(self, eng.racy);
@@ -256,25 +250,13 @@ impl Daemon {
 
     /// Plans and applies, in the order the Item ID and pull guards need.
     fn apply_inputs(&self, eng: &mut Engine, reviewed: Option<ReviewedSync>) -> Result<ReconcileOutcome> {
-        // One the Assignment's own file holds was finished by the refresh.
-        if RenameIntent::load(&self.cfg.state_dir, &self.cfg.machine_config, self.store.rename_authority().as_deref())?
-            .is_some()
-        {
-            return Err(Error::Unavailable("waiting for the pending Harness rename to finish".into()));
-        }
         let root = self.repo_root().to_path_buf();
         if !repo_present(&root) {
             // Moved or removed: what readers had of it is gone with it.
-            if self.is_standalone() {
-                self.publish_without_repo(&Self::no_repo());
-                let mut roots = vec![WatchRoot::new(root, true)];
-                roots.extend(self.store.file().map(|file| WatchRoot::new(file.to_path_buf(), false)));
-                self.roots.send_replace(roots);
-                return Ok(ReconcileOutcome::default());
-            }
-            let error = Error::Conflict(format!("{} is not set up yet (the server was unreachable)", root.display()));
-            self.publish_without_repo(&error);
-            return Err(error);
+            self.publish_without_repo(&Self::no_repo());
+            self.roots
+                .send_replace(vec![WatchRoot::new(root, true), WatchRoot::new(self.store.file().to_path_buf(), false)]);
+            return Ok(ReconcileOutcome::default());
         }
         let repo = match Repo::open_git_only(&root) {
             Ok(repo) => repo,
@@ -293,10 +275,12 @@ impl Daemon {
         let pending = repo.pull_pending()?;
         let finished = match finish {
             Ok(None) => None,
-            Ok(Some(PullOutcome::Blocked { baseline, items, .. })) if !pending => {
-                Some(PullState::Blocked { baseline, items })
+            Ok(Some(PullOutcome::Blocked { baseline, items })) if !pending => {
+                Some(PullState::Blocked { source: self.source_of(&baseline), baseline, items })
             }
-            Ok(Some(PullOutcome::Blocked { baseline, items, .. })) => Some(PullState::Pending { baseline, items }),
+            Ok(Some(PullOutcome::Blocked { baseline, items })) => {
+                Some(PullState::Pending { source: self.source_of(&baseline), baseline, items })
+            }
             Ok(Some(_)) | Err(sk1ll_core::Error::Displaced { .. }) if !pending => {
                 tracing::info!("finished a pull that had stopped half-way");
                 Some(PullState::Clear)
@@ -335,20 +319,20 @@ impl Daemon {
                 ids_ready = false;
             }
         }
+        // Content that came from elsewhere goes nowhere until the user said
+        // which Harnesses take it.
+        let review = plumbing::needs_harness_review(&root)?;
         let is_reviewed = reviewed.is_some();
         let mut placements = None;
         let mut conflicts: Vec<ConflictRef> = Vec::new();
         let mut conflict_views: snapshot::Part<Vec<ConflictView>> = Ok(Vec::new());
         let snapshot = self.applied();
-        if !pending
-            && ids_ready
-            && let Some(snap) = &snapshot
-        {
+        if !pending && ids_ready && !review {
             let opts = PlanOptions::default();
             let planned = reviewed.map(Ok).unwrap_or_else(|| {
                 Repo::open(&root).and_then(|repo| {
                     let sync::Plan { actions, targets } =
-                        sync::plan_with_targets(&repo, &harnesses, &snap.assignment, opts, Some(&self.hashes))?;
+                        sync::plan_with_targets(&repo, &harnesses, &snapshot.assignment, opts, Some(&self.hashes))?;
                     Ok((repo, actions.into_iter().map(|action| (action, None)).collect(), targets))
                 })
             });
@@ -375,7 +359,7 @@ impl Daemon {
                     }
 
                     let remaining = if outcome.changed.is_some() {
-                        sync::plan_cached(&repo, &harnesses, &snap.assignment, opts, &self.hashes)?
+                        sync::plan_cached(&repo, &harnesses, &snapshot.assignment, opts, &self.hashes)?
                     } else {
                         if complete {
                             placements = Some(targets);
@@ -411,7 +395,7 @@ impl Daemon {
         }
 
         // A changed recovery entry needs the user too: the report (the
-        // Machine's Conflict status, the Fleet's count) counts it, while
+        // Machine's Conflict status) counts it, while
         // the Snapshot lists it with the rest of the recovery area only.
         let recovered = recovery::entries(&root)?;
         // An edit the user chose to overwrite is kept, but needs no one.
@@ -423,7 +407,7 @@ impl Daemon {
         }
         let draft = self.draft()?;
         let drafts = draft.iter().map(|entry| entry.item.clone()).collect();
-        let mut report = repo_report(&root, crate::join::reported_harnesses(&harnesses), drafts)?;
+        let mut report = repo_report(&root, reported_harnesses(&harnesses), drafts)?;
         if pending {
             // The partial checkout is not a Draft. Keep the last complete
             // inventory while the journal is active; `repo_report` already
@@ -440,8 +424,7 @@ impl Daemon {
             }
         }
         report.conflicts = conflicts;
-        let awaiting = snapshot.is_none();
-        let has_origin = self.remote.has_origin(&root);
+        let standing = self.standing();
         // Readers see the new state before the events that send them to it.
         let generation = self.snapshot().generation + 1;
         self.snapshot.send_replace(Arc::new(Snapshot {
@@ -451,13 +434,13 @@ impl Daemon {
             conflicts: conflict_views,
             recovered: Ok(recovered.into_iter().map(recovered_view).collect()),
         }));
-        // A refused push stands until `HEAD` moves on (a fix committed, or
-        // the commit turned back into Draft).
+        // A refused push stands until `HEAD` moves on.
         let head = plumbing::rev(&root, "HEAD").ok().flatten();
         // The lifecycle derives the report's Blocked, pending and behind.
         let ((), saved) = self.publish(
             |lc| {
                 lc.set_pull(pull);
+                lc.set_standing(standing);
                 if lc.push_refused().is_some_and(|refused| Some(&refused.commit) != head.as_ref()) {
                     lc.set_push_refused(None);
                 }
@@ -467,9 +450,8 @@ impl Daemon {
                     v.keep_report = report;
                 }
                 v.repo_ready = true;
-                v.has_origin = has_origin;
+                v.review_harnesses = review;
                 v.report = report;
-                v.awaiting_assignment = awaiting;
                 let error = outcome.errors.first().map(|e| crate::auth::redact(e));
                 let solved = std::mem::replace(&mut *super::lock(&self.sync_error), error.clone());
                 // A clean reconcile takes back only what an earlier one said:
@@ -488,7 +470,7 @@ impl Daemon {
         }
 
         let mut roots = vec![WatchRoot::new(root.canonicalize().unwrap_or(root), true)];
-        roots.extend(self.store.file().map(|file| WatchRoot::new(file.to_path_buf(), false)));
+        roots.push(WatchRoot::new(self.store.file().to_path_buf(), false));
         if let Some(dir) = self.cfg.machine_config.parent() {
             roots.push(WatchRoot::new(dir.to_path_buf(), false));
         }
@@ -513,9 +495,10 @@ impl Daemon {
         let generation = self.snapshot().generation + 1;
         self.snapshot.send_replace(Snapshot::without_repo(generation, error));
         *lock(&self.sync_error) = None;
+        self.note(|lc| lc.set_standing(Standing::default()));
         self.update(|v| {
             v.repo_ready = false;
-            v.has_origin = false;
+            v.review_harnesses = false;
             v.last_error = None;
             v.report = MachineReport::default();
         });
@@ -528,8 +511,9 @@ impl Daemon {
     /// Baseline `HEAD` has reached since (a pull while the daemon was
     /// stopped) is over. So is a remembered pending pull whose journal is
     /// gone and whose own Baseline `HEAD` contains: it finished, and the
-    /// process stopped before it could record that. A Baseline fetched since
-    /// is left to the next pull.
+    /// process stopped before it could record that. A block whose commit no
+    /// longer contains `HEAD` (a commit was made since) is over too: the
+    /// histories went apart, which ancestry says.
     pub(super) fn pull_after_reconcile(
         &self,
         root: &Path,
@@ -539,36 +523,48 @@ impl Daemon {
         if let Some(pull) = finished {
             return pull;
         }
-        let reached = |baseline: &str| {
-            plumbing::rev(root, "HEAD")
-                .ok()
-                .flatten()
-                .is_some_and(|head| plumbing::is_ancestor(root, baseline, &head).unwrap_or(false))
+        let over = |baseline: &str| match plumbing::rev(root, "HEAD") {
+            // The first Baseline clashes with files even before any commit.
+            Ok(None) => false,
+            // A lone init commit gives way to the backup's first Baseline.
+            _ => !Repo::open_git_only(root)
+                .and_then(|repo| repo.relation(baseline))
+                .is_ok_and(|relation| matches!(relation, Relation::Newer | Relation::Unrelated)),
         };
         match (self.lifecycle().pull().clone(), journal) {
-            (PullState::Pending { baseline, items }, Some(journal)) if baseline == journal => {
-                PullState::Pending { baseline, items }
+            (PullState::Pending { source, baseline, items }, Some(journal)) if baseline == journal => {
+                PullState::Pending { source, baseline, items }
             }
-            (_, Some(baseline)) => PullState::Pending { baseline, items: Vec::new() },
-            (PullState::Pending { baseline, items }, None) => {
-                if items.is_empty() || baseline.is_empty() || reached(&baseline) {
+            (_, Some(baseline)) => {
+                PullState::Pending { source: self.source_of(&baseline), baseline, items: Vec::new() }
+            }
+            (PullState::Pending { source, baseline, items }, None) => {
+                if items.is_empty() || over(&baseline) {
                     PullState::Clear
                 } else {
-                    PullState::Blocked { baseline, items }
+                    PullState::Blocked { source, baseline, items }
                 }
             }
-            (PullState::Blocked { baseline, .. }, None) if reached(&baseline) => PullState::Clear,
+            (PullState::Blocked { baseline, .. }, None) if over(&baseline) => PullState::Clear,
             (pull, None) => pull,
         }
+    }
+
+    /// The source whose tip holds `commit`: `None` for a merge made here.
+    fn source_of(&self, commit: &str) -> Option<Source> {
+        let root = self.repo_root();
+        let holds = |tip: &str| plumbing::is_ancestor(root, commit, tip).unwrap_or(false);
+        let peers = sk1ll_core::git::exchange::peer_tips(root).unwrap_or_default();
+        if let Some((id, _)) = peers.into_iter().find(|(_, tip)| holds(tip)) {
+            return Some(Source::Peer(id));
+        }
+        plumbing::remote_head(root).ok().flatten().filter(|tip| holds(tip)).map(|_| Source::Backup)
     }
 
     /// A background reconcile, after file changes or the periodic tick: and
     /// if the Draft changed, a stopped pull is tried again.
     async fn reconcile_in_background(self: &Arc<Self>) -> Result<()> {
         self.blocking(|d, eng| {
-            if d.idle() {
-                return Ok(());
-            }
             // Housekeeping, as everywhere: a failed prune never stops the
             // reconcile, and the next one tries again.
             if let Err(e) = recovery::prune(std::time::SystemTime::now()) {
@@ -587,17 +583,21 @@ impl Daemon {
 pub(crate) async fn run(d: Arc<Daemon>) {
     loop {
         d.wakeups.notified().await;
-        if d.is_revoked() {
-            return;
-        }
         if let Err(e) = d.reconcile_in_background().await {
             d.set_sync_error(format!("sync after file change: {e}"));
         }
     }
 }
 
-/// The working tree's items, by Item ID. Incomplete, so the server neither
-/// materializes defaults nor prunes orphans by it, while metadata is
+/// The harnesses a Machine reports: names and kinds.
+fn reported_harnesses(harnesses: &BTreeMap<String, sk1ll_core::Harness>) -> Vec<sk1ll_proto::ReportedHarness> {
+    harnesses
+        .iter()
+        .map(|(name, h)| sk1ll_proto::ReportedHarness { name: name.clone(), kind: h.kind.clone() })
+        .collect()
+}
+
+/// The working tree's items, by Item ID. Incomplete while metadata is
 /// unreadable, a pull is pending (the tree is partial), an item has no
 /// Item ID yet (a reconcile writes one; none is ever derived), or two items
 /// share one (until `repair-ids`). A report with only those and `harnesses`

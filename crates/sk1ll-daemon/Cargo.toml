@@ -1,6 +1,6 @@
 [package]
 name = "sk1ll-daemon"
-description = "Per-machine 0xSk1ll daemon: keeps harnesses in step and talks to the server"
+description = "Per-machine 0xSk1ll daemon: keeps harnesses in step with the skills repo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -27,22 +27,19 @@ serde_json.workspace = true
 dirs.workspace = true
 clap.workspace = true
 axum = "0.8"
-base64 = "0.23"
 bytes = "1"
 futures-util = "0.3"
+getrandom = "0.4"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 notify = "9"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "process"] }
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std", "process"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 sk1ll-core = { workspace = true, features = ["failpoints"] }
-sk1ll-server = { path = "../sk1ll-server" }
 sk1ll-testkit = { workspace = true, features = ["daemon"] }

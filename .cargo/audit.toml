@@ -1,0 +1,9 @@
+# Advisories `cargo audit` lets pass, each with why and until when.
+[advisories]
+ignore = [
+    # zbus 5: a message with an unknown header field cuts a program off from
+    # D-Bus. Only tauri-plugin-single-instance uses it, on the user's own
+    # session bus: at worst, a second launch doesn't bring the open window to
+    # the front. Remove this once a release of the plugin takes zbus 6.9.
+    "RUSTSEC-2026-0724",
+]

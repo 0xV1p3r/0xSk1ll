@@ -5,6 +5,60 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
+## [0.5.1] - 2026-12-27
+
+### Upgrading
+
+- The Server is gone, and nothing is migrated from it. Machines that had joined
+  one start over: keep a clone of the skills repo, install this release, and use
+  `sk1ll clone` or a link to another Machine. Existing deployments and their
+  volumes are left alone.
+- The local API's version is now 5, so restart a running daemon after upgrading:
+  `systemctl --user restart sk1ll-daemon`.
+
+### Added
+
+- Link Machines directly over SSH with `sk1ll peer`, or under **Machines** in the
+  app. Commits reach connected Machines right away, and the others when they are
+  back. No server, relay or Git remote is needed.
+- A linked Machine can have several SSH destinations, in the order you prefer
+  (`sk1ll peer reach`, or its Details in the app). The first that works is used,
+  and a preferred one takes over again when it is back.
+- `sk1ll peer tailnet`, `sk1ll setup` and **Connect a Machine** in the app list the
+  Machines on your tailnet, if Tailscale runs here.
+- Trust a host SSH has never seen from within the app or `sk1ll peer add`, by its
+  fingerprint. Hosts in `known_hosts` aren't asked about.
+- Set up a dedicated SSH key for a link, in the app or with `sk1ll peer key`. It is
+  installed with your own login, for which you can type a password or passphrase
+  once, and it can't be used for anything but sk1ll.
+- `sk1ll peer check` and **Check connection** in the app show which step of a
+  connection fails, from the network to the skills repo, and name Tailscale SSH's
+  refusals.
+- `sk1ll` finds the running daemon from logins without `XDG_RUNTIME_DIR`, such as
+  most non-interactive SSH sessions.
+- `sk1ll resolve` and **Review both sides** in the app merge two histories that went apart,
+  after a preview, once you have settled the files both sides changed.
+- A Git remote of your choice as backup: `sk1ll backup`, with automatic backup if
+  you turn it on, and the last confirmed commit and its time. `sk1ll clone`
+  restores from one.
+- See a linked Machine's Assignment in the matrix, and change it if that Machine
+  allows it (`sk1ll peer allow`, `sk1ll assign --machine`).
+- A repo that came from a clone or another Machine places nothing until you have
+  confirmed the harness selection.
+
+### Changed
+
+- The Baseline is the commit checked out on this Machine. A commit is complete
+  without a push.
+- Pull and Push never rebase or un-commit. A backup or Machine with other commits
+  is Diverged, not Blocked, and waits for `sk1ll resolve`.
+
+### Removed
+
+- The `sk1ll-server` binary, its container image and deployment files.
+- `sk1ll join`, `sk1ll fleet`, join codes, scopes, the Assignment log and orphan
+  pruning.
+
 ## [0.5.0] - 2026-12-26
 
 ### Upgrading
@@ -628,6 +682,7 @@ daemon and fleets; the CLI also builds elsewhere in standalone mode.
 - `--version` on every binary, `/healthz` and the app's Diagnostics name the
   release and the commit it was built from.
 
+[0.5.1]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.2.0...v0.3.0

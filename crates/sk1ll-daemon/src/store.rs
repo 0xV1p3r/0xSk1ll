@@ -1,210 +1,45 @@
-//! Where this Machine's Assignment lives ([`AssignmentStore`]): at the
-//! server for a joined Machine ([ADR 0001]), in a machine-local file for a
-//! standalone one ([ADR 0004]). A joined write is sent to the server without
-//! the engine mutex, then the confirmed snapshot is applied under the mutex,
-//! after checking that it is still in the [`World`](crate::daemon::World) it
-//! was sent from. A machine-local write has no network step: it is checked,
-//! saved and applied in one step under the engine mutex
-//! ([`LocalAssignment::write`]), so nothing can take its revision meanwhile.
+//! This Machine's Assignment ([`AssignmentStore`]): a machine-local file
+//! ([ADR 0004]). A write has no network step: it is checked, saved and
+//! applied in one step under the engine mutex ([`AssignmentStore::write`]),
+//! so nothing can take its revision meanwhile.
 //!
 //! Loading and reading change nothing: a pending Harness rename is finished
 //! only under the engine mutex and the machine lock
 //! ([`AssignmentStore::finish_interrupted_rename`]), never by a reader.
 //!
 //! What was just loaded is never written back unless something changed, and
-//! every machine-local save is a compare-and-swap against the exact bytes of
-//! the file and its revision record it was derived from
-//! ([`LocalAssignment::swap`]): a hand edit that lands after the load fails
-//! the save instead of being replaced by what was loaded before it.
+//! every save is a compare-and-swap against the exact bytes of the file and
+//! its revision record it was derived from ([`AssignmentStore::swap`]): a
+//! hand edit that lands after the load fails the save instead of being
+//! replaced by what was loaded before it.
 //!
-//! [ADR 0001]: ../../../docs/adr/0001-assignment-is-server-state.md
-//! [ADR 0004]: ../../../docs/adr/0004-standalone-assignment-is-machine-local.md
+//! [ADR 0004]: ../../../docs/adr/0004-assignment-is-machine-local.md
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
-use futures_util::future::BoxFuture;
 use sk1ll_core::assignment::{ExistingItems, Toggle};
 use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_core::{Assignment, MachineConfig, Repo};
-use sk1ll_proto::{AssignmentChanges, AssignmentSnapshot, AssignmentUpdate, AssignmentWrite};
+use sk1ll_proto::{AssignmentChanges, AssignmentSnapshot, AssignmentUpdate};
 
+use crate::Config;
 use crate::daemon::{Daemon, Engine};
 use crate::error::{Error, Result};
-use crate::state::{self, DaemonState};
-use crate::{Config, server};
+use crate::state;
 
-/// Where the Assignment lives, and how a write reaches it.
-pub(crate) trait AssignmentStore: Send + Sync {
-    /// The stored snapshot to start from, read without writing anything (the
-    /// caller saves it if it holds the machine lock). `None` until there is
-    /// one: a joined Machine leaves its harnesses alone until the server
-    /// sends it.
-    fn load(&self) -> anyhow::Result<Option<AssignmentSnapshot>>;
-
-    /// [`load`](AssignmentStore::load), for an engine that holds the machine
-    /// lock, as it starts: what it loads is recorded where it lives if it
-    /// isn't yet (a hand edit made while no engine ran becomes a revision of
-    /// its own), and nothing is written if it is.
-    fn settle(&self) -> anyhow::Result<Option<AssignmentSnapshot>>;
-
-    /// Stores `snap`, a server's snapshot about to be applied, so a restart
-    /// starts from it. Only for a store that isn't
-    /// [`local`](AssignmentStore::local), whose writes are compare-and-swaps.
-    fn save(&self, snap: &AssignmentSnapshot) -> Result<()>;
-
-    /// What changed where the Assignment lives without the daemon (a hand
-    /// edit of the file), as the snapshot that follows `applied`. `None`:
-    /// nothing did. Writes nothing, so readers may call it too.
-    fn reload(&self, applied: Option<&AssignmentSnapshot>) -> Result<Option<AssignmentSnapshot>>;
-
-    /// Under the engine mutex and the machine lock: finishes a machine-local
-    /// Harness rename that stopped between its writes. Nothing for a joined
-    /// Machine, whose session finishes its own.
-    fn finish_interrupted_rename(&self) -> Result<()>;
-
-    /// The machine-local store, whose writes are made in one step under the
-    /// engine mutex instead of being sent ([`AssignmentStore::send`]).
-    fn local(&self) -> Option<&LocalAssignment>;
-
-    /// A file whose edits change the Assignment: an Input of the reconcile,
-    /// and watched.
-    fn file(&self) -> Option<&Path>;
-
-    /// Who may finish a pending Harness rename intent (see [`RenameIntent`]).
-    fn rename_authority(&self) -> Option<String>;
-
-    /// Whether a write can be sent now, without the engine mutex: checked
-    /// before work a write depends on (an Adopt publishes the skill first).
-    /// A daemon that connects on demand connects here.
-    fn ready<'a>(&'a self, d: &'a Arc<Daemon>) -> BoxFuture<'a, Result<()>>;
-
-    /// Sends `write` to the server and returns what it confirmed. Called
-    /// without the engine mutex, one write at a time. Only for a store
-    /// that isn't [`local`](AssignmentStore::local).
-    fn send<'a>(&'a self, d: &'a Arc<Daemon>, write: AssignmentWrite) -> BoxFuture<'a, Result<AssignmentUpdate>>;
-
-    /// This Machine's Assignment where it lives now (`GET`, and what a
-    /// Harness rename starts from). Called without the engine mutex.
-    fn get<'a>(&'a self, d: &'a Arc<Daemon>) -> BoxFuture<'a, Result<AssignmentSnapshot>>;
+/// A change to this Machine's Assignment.
+#[derive(Debug, Clone)]
+pub(crate) enum AssignmentWrite {
+    /// Toggles and defaults.
+    Changes(AssignmentChanges),
+    /// Both defaults and every toggle of one harness.
+    Harness { harness: String, enabled: bool },
 }
 
-/// The store for `cfg`: the server's for a joined Machine, else the file.
-/// `old_file`: see [`LocalAssignment::old_file`].
-pub(crate) fn for_machine(
-    cfg: &Config,
-    joined: Option<&DaemonState>,
-    old_file: Option<PathBuf>,
-) -> Box<dyn AssignmentStore> {
-    match joined {
-        Some(state) => Box::new(ServerAssignment {
-            snapshot: cfg.snapshot_path(),
-            mirror: cfg.assignment.clone(),
-            owner: state.registration_key(),
-        }),
-        None => Box::new(LocalAssignment {
-            file: cfg.assignment.clone(),
-            old_file,
-            revisions: cfg.standalone_assignment_path(),
-            machine_config: cfg.machine_config.clone(),
-            state_dir: cfg.state_dir.clone(),
-        }),
-    }
-}
-
-/// A joined Machine's Assignment: held by the server, which confirms each
-/// write over the session and sends every new revision. The daemon keeps the
-/// last snapshot, tagged with the registration it belongs to, and mirrors it
-/// to the Assignment file for reading.
-struct ServerAssignment {
-    snapshot: PathBuf,
-    mirror: PathBuf,
-    owner: String,
-}
-
-impl AssignmentStore for ServerAssignment {
-    fn load(&self) -> anyhow::Result<Option<AssignmentSnapshot>> {
-        match state::load_snapshot(&self.snapshot, Some(&self.owner)) {
-            Ok(Some(snap)) => Ok(Some(snap)),
-            Ok(None) => {
-                tracing::warn!("no stored assignment: leaving the harnesses alone until the server sends one");
-                Ok(None)
-            }
-            Err(e) => {
-                tracing::warn!("{e:#}; leaving the harnesses alone until the server sends an assignment");
-                Ok(None)
-            }
-        }
-    }
-
-    fn settle(&self) -> anyhow::Result<Option<AssignmentSnapshot>> {
-        let snapshot = self.load()?;
-        // The mirror is only a copy of the stored snapshot, for reading.
-        if let Some(snap) = &snapshot
-            && sk1ll_core::Assignment::load(&self.mirror).ok().as_ref() != Some(&snap.assignment)
-        {
-            self.write_mirror(snap);
-        }
-        Ok(snapshot)
-    }
-
-    fn save(&self, snap: &AssignmentSnapshot) -> Result<()> {
-        if let Some(e) = sk1ll_core::failpoint_error!(DaemonSnapshotSave, &self.snapshot) {
-            return Err(Error::Internal(anyhow::Error::new(e).context("saving the assignment snapshot")));
-        }
-        state::save_snapshot(&self.snapshot, snap, Some(&self.owner))?;
-        self.write_mirror(snap);
-        Ok(())
-    }
-
-    fn reload(&self, _: Option<&AssignmentSnapshot>) -> Result<Option<AssignmentSnapshot>> {
-        Ok(None)
-    }
-
-    fn finish_interrupted_rename(&self) -> Result<()> {
-        Ok(())
-    }
-
-    fn local(&self) -> Option<&LocalAssignment> {
-        None
-    }
-
-    fn file(&self) -> Option<&Path> {
-        None
-    }
-
-    fn rename_authority(&self) -> Option<String> {
-        Some(self.owner.clone())
-    }
-
-    fn ready<'a>(&'a self, d: &'a Arc<Daemon>) -> BoxFuture<'a, Result<()>> {
-        Box::pin(server::connected(d))
-    }
-
-    fn send<'a>(&'a self, d: &'a Arc<Daemon>, write: AssignmentWrite) -> BoxFuture<'a, Result<AssignmentUpdate>> {
-        Box::pin(async move {
-            server::connected(d).await?;
-            server::write_assignment(d, write).await
-        })
-    }
-
-    fn get<'a>(&'a self, d: &'a Arc<Daemon>) -> BoxFuture<'a, Result<AssignmentSnapshot>> {
-        Box::pin(async move { server::fetch_machine_assignment(d.ident.joined()?, &d.http).await })
-    }
-}
-
-impl ServerAssignment {
-    fn write_mirror(&self, snap: &AssignmentSnapshot) {
-        if let Err(e) = snap.assignment.save(&self.mirror) {
-            tracing::warn!("writing the assignment cache {}: {e}", self.mirror.display());
-        }
-    }
-}
-
-/// A standalone Machine's Assignment: the machine-local file, which the
-/// daemon and hand edits change. Its revision, kept next to the state file,
-/// grows with every change the daemon sees; it never becomes fleet state.
-pub(crate) struct LocalAssignment {
+/// The machine-local Assignment file, which the daemon and hand edits
+/// change. Its revision, kept next to the state file, grows with every
+/// change the daemon sees.
+pub(crate) struct AssignmentStore {
     file: PathBuf,
     /// For a read-only engine: where sk1ll 0.3.0 kept the file, read while
     /// no engine has moved it yet ([`Assignment::move_from`]).
@@ -215,74 +50,11 @@ pub(crate) struct LocalAssignment {
     state_dir: PathBuf,
 }
 
-impl AssignmentStore for LocalAssignment {
-    fn load(&self) -> anyhow::Result<Option<AssignmentSnapshot>> {
-        Ok(Some(self.observe()?.snapshot(None)))
-    }
-
-    fn settle(&self) -> anyhow::Result<Option<AssignmentSnapshot>> {
-        Ok(Some(self.settle_after(None)?))
-    }
-
-    fn save(&self, _: &AssignmentSnapshot) -> Result<()> {
-        Err(Error::Internal(anyhow::anyhow!("a machine-local Assignment is saved by a compare-and-swap, not stored")))
-    }
-
-    fn reload(&self, applied: Option<&AssignmentSnapshot>) -> Result<Option<AssignmentSnapshot>> {
-        let observed = self.observe()?;
-        if applied.is_some_and(|s| s.assignment == observed.assignment) {
-            return Ok(None);
-        }
-        Ok(Some(observed.snapshot(applied)))
-    }
-
-    fn finish_interrupted_rename(&self) -> Result<()> {
-        if let Some(intent) = RenameIntent::load(&self.state_dir, &self.machine_config, None)? {
-            intent.apply_standalone(&self.machine_config, &self.file)?;
-        }
-        Ok(())
-    }
-
-    fn local(&self) -> Option<&LocalAssignment> {
-        Some(self)
-    }
-
-    fn file(&self) -> Option<&Path> {
-        Some(&self.file)
-    }
-
-    fn rename_authority(&self) -> Option<String> {
-        None
-    }
-
-    fn ready<'a>(&'a self, _: &'a Arc<Daemon>) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn send<'a>(&'a self, _: &'a Arc<Daemon>, _: AssignmentWrite) -> BoxFuture<'a, Result<AssignmentUpdate>> {
-        Box::pin(async {
-            Err(Error::Internal(anyhow::anyhow!("a machine-local Assignment write is made in one step, not sent")))
-        })
-    }
-
-    /// The applied snapshot, with a hand edit of the file not applied yet
-    /// as the revision after it.
-    fn get<'a>(&'a self, d: &'a Arc<Daemon>) -> BoxFuture<'a, Result<AssignmentSnapshot>> {
-        Box::pin(async move {
-            let applied = d.applied();
-            match self.reload(applied.as_deref())? {
-                Some(snap) => Ok(snap),
-                None => Ok(applied.expect("a standalone Machine always has its Assignment").as_ref().clone()),
-            }
-        })
-    }
-}
-
-/// How often a machine-local write starts over because the file was edited
+/// How often a write starts over because the file was edited
 /// by hand while it was being made.
 const WRITE_ATTEMPTS: usize = 3;
 
-/// What a machine-local snapshot is derived from, read once: the exact bytes
+/// What a snapshot is derived from, read once: the exact bytes
 /// of the Assignment file and of its revision record, and what they hold.
 pub(crate) struct Observed {
     file: Option<Vec<u8>>,
@@ -302,7 +74,7 @@ impl Observed {
             (None, floor) => floor,
         };
         let revision = previous.map_or(1, |p| p.revision + u64::from(p.assignment != self.assignment));
-        AssignmentSnapshot { revision, assignment: self.assignment.clone(), registration: None }
+        AssignmentSnapshot { revision, assignment: self.assignment.clone() }
     }
 
     /// Whether `snap` is what the record holds already.
@@ -311,11 +83,66 @@ impl Observed {
     }
 }
 
-impl LocalAssignment {
+impl AssignmentStore {
+    /// The store for `cfg`. `old_file`: see [`AssignmentStore::old_file`].
+    pub(crate) fn new(cfg: &Config, old_file: Option<PathBuf>) -> Self {
+        Self {
+            file: cfg.assignment.clone(),
+            old_file,
+            revisions: cfg.assignment_revision_path(),
+            machine_config: cfg.machine_config.clone(),
+            state_dir: cfg.state_dir.clone(),
+        }
+    }
+
+    /// The snapshot to start from, read without writing anything.
+    pub(crate) fn load(&self) -> anyhow::Result<AssignmentSnapshot> {
+        Ok(self.observe()?.snapshot(None))
+    }
+
+    /// [`load`](AssignmentStore::load), for an engine that holds the machine
+    /// lock, as it starts: a hand edit made while no engine ran becomes a
+    /// revision of its own, and nothing is written if there was none.
+    pub(crate) fn settle(&self) -> anyhow::Result<AssignmentSnapshot> {
+        Ok(self.settle_after(None)?)
+    }
+
+    /// What a hand edit of the file changed, as the snapshot that follows
+    /// `applied`. `None`: nothing did. Writes nothing, so readers may call it.
+    pub(crate) fn reload(&self, applied: &AssignmentSnapshot) -> Result<Option<AssignmentSnapshot>> {
+        let observed = self.observe()?;
+        if applied.assignment == observed.assignment {
+            return Ok(None);
+        }
+        Ok(Some(observed.snapshot(Some(applied))))
+    }
+
+    /// Under the engine mutex and the machine lock: finishes a Harness
+    /// rename that stopped between its writes.
+    pub(crate) fn finish_interrupted_rename(&self) -> Result<()> {
+        if let Some(intent) = RenameIntent::load(&self.state_dir, &self.machine_config)? {
+            intent.apply(&self.machine_config, &self.file)?;
+        }
+        Ok(())
+    }
+
+    /// The file whose edits change the Assignment: an Input of the
+    /// reconcile, and watched.
+    pub(crate) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// The Assignment as it is now: the applied snapshot, or a hand edit not
+    /// applied yet as the revision after it.
+    pub(crate) fn get(&self, d: &Daemon) -> Result<AssignmentSnapshot> {
+        let applied = d.applied();
+        Ok(self.reload(&applied)?.unwrap_or_else(|| applied.as_ref().clone()))
+    }
+
     /// Reads the file and its revision record.
     pub(crate) fn observe(&self) -> Result<Observed> {
         let record = state::read_snapshot(&self.revisions)?;
-        let recorded = state::parse_snapshot(&self.revisions, record.as_deref(), None)?;
+        let recorded = state::parse_snapshot(&self.revisions, record.as_deref())?;
         let (mut file, mut assignment) = Assignment::observe(&self.file)?;
         if file.is_none()
             && let Some(old) = &self.old_file
@@ -356,16 +183,13 @@ impl LocalAssignment {
     pub(crate) fn write(&self, d: &Daemon, eng: &mut Engine, write: &AssignmentWrite) -> Result<AssignmentUpdate> {
         self.write_with(d, eng, |base, assignment| match write {
             AssignmentWrite::Changes(changes) => {
-                check_expected(changes, base, d.ident.machine_id())?;
+                check_expected(changes, base, &d.machine_id)?;
                 apply_changes(assignment, changes, d)
             }
             AssignmentWrite::Harness { harness, enabled } => {
                 known_harness(d, harness)?;
                 assignment.set_harness(harness, *enabled);
                 Ok(())
-            }
-            AssignmentWrite::RenameHarness(_) => {
-                Err(Error::Internal(anyhow::anyhow!("a machine-local Harness rename is made in one step")))
             }
         })
     }
@@ -386,14 +210,14 @@ impl LocalAssignment {
         eng: &mut Engine,
         edit: impl Fn(&AssignmentSnapshot, &mut Assignment) -> Result<()>,
     ) -> Result<AssignmentUpdate> {
-        d.ensure_managed()?;
+        d.require_repo()?;
         d.lock_repo(eng)?;
         for _ in 0..WRITE_ATTEMPTS {
             self.finish_interrupted_rename()?;
             // Made from the file as it is now, a hand edit included.
             let observed = self.observe()?;
             let applied = d.applied();
-            let base = observed.snapshot(applied.as_deref());
+            let base = observed.snapshot(Some(&applied));
             let mut assignment = base.assignment.clone();
             edit(&base, &mut assignment)?;
             if assignment == base.assignment {
@@ -401,18 +225,18 @@ impl LocalAssignment {
                 if !observed.records(&base) && !self.swap(&observed, &base)? {
                     continue;
                 }
-                let newer = (applied.as_deref() != Some(&base)).then(|| base.clone());
+                let newer = (*applied != base).then(|| base.clone());
                 let errors = d.install_assignment(eng, newer);
-                return Ok(AssignmentUpdate { revision: base.revision, assignment, entries: Vec::new(), errors });
+                return Ok(AssignmentUpdate { revision: base.revision, assignment, errors });
             }
-            let snap = AssignmentSnapshot { revision: base.revision + 1, assignment, registration: None };
+            let snap = AssignmentSnapshot { revision: base.revision + 1, assignment };
             if !self.swap(&observed, &snap)? {
                 tracing::info!("the Assignment file changed while a write was made from it; making it again");
                 continue;
             }
             let (revision, assignment) = (snap.revision, snap.assignment.clone());
             let errors = d.install_assignment(eng, Some(snap));
-            return Ok(AssignmentUpdate { revision, assignment, entries: Vec::new(), errors });
+            return Ok(AssignmentUpdate { revision, assignment, errors });
         }
         Err(Error::Conflict("the Assignment file kept changing while this write was made; try again".into()))
     }
@@ -437,7 +261,7 @@ impl LocalAssignment {
             return Ok(false);
         }
         if !base.records(next) {
-            state::save_snapshot(&self.revisions, next, None)?;
+            state::save_snapshot(&self.revisions, next)?;
         }
         Ok(true)
     }
@@ -450,12 +274,9 @@ fn known_harness(d: &Daemon, harness: &str) -> Result<()> {
     Ok(())
 }
 
-/// A write made from a stale view is refused, as the server refuses it.
+/// A write made from a stale view is refused.
 fn check_expected(changes: &AssignmentChanges, applied: &AssignmentSnapshot, machine: &str) -> Result<()> {
     let Some(expected) = &changes.expected else { return Ok(()) };
-    if expected.registration.is_some() {
-        return Err(Error::Conflict("this Machine is standalone now; reload its Assignment before changing it".into()));
-    }
     if applied.revision != expected.revision {
         return Err(Error::Conflict(format!(
             "the Assignment of `{machine}` changed since revision {} (now {}); reload it",
@@ -465,11 +286,12 @@ fn check_expected(changes: &AssignmentChanges, applied: &AssignmentSnapshot, mac
     Ok(())
 }
 
-/// Applies `changes` as the server does ([`Assignment::apply`]): changing a
+/// Applies `changes`, replaced Harnesses first and then each toggle
+/// ([`Assignment::apply`]): changing a
 /// default first records every item's current value by Item ID, so each
 /// item needs one.
 fn apply_changes(assignment: &mut Assignment, changes: &AssignmentChanges, d: &Daemon) -> Result<()> {
-    let root = d.ident.repo();
+    let root = d.repo_root();
     let mut repo = Repo::open(root)?;
     // A pending pull's tree is partial: no Item IDs are written into it.
     if !repo.pull_pending()? && repo.assign_missing_ids()? > 0 {
@@ -482,6 +304,10 @@ fn apply_changes(assignment: &mut Assignment, changes: &AssignmentChanges, d: &D
         (skills.into_iter().flatten().collect(), rules.into_iter().flatten().collect());
     let existing = ExistingItems::new(skills, rules);
     let invalid = || Error::BadRequest("item toggles need an Item ID; defaults need enabled and take no item".into());
+    for (harness, replacement) in &changes.replace {
+        known_harness(d, harness)?;
+        assignment.harnesses.insert(harness.clone(), replacement.clone());
+    }
     for change in &changes.changes {
         known_harness(d, &change.harness)?;
         let toggle = Toggle {

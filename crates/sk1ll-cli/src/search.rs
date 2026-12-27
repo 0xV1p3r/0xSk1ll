@@ -5,7 +5,7 @@ use anyhow::Result;
 use sk1ll_core::search::{ItemMatches, SearchQuery, SearchResults, matches_known};
 use sk1ll_daemon::local_api::endpoints as ep;
 
-use crate::fleet::Session;
+use crate::session::Session;
 use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]

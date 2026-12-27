@@ -5,16 +5,8 @@
 //! and response types. The daemon's router serves each declaration, and
 //! [`Client::call`](crate::client::Client::call) sends it.
 //!
-//! `POST /join` is for a machine that was removed (or whose token the server
-//! rejects): the daemon joins again and then restarts itself in place with
-//! the new credentials, so the socket goes away for a moment.
-//!
 //! The socket's directory must be ours and mode 0700, and connections from
 //! other users are refused.
-//!
-//! Server pass-throughs (the daemon adds its machine token; 503 while the
-//! server is unreachable) carry the server's bodies (`sk1ll-proto`): see
-//! [`endpoints`].
 //!
 //! Every request carries [`API_HEADER`]; a daemon of another [`API_VERSION`]
 //! answers 426 and says to restart it.
@@ -38,7 +30,7 @@ pub use types::*;
 
 /// The version of this local API. Bump it on any change an older daemon or
 /// client would misread; additive fields with serde defaults don't need one.
-pub const API_VERSION: u32 = 4;
+pub const API_VERSION: u32 = 5;
 
 /// Request header carrying the client's [`API_VERSION`]. A daemon refuses a
 /// request that names another version (426); one without it is accepted.
@@ -50,8 +42,7 @@ pub trait Endpoint {
     const METHOD: Method;
     /// The router's path, a `{name}` segment for each path parameter.
     const ROUTE: &'static str;
-    /// What the URL carries: the path parameters in order (`()`, `&str`,
-    /// `(&str, &str)`, `i64`), or a query (see [`Url`]).
+    /// What the URL carries: the path parameters in order (`()`, `&str`), or a query (see [`Url`]).
     type Path<'a>: Url;
     /// The JSON body.
     type Req: Serialize;
@@ -99,18 +90,6 @@ impl Url for &str {
     }
 }
 
-impl Url for (&str, &str) {
-    fn url(&self, route: &str) -> String {
-        fill(route, &[self.0, self.1])
-    }
-}
-
-impl Url for i64 {
-    fn url(&self, route: &str) -> String {
-        fill(route, &[&self.to_string()])
-    }
-}
-
 impl Url for Fresh {
     fn url(&self, route: &str) -> String {
         query(route, &[("fresh", self.fresh.then_some("true"))])
@@ -120,6 +99,12 @@ impl Url for Fresh {
 impl Url for &ItemQuery {
     fn url(&self, route: &str) -> String {
         query(route, &[("item", Some(&self.item))])
+    }
+}
+
+impl Url for &DivergenceQuery {
+    fn url(&self, route: &str) -> String {
+        query(route, &[("source", Some(&self.source.to_string()))])
     }
 }
 
@@ -170,21 +155,6 @@ impl Url for (&str, &ImportChangesQuery) {
 impl Url for SyncPreviewQuery {
     fn url(&self, route: &str) -> String {
         query(route, &[("force", self.force.then_some("true"))])
-    }
-}
-
-impl Url for &LogQuery {
-    fn url(&self, route: &str) -> String {
-        let (before, limit) = (self.before.map(|b| b.to_string()), self.limit.map(|l| l.to_string()));
-        let params = [
-            ("machine", self.machine.as_deref()),
-            ("harness", self.harness.as_deref()),
-            ("author", self.author.as_deref()),
-            ("item", self.item.as_deref()),
-            ("before", before.as_deref()),
-            ("limit", limit.as_deref()),
-        ];
-        query(route, &params)
     }
 }
 

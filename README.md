@@ -10,12 +10,12 @@
 </p>
 
 <p align="center">
-  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="docs/cli.md">CLI reference</a> · <a href="docs/fleet.md">Self-hosting</a>
+  <a href="#install">Install</a> · <a href="#quick-start">Quick start</a> · <a href="docs/cli.md">CLI reference</a> · <a href="docs/machines.md">Several machines</a>
 </p>
 
 Write a code review skill once and use it in both Claude Code and Codex. Keep your deployment skill in Codex on your workstation. **0xSk1ll** lets you choose which skills and rules each tool gets on each machine.
 
-Use the Linux desktop app or the `sk1ll` CLI. Everything runs locally on one machine. To sync several machines, you can [host your own server](docs/fleet.md).
+Use the Linux desktop app or the `sk1ll` CLI. Everything runs locally, and one machine is enough. Several machines [sync directly with each other over SSH](docs/machines.md), with no server to host. Any Git remote can be a backup.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/library-dark.png">
@@ -29,8 +29,8 @@ You need **Linux** and **Git 2.40 or newer** on your `PATH`. Choose a [release d
 | Linux system | Download | Includes |
 | --- | --- | --- |
 | Debian or Ubuntu (x86_64) | `0xSk1ll_<version>_amd64.deb` | Desktop app and CLI |
-| x86_64 | `sk1ll-<version>-x86_64-linux.tar.gz` | Desktop app, CLI and server |
-| ARM64 | `sk1ll-<version>-aarch64-linux.tar.gz` | CLI and server |
+| x86_64 | `sk1ll-<version>-x86_64-linux.tar.gz` | Desktop app and CLI |
+| ARM64 | `sk1ll-<version>-aarch64-linux.tar.gz` | CLI |
 
 Download `SHA256SUMS` to the same directory and run `sha256sum --check --ignore-missing SHA256SUMS` to verify the package.
 
@@ -40,7 +40,7 @@ Download `SHA256SUMS` to the same directory and run `sha256sum --check --ignore-
 
 ## Quick start
 
-Open the desktop app or run `sk1ll setup`. Choose a standalone repo, select your tools and start the background daemon.
+Open the desktop app or run `sk1ll setup`. Start a new skills repo, select your tools and start the background daemon.
 
 ### Share a rule across tools
 
@@ -84,29 +84,46 @@ Run `sk1ll harnesses --all` to see available tools. A **harness** is a configure
 
 ## Sync across machines
 
-A **fleet** is a group of machines sharing one repo. [Deploy the server with Docker and connect your first machine](docs/fleet.md), then run `sk1ll fleet invite` there. Run the printed join command on the next machine.
+You need SSH access from one machine to the other. [Tailscale works too](docs/machines.md#on-a-tailnet). Ask on one machine and agree on the other:
 
-Try changes locally before sharing them. Your tools use your **draft** right away. When you're ready, review it and push the changes you want to share.
+```sh
+sk1ll peer add me@laptop     # on desktop, shows a code
+sk1ll peer accept desktop    # on laptop, once it shows the same code
+```
+
+Your tools use your **draft** right away, so you can try changes locally. When you commit, linked machines get the change directly.
 
 ```sh
 sk1ll draft
 sk1ll diff commits
-sk1ll commit commits --push
+sk1ll commit commits
 ```
 
-The server tells the other machines to pull. Each machine keeps its own choices about which tools get the rule. You can change those choices in the desktop app’s **Assignment matrix**.
+Each machine keeps its own choices about which tools get the rule. You can change those choices in the desktop app’s **Assignment matrix**, for a linked machine too if you allow it there. If two machines commit while apart, both histories stay until you merge them with `sk1ll resolve`.
+
+A linked machine can change the instructions your agents follow. [Link only machines you trust](docs/machines.md).
+
+## Back up
+
+```sh
+sk1ll backup set git@github.com:me/skills.git
+sk1ll backup auto on
+```
+
+The backup is a plain Git remote, and nothing depends on it. `sk1ll clone <url>` brings your skills, rules and their history back. [Assignments, drafts and links stay on each machine](docs/machines.md#restore-from-a-backup).
 
 ## Updates
 
 The desktop app installed from the Debian package checks for updates at startup. Turn this off in **Settings → App updates**. The CLI reports new releases in `sk1ll status` unless you set `SK1LL_NO_UPDATE_CHECK=1`.
 
-Keep the server and all machines on the same release. See the [changelog](CHANGELOG.md) for what changed.
+Keep linked machines on the same release. See the [changelog](CHANGELOG.md) for what changed.
 
 ## Documentation
 
 - [CLI reference](docs/cli.md) covers the repo layout, commands, drafts and conflict resolution.
 - [Configuration](docs/configuration.md) lists tool paths, presets and assignment options.
-- [Desktop app](docs/gui.md) and [fleet setup](docs/fleet.md) cover managing several machines.
+- [Machines, backup and the daemon](docs/machines.md) covers linking machines, Git backup and restoring from one.
+- [Desktop app](docs/gui.md) describes its screens, updates and build.
 - [Known limitations](docs/known-limitations.md) explains the edge cases around sync and recovery.
 - [Development](docs/development.md), [Skills API](docs/skills-api.md), [glossary](GLOSSARY.md) and [decision records](docs/adr/) cover the project internals.
 

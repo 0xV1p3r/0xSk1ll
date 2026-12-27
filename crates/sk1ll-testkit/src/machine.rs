@@ -104,7 +104,7 @@ impl MachineToml {
 
 /// One Machine's files, without a daemon, in one temporary directory: a
 /// [`SkillsRepo`] at `repo/`, `machine.toml` (ID `test`, presets off),
-/// `assignment.json`, the daemon's state file `state/daemon.json`, and a
+/// `assignment.json`, the daemon's state file `state/daemon-state.json`, and a
 /// [`Home`] for the commands run on it. No daemon listens on its socket.
 #[derive(Debug)]
 pub struct Machine {
@@ -142,9 +142,9 @@ impl Machine {
         self.root().join("assignment.json")
     }
 
-    /// The daemon's state file (`daemon.json`): absent until joined.
+    /// The daemon's state file.
     pub fn daemon_state(&self) -> PathBuf {
-        self.root().join("state/daemon.json")
+        self.root().join("state/daemon-state.json")
     }
 
     /// A socket path no daemon listens on.

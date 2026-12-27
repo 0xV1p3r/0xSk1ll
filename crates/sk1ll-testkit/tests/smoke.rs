@@ -93,16 +93,3 @@ fn a_child_crash_at_a_failpoint_ends_the_process_there() {
     assert_eq!(out.status.code(), Some(child::CRASHED), "{}", sk1ll_testkit::text(&out));
     assert_eq!(sk1ll_testkit::read(&path), before);
 }
-
-#[cfg(feature = "server")]
-#[tokio::test(flavor = "multi_thread")]
-async fn a_server_restarts_on_its_port_with_its_data() {
-    let mut server = sk1ll_testkit::server::Server::start().await;
-    let (port, head) = (server.port(), server.head());
-    assert!(head.is_some(), "a fresh server has its root commit");
-    assert!(!server.join_code().await.is_empty());
-    server.stop();
-    assert!(server.http().get(format!("{}/healthz", server.url())).send().await.is_err());
-    server.restart().await;
-    assert_eq!((server.port(), server.head()), (port, head));
-}

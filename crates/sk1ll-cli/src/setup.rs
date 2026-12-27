@@ -1,91 +1,103 @@
 //! `sk1ll setup`: first-run setup on the command line, the same steps as the
 //! GUI's setup wizard, through the running daemon or an engine in this process.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use sk1ll_core::{HarnessChange, HarnessChoice, ItemRef, MachineConfig};
+use sk1ll_core::{HarnessChange, HarnessChoice};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, Connection, DaemonMode, HarnessCandidatesRequest,
-    HarnessChangeRequest, ReviewedCandidate, SetHarnessEnabled,
+    AdoptCandidatesRequest, CandidateOutcome, CandidateSelection, HarnessCandidatesRequest, HarnessChangeRequest,
+    LinkState, ReviewedCandidate, SetHarnessEnabled,
 };
 use sk1ll_daemon::service::{self, Manager, Started};
-use sk1ll_daemon::{DaemonState, JoinOptions};
-use sk1ll_proto::{AssignmentChanges, ToggleChange, ToggleKind};
 
 use crate::Cli;
-use crate::fleet::{Session, daemon_config, runtime};
+use crate::session::{Access, Session, daemon_config, runtime};
+
+/// Where the repo comes from on a Machine without one.
+enum Start {
+    New,
+    Clone,
+    Machine,
+}
 
 pub(crate) fn run(cli: &Cli) -> Result<()> {
     let cfg = daemon_config(cli)?;
-    if let Some(state) = DaemonState::load(&cfg.state)? {
-        if state.revoked {
-            bail!("this machine was removed from its fleet; join again with `sk1ll join <server-url> <code>`");
-        }
-        println!("this machine already joined {} as `{}`; nothing to set up", state.server_url, state.machine_id);
-        return Ok(());
-    }
     // The running daemon, else an engine in this process for the located repo.
-    let session = Session::any(cli)?;
-    let daemon = !session.in_process();
+    let mut session = Session::any(cli, Access::Write)?;
     let repo = session.status.repo.clone();
-    // A standalone repo made with `sk1ll init`: how the machine is used is
-    // decided, the harnesses and the daemon are still to set up.
-    let existing = repo.join(".git").exists();
     sk1ll_core::git::require_git(sk1ll_core::git::MIN_VERSION)?;
     let mut input = Input::stdin();
 
-    let path = if existing {
-        println!("Using the skills repo at {} (join a fleet later with `sk1ll join`).", repo.display());
-        0
+    let start = if repo.join(".git").exists() {
+        println!("Using the skills repo at {}.", repo.display());
+        None
     } else {
-        println!("How will this machine use 0xSk1ll?");
-        println!("  1) Only this machine: a local skills repo; you can join a fleet later");
-        println!("  2) Join a fleet: you have a join code from another machine");
-        println!("  3) Join as the first machine: you have the deployed server's admin token");
+        println!("Where does this machine's skills repo come from?");
+        println!("  1) A new one here; you can connect other machines later");
+        println!("  2) A Git remote that has it, such as your backup");
+        println!("  3) Another machine that runs 0xSk1ll, over SSH");
         loop {
             match input.line("Choose [1]: ")?.as_str() {
-                "" | "1" => break 1,
-                "2" => break 2,
-                "3" => break 3,
+                "" | "1" => break Some(Start::New),
+                "2" => break Some(Start::Clone),
+                "3" => break Some(Start::Machine),
                 _ => println!("enter 1, 2 or 3"),
             }
         }
     };
+    match start {
+        Some(Start::Clone) => {
+            let url = input.required("Git URL: ")?;
+            crate::take_repo(&session, &crate::local_path(&url)?)?;
+            println!("cloned the skills repo into {}", repo.display());
+        }
+        Some(Start::Machine) => {
+            // Linking takes a running daemon.
+            if session.in_process() {
+                drop(session);
+                if !start_daemon(&mut input, cli)? {
+                    bail!("connecting to another machine needs the daemon; start it, then run `sk1ll setup` again");
+                }
+                session = wait_for_daemon(cli)?;
+            }
+            connect(&mut input, &session)?;
+        }
+        _ => {}
+    }
+    session.status = session.block(session.client.status())?;
+    let review = session.status.review_harnesses;
 
     println!();
-    choose_harnesses(&mut input, &cfg.machine_config, &session, existing)?;
+    choose_harnesses(&mut input, &cfg.machine_config, &session, start.is_none() && !review)?;
     println!();
 
-    let joined = if existing {
-        None
-    } else if path == 1 {
+    if !session.status.repo_ready {
         session.block(session.client.init())?;
         println!("created the skills repo at {}", repo.display());
-        None
-    } else {
-        // The join sets the repo up; this process's engine has no part in it.
-        drop(session);
-        Some(join(&mut input, &cfg, path == 3, &repo)?)
-    };
-
-    if let Some((machine_id, copied, via_daemon)) = &joined
-        && !copied
-    {
-        println!();
-        println!("{machine_id} starts with every skill and rule off.");
-        if input.yes("Turn on everything, including skills and rules added later?", true)? {
-            turn_everything_on(cli, machine_id, *via_daemon)?;
-            println!("turned on everything for {machine_id}");
+    }
+    if review {
+        let content = session.block(session.client.repo(false))?;
+        let question = format!(
+            "Put {} and {} into these harnesses now?",
+            crate::plural(content.skills.len(), "skill", "skills"),
+            crate::plural(content.rules.len(), "rule", "rules")
+        );
+        if input.yes(&question, true)? {
+            session.block(session.client.call::<ep::ConfirmHarnesses>((), &()))?;
+            println!("done; turn single items off with `sk1ll assign`");
         } else {
-            println!("assign items with `sk1ll assign` or in the GUI's Assignment matrix");
+            println!("nothing goes into your harnesses until you run `sk1ll harnesses confirm`");
         }
     }
 
-    if !daemon {
+    let backed_up = session.block(session.client.status())?.backup.is_some();
+    if session.in_process() {
+        // The daemon takes over from this process's engine.
+        drop(session);
         println!();
         if !start_daemon(&mut input, cli)? {
             let overrides = path_overrides(cli, &repo);
@@ -97,7 +109,67 @@ pub(crate) fn run(cli: &Cli) -> Result<()> {
     println!();
     println!("Next, let agents add skills for you:");
     println!("  sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll");
+    if !matches!(start, Some(Start::Machine)) {
+        println!("Connect another machine: sk1ll peer add <ssh destination>");
+    }
+    if !backed_up {
+        println!("Back the repo up to a Git remote: sk1ll backup set <url>");
+    }
     Ok(())
+}
+
+fn wait_for_daemon(cli: &Cli) -> Result<Session> {
+    let rt = runtime()?;
+    let client = crate::session::client(cli)?;
+    let answers = rt.block_on(async {
+        for _ in 0..60 {
+            if client.status().await.is_ok() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        false
+    });
+    if !answers {
+        bail!("the daemon didn't start in time; run `sk1ll setup` again once it runs");
+    }
+    Session::any(cli, Access::Write)
+}
+
+/// Links another Machine and waits until its repo is here.
+fn connect(input: &mut Input, session: &Session) -> Result<()> {
+    println!("This machine has to reach the other one with `ssh`, without a password prompt.");
+    let tailnet = session.block(session.client.call::<ep::Tailnet>((), &()))?;
+    let online: Vec<_> = tailnet.machines.iter().filter(|machine| machine.online).collect();
+    if !online.is_empty() {
+        println!("Online on your tailnet:");
+        for machine in online {
+            println!("  {}", crate::terminal_text(&machine.destination));
+        }
+    }
+    let destination = input.required("SSH destination (such as me@laptop): ")?;
+    let machine = crate::peer::add(session, &destination, true, true)?;
+    println!("waiting for that and for its skills repo (Ctrl-C to stop; `sk1ll setup` picks it up again)");
+    let mut said = None;
+    for _ in 0..600 {
+        if session.block(session.client.status())?.repo_ready {
+            println!("got its skills repo");
+            return Ok(());
+        }
+        let view = session.block(session.client.call::<ep::Peers>((), &()))?;
+        let Some(peer) = view.peers.into_iter().find(|p| p.id == machine) else {
+            bail!("the link was removed meanwhile");
+        };
+        if matches!(peer.link, LinkState::Declined | LinkState::Removed) {
+            bail!("the user of {} turned the link down", crate::terminal_text(&peer.name));
+        }
+        if let Some(problem) = peer.problem.as_ref().filter(|_| peer.problem != said) {
+            println!("  {}", crate::peer::terminal_lines(&problem.message));
+            said = peer.problem;
+        }
+        session.sleep(Duration::from_secs(1));
+    }
+    bail!("the other machine hasn't agreed yet; run `sk1ll setup` again once it has")
 }
 
 /// The path flags this run was given, so the printed commands act on the same repo and
@@ -226,119 +298,6 @@ fn apply_change(session: &Session, change: HarnessChange) -> Result<bool> {
     Ok(!preview.placed.is_empty())
 }
 
-/// Returns the machine id, whether the assignment was copied, and whether the daemon joined.
-fn join(input: &mut Input, cfg: &sk1ll_daemon::Config, create: bool, repo: &Path) -> Result<(String, bool, bool)> {
-    if create {
-        println!("Deploy the server first. See the deployment section in docs/fleet.md.");
-    }
-    let server_url = loop {
-        let url = input.line("Server URL: ")?;
-        if url.starts_with("http://") || url.starts_with("https://") {
-            break url;
-        }
-        println!("the URL must start with http:// or https://");
-    };
-    if sk1ll_daemon::join::insecure_http(&server_url) {
-        println!("warning: plain HTTP sends this machine's token unencrypted");
-    }
-    let (code, admin_token) = if create {
-        match std::env::var("SK1LL_SERVER_ADMIN_TOKEN").ok().filter(|t| !t.trim().is_empty()) {
-            Some(token) => {
-                println!("using SK1LL_SERVER_ADMIN_TOKEN from the environment");
-                (String::new(), Some(token))
-            }
-            None => (String::new(), Some(input.secret("Admin token (used once, not saved): ")?)),
-        }
-    } else {
-        (input.secret("Join code: ")?, None)
-    };
-    let default_id = MachineConfig::load(&cfg.machine_config)?.id;
-    let machine_id = Some(input.line(&format!("Machine id [{default_id}]: "))?).filter(|id| !id.is_empty());
-    let copy_from = if create {
-        None
-    } else {
-        Some(input.line("Copy the assignment from machine (empty for none): ")?).filter(|m| !m.is_empty())
-    };
-    let copied = copy_from.is_some();
-    let opts = JoinOptions { server_url, code, admin_token, machine_id, copy_from, repo: repo.to_path_buf() };
-    let (joined, via_daemon) = runtime()?.block_on(sk1ll_daemon::join_or_rejoin(cfg, opts))?;
-    println!("joined the fleet as {} with the repo at {}", joined.machine_id, joined.repo.display());
-    Ok((joined.machine_id, copied, via_daemon))
-}
-
-/// Through the daemon that joined (once it restarted with the new
-/// credentials and reconnected), else an engine in this process.
-fn turn_everything_on(cli: &Cli, machine_id: &str, via_daemon: bool) -> Result<()> {
-    let session = if via_daemon {
-        let rt = runtime()?;
-        let client = crate::fleet::client(cli)?;
-        let connected = rt.block_on(async {
-            for _ in 0..60 {
-                if client
-                    .status()
-                    .await
-                    .is_ok_and(|s| s.mode == DaemonMode::Joined && s.connection == Connection::Connected)
-                {
-                    return true;
-                }
-                tokio::time::sleep(Duration::from_millis(500)).await;
-            }
-            false
-        });
-        if !connected {
-            bail!("the daemon didn't reconnect to the server in time; turn items on with `sk1ll assign` later");
-        }
-        drop(rt);
-        Session::any(cli)?
-    } else {
-        Session::any(cli)?
-    };
-    let harnesses: Vec<String> = session.block(session.client.harnesses())?.into_iter().map(|h| h.name).collect();
-    let repo = session.block(session.client.repo(true))?;
-    let items: Vec<_> = repo
-        .skills
-        .into_iter()
-        .map(|s| (ItemRef::Skill(s.name), s.id))
-        .chain(repo.rules.into_iter().map(|r| (ItemRef::Rule(r.name), r.id)))
-        .collect();
-    let changes = AssignmentChanges { changes: everything_on(&harnesses, &items), expected: None };
-    session.block(session.client.set_assignment(machine_id, &changes))?;
-    Ok(())
-}
-
-/// Defaults first: changing a default records each existing item's value as
-/// an explicit toggle, which the item toggles then set to on.
-/// Turns everything on in `harnesses`. An item without an Item ID yet has no
-/// toggle to set; the defaults cover it.
-fn everything_on(
-    harnesses: &[String],
-    items: &[(sk1ll_core::ItemRef, Option<sk1ll_core::ItemId>)],
-) -> Vec<ToggleChange> {
-    harnesses
-        .iter()
-        .flat_map(|harness| {
-            let toggle = |kind, item_id, name| ToggleChange {
-                harness: harness.clone(),
-                kind,
-                item_id,
-                name,
-                enabled: Some(true),
-            };
-            [toggle(ToggleKind::NewSkillsDefault, None, None), toggle(ToggleKind::NewRulesDefault, None, None)]
-                .into_iter()
-                .chain(items.iter().filter_map(move |(item, id)| {
-                    let id = id.as_ref()?;
-                    let kind = match item {
-                        sk1ll_core::ItemRef::Skill(_) => ToggleKind::Skill,
-                        sk1ll_core::ItemRef::Rule(_) => ToggleKind::Rule,
-                        _ => return None,
-                    };
-                    Some(toggle(kind, Some(id.clone()), Some(item.name().into())))
-                }))
-        })
-        .collect()
-}
-
 fn start_daemon(input: &mut Input, cli: &Cli) -> Result<bool> {
     let custom = cli.daemon_socket.is_some() || std::env::var_os("SK1LL_DAEMON_SOCKET").is_some_and(|v| !v.is_empty());
     if custom {
@@ -401,19 +360,10 @@ impl Input {
         }
     }
 
-    /// Without echo when standard input is a terminal.
-    fn secret(&mut self, prompt: &str) -> Result<String> {
-        let terminal = std::io::stdin().is_terminal();
-        let stty = |arg: &str| std::process::Command::new("stty").arg(arg).status().is_ok_and(|s| s.success());
-        let hidden = terminal && stty("-echo");
-        let answer = self.line(prompt);
-        if hidden {
-            stty("echo");
-            println!();
-        }
-        let answer = answer?;
+    fn required(&mut self, prompt: &str) -> Result<String> {
+        let answer = self.line(prompt)?;
         if answer.is_empty() {
-            bail!("{} is required", prompt.trim_end_matches([':', ' ']).to_lowercase());
+            bail!("{} is required", prompt.trim_end_matches([':', ' ']));
         }
         Ok(answer)
     }

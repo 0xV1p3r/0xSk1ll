@@ -78,9 +78,8 @@ rename, which stays pending, rather than being replaced.
 The machine lock is a set of OS file locks, one for each file an engine
 writes outside the repo, the harness directories and sk1ll's state
 directory: the state file, `machine.toml`, `assignment.json` and the files
-kept beside the state file (`daemon-assignment.json`,
-`standalone-assignment.json`, `standalone-state.json`, the notifications
-shown). Each lock is keyed on the file's real path (with every symlink
+kept beside the state file (`assignment-revision.json`,
+`machine-identity.json`, `peers.json`, the notifications shown). Each lock is keyed on the file's real path (with every symlink
 resolved, the file's own included). The lock files are all kept in `locks/`
 in sk1ll's state directory (`SK1LL_STATE_DIR`, default
 `$XDG_STATE_HOME/sk1ll`), each named by a hash of the real path it stands
@@ -93,8 +92,7 @@ Machine and exclude each other, as long as they use the same state
 directory: two engines run with different `SK1LL_STATE_DIR` or
 `XDG_STATE_HOME` (or `HOME`) take different locks and don't see each
 other's pending rename. Two state files in one directory share
-`standalone-assignment.json` and `standalone-state.json`, so they are one
-Machine. A symlink retargeted while an engine runs is not followed by its
+`assignment-revision.json` and `peers.json`, so they are one Machine. A symlink retargeted while an engine runs is not followed by its
 lock, nor by its pending rename. Two config dirs that share none of them
 are two Machines, even if their `machine.toml` files name the same harness
 directories: only each harness directory's own lock keeps their syncs apart
@@ -121,7 +119,7 @@ name is then unlinked, so a concurrent rename onto that old name in the gap
 can be lost. The same fallback applies when sync detaches an incumbent into
 its backup slot.
 
-## First baseline and join recovery
+## First baseline
 
 An unborn repo's first baseline publishes each missing file without replacing
 anything, using pinned, no-follow directory traversal. If a later file is
@@ -129,11 +127,6 @@ obstructed, HEAD and the index stay unchanged. Files already published are kept
 as draft, because deleting them could lose edits made after publication. Move
 those files aside with the obstruction before retrying the first pull.
 
-Standalone join uses the same no-replace directory renames as sync. The empty
-directory placement window described above also applies to publishing its
-prepared clone and restoring its backup on platforms without that support.
-A concurrent obstruction is kept, and rollback refuses to overwrite it.
-The error identifies the backup to restore after moving the obstruction aside.
 On non-Unix platforms init and first-baseline file publication fail rather than
 use a path traversal that could follow a concurrent symlink replacement.
 
@@ -186,25 +179,9 @@ pull or daemon reconcile finishes the pull side as any pull does, clears the
 run's staging, and saves a report of each version still in recovery, with
 its `sk1ll recover adopt <id>`. `sk1ll status`, every `sk1ll pull` and the
 app's Draft screen show that report until you have adopted or discarded each
-version in it. Its notes (staging left as it is, a deletion of yours) have
-nothing to adopt: they stay until you dismiss them with `sk1ll recover
-dismiss-notes` or **Dismiss notes** in the app. An index entry the pull's un-commit staged at a kept path is
-reset to `HEAD`'s only where the journal names it as the run's own and it is
-still exactly that. Any other staging at a kept path is left as it is, and
-the report says so.
-
-## An index change while keep mine resets a kept path
-
-Keep mine checks a kept path's staging to tell yours from what the pull's
-un-commit staged, and later resets that path's index entry to `HEAD`'s. In
-between, as separate commands, it journals the path, moves its file into
-recovery and saves the journal. A `git add` (or another command that changes
-the index) that lands on that path anywhere from the staging check through
-the reset is undone by the reset; no duration is promised for that window,
-though it covers only those few steps for one path. What was staged is not lost: the
-staged content is in the object store until it is garbage-collected (`git
-fsck --lost-found` finds it), and the kept file itself is in recovery. Stage
-it again after the keep is done.
+version in it. Its notes (a deletion of yours, say) have nothing to adopt: they stay
+until you dismiss them with `sk1ll recover dismiss-notes` or **Dismiss notes**
+in the app. Staging at a kept path is left as it is.
 
 ## A deletion during keep mine's settlement
 
@@ -216,26 +193,15 @@ back where you just deleted the Baseline's file. Nothing of yours is lost,
 since the file put back is your kept version. Delete it again if you meant
 to, or restore the item with `sk1ll restore <item>`.
 
-## Staging the same content keep mine staged
-
-The pull's un-commit records the exact index entry it leaves at each path of
-the commits it turns back into Draft, and keep mine treats a staged path as
-its own only while the entry is still exactly that. If you stage content
-identical to that entry (same mode and blob) yourself, keep mine can't tell
-your staging from its own, and may reset it. The content is not lost: it is
-in the commit the un-commit turned back into Draft (in the reflog), and keep
-mine keeps the file itself in recovery. Stage it again after the keep is
-done.
-
 ## Filter drivers in the skills repo
 
 The skills repo doesn't support git filter drivers (Git LFS and the like):
-the server is plain git over HTTP and has no LFS endpoint. A pull onto a
+linked Machines exchange Git objects only, not what a driver keeps elsewhere.
+A pull onto a
 Baseline that writes a file through one stops before it changes anything
 and the Machine stays Blocked until `filter=` is gone from `.gitattributes`
-(the repo's or the Machine's own `.git/info/attributes`). The server refuses
-a push whose tree gives a file one, by its `.gitattributes` alone, and
-`sk1ll commit` refuses to commit such a tree by the same rule. A driver needn't be configured on the
+(the repo's or the Machine's own `.git/info/attributes`). `sk1ll commit`
+refuses to commit a tree that gives a file one, by its `.gitattributes` alone. A driver needn't be configured on the
 Machine for its attribute to count, since the Baseline is the same
 everywhere. `git check-attr` prints `set` both for `filter` set without a
 value and for a driver called `set` (likewise `unset` and `unspecified`), so
@@ -266,14 +232,6 @@ leaves such items as they are; it is an error if they are all there is. Move
 the `.git` directory out of the skills repo to make the files ordinary ones.
 A `.git` inside a skill the Baseline already has is not noticed: git goes on
 tracking that skill's files one by one, and nothing removes the `.git`.
-
-## A registration left over by a rejoin
-
-`POST /join` registers before it stores anything. If the Machine's old
-registration works again meanwhile (the server stops refusing its token),
-the new registration is not used: the Daemon asks the server to remove it
-again. If the server can't be reached then, it stays in the Fleet as a
-Machine that never connects, until it is removed from the Fleet.
 
 ## Extended attributes and alternate data streams
 
@@ -346,55 +304,53 @@ Content search is off on those systems and says its results are incomplete.
 ## Tags edited on two Machines
 
 All tags are in one file, `tags.toml`. If two Machines change tags before
-either pulls, the second one's Pull is Blocked on `other:tags.toml`, even when
-they tagged different items. Keep mine keeps the whole file, so the other
-Machine's tag changes have to be added again. A deleted item's tags stay in the file.
+either has the other's, they clash there even when they tagged different
+items. A Draft change to tags is Blocked on `other:tags.toml`, and Keep mine
+keeps the whole file, so the other Machine's tag changes have to be added
+again. Committed changes go through `sk1ll resolve`, which merges lines that
+don't touch each other. A deleted item's tags stay in the file.
 
-## Import checks reach whatever the server can reach
+## Import checks run from this Machine
 
-The server checks each import's upstream with `git ls-remote`. The source
-comes from the pushed manifest, and only the `https`, `http`, `ssh` and `git`
-transports are allowed. By default any machine that can push, whatever its
-scope, can point a source at an address inside the server's own network, and
-the server will send git's discovery request there.
-
-Set `SK1LL_SERVER_IMPORT_HOSTS` to the hosts imports come from, or turn the
-checks off with `SK1LL_SERVER_IMPORT_CHECKS=off` (see
-[Import checks](fleet.md#import-checks)). The allowlist is matched on the host
-name in the source, before DNS: an allowed name that resolves to an internal
-address is still contacted, and a proxy set in the server's environment
-decides where an allowed name's connection goes. While the allowlist is set, the check ignores the
-server's git and ssh configuration, so url rewrites, ssh `Host` aliases and
-proxy commands can't send it elsewhere, but private sources that relied on
-that configuration need the real host name and a default key or the agent.
-Restrict the server's outbound network too if that matters to you.
+A check fetches each Import's source with your Git and SSH configuration. The source comes from `sk1ll.toml`, which a linked Machine
+or a backup you pull from can change, so whoever can commit there decides
+where the check connects. Only the `https`, `http`, `ssh` and `git`
+transports are allowed.
 
 ## Toggles for absent items
 
-Assignment keeps toggles for absent Item IDs until someone clears them. An
-offline Machine's last report can still include an item that was later
-removed from the Baseline. Its toggles are eligible for pruning once the
-Machine reports the item gone or the Machine is removed from the Fleet.
+Assignment keeps toggles for Item IDs no item has. They are inert, and nothing
+clears them, since the item may come back with a later commit or a Restore.
+Turning a whole Harness on or off (`sk1ll assign <harness> --all`) sets
+them too.
 
-## The server's repo at startup and HEAD changes
+## Linked Machines
 
-The server's reads of its repo while serving have a deadline and an output
-cap. The git
-commands it runs while setting the repo up at startup (creating it, the
-initial commit, its config and the pre-receive hook) don't: a repo stuck on
-storage or a lock can hold startup until git gives up. The server decides the
-baseline branch from HEAD once at startup and writes `hooks/pre-receive` over
-on every start. Changing HEAD while it runs isn't supported, and pushes keep
-going to the branch it started with until it restarts.
+Two Machines can exchange commits only while both are up and one can reach
+the other over SSH. There is no relay and no discovery. A third linked
+Machine can carry commits between two that are never up together.
 
-The hook checks each push's Item IDs by running the `sk1ll-server` binary
-that wrote it, by its path at startup. Replacing that binary while the server
-runs makes the hook run the new one; removing it refuses every push until the
-server restarts. A server embedded through the library (`Config::new`) has no
-binary to run and doesn't check Item IDs. Commits that reach the bare repo
-without a push, such as a fetch run on the server by hand, aren't checked
-either: the server then refuses to list or prune orphans and to change
-defaults until a checked push replaces that Baseline.
+A link needs the two repos to share their first commit. Two repos that were
+created separately can't be linked. Start one of the Machines without a repo
+instead, and carry its items over.
+
+Splits are never merged by themselves, not even when no file was changed on
+both sides. Two Machines that did so at the same time would make two merge
+commits and split again.
+
+Ending a link doesn't take back anything. Commits already sent stay in the
+other Machine's history, and its SSH access is yours to remove.
+
+One transfer is at most 1 GiB.
+
+An Assignment change sent to another Machine right before the connection
+drops may have been made. sk1ll says so and doesn't send it again.
+
+## Automatic backup gives up
+
+After eight failed tries over about three hours, automatic backup waits for
+the next commit, a restart of the daemon or `sk1ll push`. `sk1ll status` and
+the app show that the backup lacks commits.
 
 ## Changes metadata cannot see
 
@@ -418,10 +374,3 @@ working tree only: they can take up to one `SK1LL_RECONCILE_INTERVAL` to show.
 A reviewed Sync can apply several placements. When a staged copy's digest
 differs from the reviewed digest, the Daemon leaves that copy unpublished and
 returns a new preview. Placements completed before the mismatch remain applied.
-
-## Failed joins are limited for everyone at once
-
-The server counts failed join attempts for the whole server, not per client,
-since behind a proxy every client has the proxy's address. Someone sending
-wrong join codes can keep valid joins answered with 429 for as long as they
-keep it up. Successful joins never count, so joined machines are unaffected.

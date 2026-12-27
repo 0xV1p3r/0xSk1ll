@@ -11,11 +11,11 @@ use sk1ll_core::{Error, ItemRef, Manifest, Repo, skill};
 use sk1ll_testkit::git::git;
 use std::{fs, path::Path};
 
-/// Commit and the daemon only work on the fleet's branch, so a fresh
+/// Commit and the daemon only work on sk1ll's branch, so a fresh
 /// repo starts on it even where git's own default is still `master`
 /// (unit tests run git without the developer's config).
 #[test]
-fn init_starts_on_the_fleet_branch_whatever_git_defaults_to() {
+fn init_starts_on_main_whatever_git_defaults_to() {
     let tmp = Scratch::new();
     let root = tmp.join("repo");
     let _git = sk1ll_core::failpoints::git_env(&[
@@ -25,10 +25,10 @@ fn init_starts_on_the_fleet_branch_whatever_git_defaults_to() {
     ]);
     Repo::init(&root).unwrap();
     let head = sk1ll_core::git::Git::new(&root).args(["symbolic-ref", "--short", "HEAD"]).text().unwrap();
-    assert_eq!(head, sk1ll_core::FLEET_BRANCH);
+    assert_eq!(head, sk1ll_core::REPO_BRANCH);
     commit_all(&root, "init");
     let branch = sk1ll_core::git::Git::new(&root).args(["branch", "--show-current"]).text().unwrap();
-    assert_eq!(branch, sk1ll_core::FLEET_BRANCH);
+    assert_eq!(branch, sk1ll_core::REPO_BRANCH);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn failed_git_init_reports_the_error_and_leaves_init_retryable() {
         assert!(fs::read_dir(&root).unwrap().next().is_none(), "{name}");
         let repo = Repo::init_committed(&root).unwrap();
         assert!(repo.draft().unwrap().is_empty(), "{name}");
-        assert_eq!(git(&root, &["branch", "--show-current"]), sk1ll_core::FLEET_BRANCH);
+        assert_eq!(git(&root, &["branch", "--show-current"]), sk1ll_core::REPO_BRANCH);
     }
 }
 
@@ -70,7 +70,7 @@ fn a_committed_init_starts_with_an_empty_draft_but_leaves_an_existing_repo_alone
     // An existing git repo keeps the starter files as Draft.
     let existing = tmp.join("existing");
     fs::create_dir_all(&existing).unwrap();
-    git(&existing, &["init", "--quiet", "-b", sk1ll_core::FLEET_BRANCH]);
+    git(&existing, &["init", "--quiet", "-b", sk1ll_core::REPO_BRANCH]);
     let repo = Repo::init_committed(&existing).unwrap();
     assert!(!repo.draft().unwrap().is_empty());
     assert!(sk1ll_core::git::Git::new(&existing).args(["rev-parse", "--verify", "--quiet", "HEAD"]).text().is_err());

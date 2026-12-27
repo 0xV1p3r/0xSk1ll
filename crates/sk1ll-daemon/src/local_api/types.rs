@@ -1,4 +1,4 @@
-//! The local API's request and response types, with the server's and core's
+//! The local API's request and response types, with the shared and core
 //! types it carries re-exported. The JSON the GUI reads is pinned by the
 //! golden samples in `crates/sk1ll-gui/contract`.
 
@@ -10,8 +10,9 @@ use serde::{Deserialize, Serialize};
 pub use sk1ll_core::content::{
     ContentEntry, ContentQuery, ContentType, FileContent, FileEntry, FileQuery, WriteFileRequest,
 };
+pub use sk1ll_core::draft::{CommitInfo, MergePreview, Overlap, Settlement};
 pub use sk1ll_core::explain::{
-    AssignmentState, Explanation, HarnessExplanation, Issue, Placement, PlacementState, Setting, SettingSource,
+    Explanation, HarnessExplanation, Issue, Placement, PlacementState, Setting, SettingSource,
 };
 pub use sk1ll_core::harness_rename::RenameRequest as HarnessRenameRequest;
 pub use sk1ll_core::imports::ImportChanges;
@@ -20,94 +21,506 @@ pub use sk1ll_core::search::{FileMatch, ItemMatches, SearchQuery, SearchResults}
 pub use sk1ll_core::tags::{EditTags, ItemTags};
 pub use sk1ll_core::{HarnessCandidate, HarnessChange, HarnessChoice, InstanceSuggestion};
 pub use sk1ll_proto::{
-    Assignment, AssignmentChanges, AssignmentCopyPreview, AssignmentSnapshot, AssignmentUpdate, ErrorBody, FleetView,
-    ImportSkipped, ImportUpdate, ItemRef, JoinCode, JoinCodeRequest, LogEntry, LogFacets, LogQuery,
-    MachineAssignmentCopy, MachineReport, MachineStatus, OrphansPruned, OrphansView, PruneOrphans, Scope,
-    SetHarnessAssignment,
+    Assignment, AssignmentChanges, AssignmentSnapshot, AssignmentUpdate, ErrorBody, Expected, ImportUpdate, ItemRef,
+    MachineReport, MachineStatus, SetHarnessAssignment,
 };
-
-/// The daemon's connection to the server, or standalone operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Connection {
-    Standalone,
-    Connecting,
-    Connected,
-    /// The server is unreachable; the machine keeps working from its cache.
-    Offline,
-    /// The server (or something in front of it) answers 401 to the machine's
-    /// token. Like Offline, the machine keeps working and keeps retrying;
-    /// only the server's explicit `revoked` message removes it.
-    AuthRejected,
-    /// The server speaks another protocol version ([`StatusView::server`]
-    /// says which release it runs). Like Offline, the machine keeps working
-    /// from its cache and retrying, until one side is upgraded.
-    Incompatible,
-    /// The machine was removed from the fleet; the daemon no longer manages it.
-    Revoked,
-}
-
-/// The server's versions, from the headers of its last handshake response
-/// (a refused one included).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ServerVersion {
-    /// Its release (`0.2.0`), or `None` if it didn't say.
-    pub version: Option<String>,
-    /// Its [`sk1ll_proto::PROTOCOL_VERSION`].
-    pub protocol: Option<u32>,
-}
-
-/// Whether this machine manages its own repo or belongs to a fleet.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DaemonMode {
-    Joined,
-    Standalone,
-}
 
 /// `GET /status`: this machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusView {
     pub machine_id: String,
-    pub server_url: Option<String>,
-    pub mode: DaemonMode,
-    pub has_origin: bool,
+    /// The optional Git backup, if the repo has one.
+    #[serde(default)]
+    pub backup: Option<BackupView>,
+    /// Histories that went apart from this Machine's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub divergences: Vec<Divergence>,
+    /// The update this Machine is Blocked on, or has yet to finish.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<StoppedUpdate>,
+    /// The repo came from elsewhere, and nothing goes into a Harness until
+    /// the user confirms which ones (`POST /harnesses/confirm`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_harnesses: bool,
     pub repo_ready: bool,
     pub repo: PathBuf,
-    /// Computed locally; standalone never becomes Offline.
     pub headline: MachineStatus,
-    pub connection: Connection,
     pub last_error: Option<String>,
-    pub revoked: bool,
-    /// The server's baseline as last announced (nudge or our own push).
-    pub server_baseline: Option<String>,
-    /// Revision of the applied assignment snapshot.
+    /// Revision of the applied Assignment.
     pub assignment_revision: u64,
-    /// No assignment snapshot is stored (lost or never received): harnesses
-    /// are left alone until the server sends one.
-    #[serde(default)]
-    pub awaiting_assignment: bool,
-    /// Since when (Unix seconds) the server has been rejecting the token.
-    #[serde(default)]
-    pub auth_rejected_since: Option<i64>,
-    /// What the daemon reports to the server.
     pub report: MachineReport,
-    /// A Draft was committed here (and pushed to the server when joined).
+    /// A Draft was committed here.
     pub draft_commit_complete: bool,
     /// The daemon's build ([`sk1ll_core::VERSION`]).
     #[serde(default)]
     pub version: String,
-    /// The daemon's [`sk1ll_proto::PROTOCOL_VERSION`].
-    #[serde(default)]
-    pub protocol: u32,
-    /// What the server last said about its versions; `None` before the
-    /// first answer, and on a standalone machine.
-    #[serde(default)]
-    pub server: Option<ServerVersion>,
     /// What interrupted keeps left in recovery, until the user adopts or
     /// discards each version: read from the repo on every reconcile.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keep_report: Vec<sk1ll_core::draft::Unkept>,
+}
+
+/// Where commits come from besides this Machine: `backup`, or a linked
+/// Machine's identity.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Source {
+    Backup,
+    Peer(String),
+}
+
+impl std::fmt::Display for Source {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Backup => "backup",
+            Self::Peer(id) => id,
+        })
+    }
+}
+
+impl From<&str> for Source {
+    fn from(s: &str) -> Self {
+        if s == "backup" { Self::Backup } else { Self::Peer(s.to_string()) }
+    }
+}
+
+impl Serialize for Source {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(String::deserialize(d)?.as_str().into())
+    }
+}
+
+/// The Git backup, an ordinary Git remote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupView {
+    /// Without credentials.
+    pub url: String,
+    /// Commits are pushed on their own.
+    pub automatic: bool,
+    pub state: BackupState,
+    /// The newest commit of this Machine the backup is known to have.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirmed: Option<Confirmed>,
+    /// Why the last contact with it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupState {
+    /// It has every commit of this Machine.
+    Current,
+    /// This Machine has commits it lacks.
+    Pending,
+    /// It has newer commits: pull them.
+    Ahead,
+    /// Both have commits the other lacks: integrate them.
+    Diverged,
+    /// It holds another repo.
+    Unrelated,
+    /// It refused this Machine's commits for good (see [`MachineReport::push_refused`]).
+    Refused,
+}
+
+/// A commit the backup had at a time (Unix seconds).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Confirmed {
+    pub commit: String,
+    pub at: i64,
+}
+
+/// `POST /backup`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum BackupChange {
+    /// Make `url` the backup, in place of any other.
+    Set {
+        url: String,
+    },
+    /// Back up nowhere. The remote keeps what it has.
+    Remove,
+    Automatic {
+        enabled: bool,
+    },
+}
+
+/// `POST /clone`: takes the skills repo from a Git remote, which becomes its
+/// backup.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CloneRequest {
+    pub url: String,
+}
+
+/// A history that went apart from this Machine's.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Divergence {
+    pub source: Source,
+    /// Its name, for display.
+    pub name: String,
+    /// Its tip.
+    pub commit: String,
+}
+
+/// A Machine as others know it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineName {
+    /// Its identity, independent of its hostname and repo.
+    pub id: String,
+    pub name: String,
+}
+
+/// `GET /peers`: this Machine and the ones linked to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeersView {
+    pub machine: MachineName,
+    pub peers: Vec<PeerView>,
+    /// Machines that ask to be linked.
+    pub requests: Vec<PeerRequestView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerView {
+    pub id: String,
+    pub name: String,
+    /// Where this Machine reaches it, the preferred first; empty if it
+    /// connects here.
+    #[serde(default)]
+    pub destinations: Vec<PeerDestination>,
+    pub link: LinkState,
+    /// While it has yet to agree: the code its user sees too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// Why it isn't connected, once every destination was tried: that of the
+    /// preferred one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<PeerProblem>,
+    /// When it was last heard of (Unix seconds). Unless it is connected,
+    /// everything below is as of then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_contact: Option<i64>,
+    /// It may change this Machine's Assignment.
+    pub may_manage: bool,
+    /// This Machine may change its.
+    pub manageable: bool,
+    /// Where the commit it last said it applied stands against this
+    /// Machine's.
+    pub sync: PeerSync,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub report: Option<MachineReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignment: Option<AssignmentSnapshot>,
+}
+
+/// One way to reach a linked Machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerDestination {
+    /// An SSH destination.
+    pub destination: String,
+    /// The current connection goes there.
+    pub in_use: bool,
+    /// It is logged in to with the dedicated key.
+    pub own_key: bool,
+    /// Why the last try there failed, also while another one is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<PeerProblem>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LinkState {
+    Connected,
+    Offline,
+    /// Its user has yet to agree.
+    Waiting,
+    /// Its user turned the link down. Nothing more is sent until this
+    /// Machine's user asks again.
+    Declined,
+    /// It has no such link any more: its user ended it. As with `Declined`,
+    /// only asking again helps.
+    Removed,
+}
+
+/// What has to work before two Machines can exchange anything, in the order
+/// it is found out: a failure at one says that those before it passed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckStep {
+    /// The network reaches an SSH server.
+    Reach,
+    /// It is a host the user has verified (`known_hosts`).
+    Host,
+    /// It lets this Machine in without asking anything.
+    Login,
+    /// `sk1ll` runs there.
+    Program,
+    /// The two speak the same peer protocol.
+    Protocol,
+    /// The daemon runs there.
+    Daemon,
+    /// It is the Machine that was meant.
+    Machine,
+    /// The two repos can be one.
+    Repo,
+}
+
+impl CheckStep {
+    pub const ALL: [Self; 8] =
+        [Self::Reach, Self::Host, Self::Login, Self::Program, Self::Protocol, Self::Daemon, Self::Machine, Self::Repo];
+}
+
+/// Why a Machine can't be connected to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerProblem {
+    pub step: CheckStep,
+    pub message: String,
+    /// It takes a user to fix, so this Machine tries again only now and
+    /// then. Others (a host that is off, a daemon that restarts) pass.
+    pub lasting: bool,
+}
+
+impl PeerProblem {
+    pub(crate) fn at(step: CheckStep, message: impl Into<String>) -> Self {
+        let lasting = !matches!(step, CheckStep::Reach | CheckStep::Daemon);
+        Self { step, message: message.into(), lasting }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PeerSync {
+    /// It applied exactly this Machine's commit.
+    Same,
+    /// It lacks commits of this Machine.
+    Behind,
+    /// It has newer commits this Machine has not applied.
+    Ahead,
+    Diverged,
+    /// Its commit isn't here.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerRequestView {
+    /// Names this very request: an answer to it answers no other.
+    pub id: String,
+    pub machine: MachineName,
+    /// The code shown there too.
+    pub code: String,
+    pub at: i64,
+    /// This Machine has no repo, and gets its.
+    pub brings_repo: bool,
+}
+
+/// `POST /peers/probe`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProbePeerRequest {
+    /// An SSH destination.
+    pub destination: String,
+}
+
+/// The key of a host that isn't in `known_hosts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKey {
+    /// The host as SSH names it: the one asked for, or one on the way there.
+    pub host: String,
+    /// Such as `ED25519`.
+    pub kind: String,
+    /// `SHA256:...`
+    pub fingerprint: String,
+    /// Other hosts in `known_hosts` with this very key.
+    pub known_as: Vec<String>,
+}
+
+/// `POST /peers/trust`: the user compared the fingerprint and trusts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustHostRequest {
+    pub destination: String,
+    /// The [`HostKey::fingerprint`] they saw: no other key is trusted.
+    pub fingerprint: String,
+}
+
+/// `POST /peers/key`: installs the dedicated key at a destination, with the
+/// user's own login. First without answers, which may be enough; then with
+/// those to what SSH asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetUpKeyRequest {
+    pub destination: String,
+    #[serde(default)]
+    pub answers: Vec<KeyAnswer>,
+}
+
+/// A password, passphrase or code. Used for one login and kept nowhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyAnswer {
+    /// As in [`KeySetup::asked`].
+    pub question: String,
+    pub answer: String,
+}
+
+impl std::fmt::Debug for KeyAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyAnswer").field("question", &self.question).finish_non_exhaustive()
+    }
+}
+
+/// How far installing the dedicated key got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySetup {
+    /// It is in use, and the connection was checked with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<PeerCheck>,
+    /// What SSH asked, in its words. One answer can be enough: it asks for
+    /// the passphrase of each key it could use, then for a password.
+    pub asked: Vec<String>,
+    /// Why it couldn't log in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// What a user can add to `~/.ssh/authorized_keys` there by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
+/// How far a connection to an SSH destination got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerCheck {
+    /// Where it stopped; `None`: everything works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<PeerProblem>,
+    /// It stopped at a host SSH has never seen: trusting this key goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<HostKey>,
+    /// The dedicated key isn't used there, and could be: it is what is
+    /// missing to log in, or would replace the login that works.
+    pub offers_key: bool,
+    /// Who answers, if everything works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<FoundMachine>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundMachine {
+    pub machine: MachineName,
+    /// Its sk1ll.
+    pub version: String,
+    /// This Machine has no repo, and gets its.
+    pub brings_repo: bool,
+    /// It has no repo, and gets this Machine's.
+    pub takes_repo: bool,
+    /// It is linked, or asked to be: adding it adds the destination as
+    /// another way to reach it.
+    pub linked: bool,
+}
+
+/// `POST /peers`: links the Machine at `destination`, once its user agrees.
+/// One that is linked gets the destination as a further one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddPeerRequest {
+    pub destination: String,
+    /// The identity the probe found: refused if another Machine answers now.
+    pub machine: String,
+}
+
+/// `POST /peers/{id}/answer`: to a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerPeerRequest {
+    /// The [`PeerRequestView::id`] the user saw: 409 if that Machine asks
+    /// with another one by now.
+    pub request: String,
+    pub accept: bool,
+}
+
+/// `PUT /peers/{id}/destinations`: all of them, the preferred first. They
+/// aren't tried first: one may be out of reach just now. Which Machine
+/// answers there is checked at each connection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetPeerDestinations {
+    pub destinations: Vec<String>,
+}
+
+/// `GET /tailnet`: Machines the Tailscale client here knows of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetView {
+    pub state: TailnetState,
+    /// Those that could be linked, online ones first.
+    pub machines: Vec<TailnetMachine>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TailnetState {
+    /// Tailscale isn't installed here.
+    Missing,
+    /// It is, but isn't connected.
+    Down,
+    Up,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TailnetMachine {
+    pub name: String,
+    /// The SSH destination to reach it at, without a user.
+    pub destination: String,
+    pub online: bool,
+    /// Tailscale SSH answers there, not OpenSSH.
+    pub tailscale_ssh: bool,
+    /// The identity of the linked Machine this is, by its destinations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer: Option<String>,
+}
+
+/// `POST /peers/{id}/manage`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LetPeerManage {
+    pub allow: bool,
+}
+
+/// A Harness, on this Machine (`machine` is `None`) or a linked one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarnessOf {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
+    pub harness: String,
+}
+
+/// `POST /assignment/copy`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyAssignmentRequest {
+    pub from: HarnessOf,
+    pub to: HarnessOf,
+    /// The Assignment `to` is in, as the user saw it.
+    pub expected: Expected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StoppedUpdate {
+    /// `None`: a merge made here.
+    pub source: Option<Source>,
+    pub commit: String,
+}
+
+/// `GET /divergence`: which one ([`Source`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DivergenceQuery {
+    pub source: Source,
+}
+
+/// `POST /divergence/resolve`: the [`MergePreview`] as the user settled it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveRequest {
+    /// The preview's tips: refused if either moved since.
+    pub ours: String,
+    pub theirs: String,
+    /// Each overlap by its path.
+    #[serde(default)]
+    pub settled: BTreeMap<String, Settlement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -118,8 +531,8 @@ pub enum ChangeKind {
     Deleted,
 }
 
-/// Read-only inventory (`GET /items`). Baseline membership comes from the
-/// applied origin/main commit, never from the working tree.
+/// Read-only inventory (`GET /items`). Baseline membership comes from `HEAD`,
+/// never from the working tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemView {
     pub item: ItemRef,
@@ -192,16 +605,6 @@ pub struct CommitResponse {
     pub sha: String,
     pub items: Vec<ItemRef>,
     pub message: String,
-    /// Pushed to the server; otherwise queued until the daemon reconnects.
-    pub pushed: bool,
-    pub push_error: Option<String>,
-    /// The server refused the push for good: pushing again won't help.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub push_refused: bool,
-    /// The pull before the push turned the commit back into Draft changes:
-    /// it conflicts with the new Baseline (nothing is lost).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub uncommitted: bool,
 }
 
 /// `POST /conflicts/displaced/discard`: the entries the user was shown, by
@@ -259,15 +662,16 @@ pub enum PullResult {
         to: String,
     },
     /// The new baseline clashes with `items`; the machine stays on its old one.
-    /// `uncommitted`: unpushed commits (short id and subject) that conflicted
-    /// with it and were turned back into Draft changes, nothing lost.
     Blocked {
         baseline: String,
         items: Vec<ItemRef>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         pending: bool,
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        uncommitted: Vec<String>,
+    },
+    /// Both this Machine and `incoming` have commits the other lacks.
+    /// Nothing was changed.
+    Diverged {
+        incoming: String,
     },
 }
 
@@ -461,7 +865,7 @@ impl From<&HarnessCandidate> for ReviewedCandidate {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CandidateSelection {
-    /// Unattended setup (`sk1ll init`, `sk1ll join`): every one that
+    /// Unattended setup (`sk1ll init`): every one that
     /// overlaps nothing, as setup takes up the opt-in presets it finds.
     AllEligible,
     /// Interactive setup: only these, each only if the engine derives it
@@ -573,9 +977,6 @@ pub struct HarnessPreview {
     pub warnings: Vec<String>,
     /// What the sync after the change does in this harness.
     pub sync: Vec<PlacementView>,
-    /// No assignment yet (a joined machine waiting for the server's), so
-    /// `sync` is empty and the harness is left alone until it arrives.
-    pub awaiting_assignment: bool,
 }
 
 /// `POST /harnesses/apply`: `machine.toml` was changed and the harnesses synced.
@@ -767,39 +1168,6 @@ pub struct PushResult {
     pub pushed: bool,
 }
 
-/// `POST /join`: like `sk1ll join`, done by the running daemon.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct JoinApiRequest {
-    pub server_url: String,
-    /// Empty when `admin_token` is set.
-    #[serde(default)]
-    pub code: String,
-    /// The server's admin token, used once to create a join code for the
-    /// first machine of a new fleet. Never stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admin_token: Option<String>,
-    #[serde(default)]
-    pub machine_id: Option<String>,
-    #[serde(default)]
-    pub copy_from: Option<String>,
-    /// Absolute path of the clone; default: the daemon's current repo.
-    #[serde(default)]
-    pub repo: Option<PathBuf>,
-}
-
-impl std::fmt::Debug for JoinApiRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("JoinApiRequest")
-            .field("server_url", &crate::auth::redact(&self.server_url))
-            .field("code", &"<redacted>")
-            .field("admin_token", &self.admin_token.as_ref().map(|_| "<redacted>"))
-            .field("machine_id", &self.machine_id)
-            .field("copy_from", &self.copy_from)
-            .field("repo", &self.repo)
-            .finish()
-    }
-}
-
 /// One `GET /events` notification; the SSE event name is its `type`.
 /// Notifications carry no state: re-fetch what changed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -812,10 +1180,10 @@ pub enum Event {
     Draft,
     /// A new assignment was applied.
     Assignment { revision: u64 },
-    /// The server's set of imports with upstream updates changed.
+    /// The set of imports with upstream updates changed.
     Imports { updates: Vec<ImportUpdate> },
-    /// The fleet view may have changed (connection, baseline, removals).
-    Fleet,
+    /// `GET /peers` changed.
+    Peers,
 }
 
 impl Event {
@@ -825,7 +1193,7 @@ impl Event {
             Self::Draft => "draft",
             Self::Assignment { .. } => "assignment",
             Self::Imports { .. } => "imports",
-            Self::Fleet => "fleet",
+            Self::Peers => "peers",
         }
     }
 }
@@ -835,9 +1203,6 @@ pub struct ImportsView {
     pub checked_at: Option<i64>,
     pub updates: Vec<ImportUpdate>,
     pub errors: Vec<sk1ll_proto::ImportError>,
-    /// Imports the server's settings kept it from checking, with the reason.
-    #[serde(default)]
-    pub skipped: Vec<ImportSkipped>,
     #[serde(default)]
     pub imports: Vec<ImportEntry>,
 }

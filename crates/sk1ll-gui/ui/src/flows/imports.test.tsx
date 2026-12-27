@@ -7,16 +7,12 @@ import type { AddImportRequest } from '../types';
 const row = (name: string) => within(screen.getAllByRole('row').find(row => row.querySelector('.font-medium')?.textContent === name)!);
 
 it('checks Imports, previews upstream commits, and updates one into the Draft against the upstream it showed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports', setup: daemon => {
-    daemon.imports.skipped = [{ name: 'pdf', reason: "host `example` is not in the server's SK1LL_SERVER_IMPORT_HOSTS" }];
-  } });
+  const { daemon, user } = launch('linked', { hash: '#/imports' });
   await heading('Imports');
   expect(await nav().findByLabelText('1 Import update, 1 failed check')).toBeTruthy();
   await screen.findByRole('table', { name: 'Imports' });
   expect(row('internal-skills').getByText('Check failed')).toBeTruthy();
   expect(row('internal-skills').getByText('git fetch failed: repository not found')).toBeTruthy();
-  expect(row('pdf').getByText('Not checked by Server')).toBeTruthy();
-  expect(row('pdf').getByText(/is not in the server's SK1LL_SERVER_IMPORT_HOSTS/)).toBeTruthy();
   expect(row('anthropic-skills').getByText('4e5f6a7b → c0ffee12')).toBeTruthy();
 
   expect(daemon.sent('import_changes')).toEqual([]);
@@ -35,7 +31,7 @@ it('checks Imports, previews upstream commits, and updates one into the Draft ag
 
   // A check that fails after the user left names itself.
   let fail!: () => void;
-  daemon.override('check_imports', () => new Promise((_, reject) => { fail = () => reject({ message: 'Server unavailable' }); }));
+  daemon.override('check_imports', () => new Promise((_, reject) => { fail = () => reject({ message: 'Network unavailable' }); }));
   await user.click(screen.getByRole('button', { name: 'Check now' }));
   await user.click(nav().getByRole('button', { name: 'Library' }));
   await heading('Library');
@@ -55,7 +51,7 @@ it('checks Imports, previews upstream commits, and updates one into the Draft ag
 });
 
 it('refuses removal after a local edit and requires a new confirmation to discard it', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports' });
+  const { daemon, user } = launch('linked', { hash: '#/imports' });
   const open = async () => {
     await user.click(await screen.findByRole('button', { name: 'Remove pdf' }));
     return dialog('Remove pdf?');
@@ -85,7 +81,7 @@ it('refuses removal after a local edit and requires a new confirmation to discar
 });
 
 it('keeps local edits to an Import by forking it, or overwrites them only after confirming', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/imports', setup: daemon => {
     daemon.imports.updates.push({ name: 'pdf', source: 'github:example/skills', ref: 'main', locked: '4e5f6a7b8c9d', upstream: 'abcabcabcabc' });
     daemon.imports.errors = [];
     daemon.override('update_import', args => args.name === 'pdf' ? Promise.reject({ message: 'locally modified imports: pdf' }) : undefined);
@@ -110,7 +106,7 @@ it('keeps local edits to an Import by forking it, or overwrites them only after 
 });
 
 it('adds several Skills from one repository, retrying only the one that failed, then reviews them in the Draft', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/imports', setup: daemon => {
     let refused = false;
     daemon.override('add_import', args => {
       if ((args.request as AddImportRequest).name !== 'pdf-tools' || refused) return undefined;
@@ -172,7 +168,7 @@ it('adds several Skills from one repository, retrying only the one that failed, 
 });
 
 it('stops a batch on request, and counts a Skill that landed despite an error response instead of adding it twice', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports' });
+  const { daemon, user } = launch('linked', { hash: '#/imports' });
   await heading('Imports');
   await user.click(await screen.findByRole('button', { name: 'Add Import' }));
   const add = await dialog('Add Import');
@@ -219,7 +215,7 @@ it('stops a batch on request, and counts a Skill that landed despite an error re
 const checked = (element: HTMLElement) => element.getAttribute('aria-checked') === 'true';
 
 it('adds the one Skill a folder link names, reusing a deleted item\'s name, and never counts another Import as the one that landed', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/imports', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/imports', setup: daemon => {
     // pdf was deleted in the Draft, so its name is free again.
     daemon.imports.imports = daemon.imports.imports.filter(entry => entry.name !== 'pdf');
     daemon.content.splice(daemon.content.findIndex(entry => entry.name === 'pdf'), 1);

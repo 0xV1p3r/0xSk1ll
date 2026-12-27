@@ -9,11 +9,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context, bail};
-use axum::body::Bytes;
 use axum::extract::Request;
-use axum::extract::{OriginalUri, Path as UrlPath, Query, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::handler::Handler;
-use axum::http::{Method, StatusCode};
+use axum::http::StatusCode;
 use axum::middleware::{self, Next};
 use axum::response::sse::{self, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -24,17 +23,18 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::daemon::Daemon;
 use crate::error::{Error, Result};
-use crate::join::{self, JoinOptions, Joined};
 use crate::local_api::endpoints as ep;
 use crate::local_api::{
-    API_HEADER, API_VERSION, AddImportRequest, CommitMessage, CommitRequest, CommitResponse, ConflictTarget,
-    ConflictView, DiffView, DiscardRecoveredRequest, DiscardRecoveredResult, DraftEntry, Endpoint, Event, Fresh,
-    HarnessApplied, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessView, ImportName,
-    ImportUpdated, ImportsUpdated, InstructionPreview, ItemQuery, ItemView, ItemsQuery, JoinApiRequest,
-    PullKeepRequest, PullKeepResult, PullResult, PushResult, RemoveImportRequest, ResolveImportRequest, ResolvedSource,
-    RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled, StatusView, SyncPreviewQuery,
-    SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
+    API_HEADER, API_VERSION, AddImportRequest, AssignmentSnapshot, AssignmentUpdate, CommitMessage, CommitRequest,
+    CommitResponse, ConflictTarget, ConflictView, DiffView, DiscardRecoveredRequest, DiscardRecoveredResult,
+    DraftEntry, Endpoint, Event, Fresh, HarnessApplied, HarnessChangeRequest, HarnessChoice, HarnessPreview,
+    HarnessSettings, HarnessView, ImportName, ImportUpdated, ImportsUpdated, InstructionPreview, ItemQuery, ItemView,
+    ItemsQuery, PeersView, PullKeepRequest, PullKeepResult, PullResult, PushResult, RemoveImportRequest,
+    ResolveImportRequest, ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled,
+    StatusView, SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
 };
+
+use crate::store::AssignmentWrite;
 
 type St = State<Arc<Daemon>>;
 
@@ -42,6 +42,24 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
     Router::new()
         .at(ep::Status, status)
         .at(ep::Init, init)
+        .at(ep::Clone, clone_repo)
+        .at(ep::ChangeBackup, change_backup)
+        .at(ep::CheckBackup, check_backup)
+        .at(ep::Divergence, divergence)
+        .at(ep::ResolveDivergence, resolve_divergence)
+        .at(ep::ConfirmHarnesses, confirm_harnesses)
+        .at(ep::Peers, peers)
+        .at(ep::ProbePeer, probe_peer)
+        .at(ep::TrustHost, trust_host)
+        .at(ep::SetUpKey, set_up_key)
+        .at(ep::AddPeer, add_peer)
+        .at(ep::AnswerPeer, answer_peer)
+        .at(ep::RemovePeer, remove_peer)
+        .at(ep::SetPeerDestinations, set_peer_destinations)
+        .at(ep::Tailnet, tailnet)
+        .at(ep::LetPeerManage, let_peer_manage)
+        .at(ep::SetPeerAssignment, set_peer_assignment)
+        .at(ep::CopyAssignment, copy_assignment)
         .at(ep::Items, items)
         .at(ep::Repo, repo_content)
         .at(ep::Editable, editable)
@@ -104,23 +122,11 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::PreviewSync, preview_sync)
         .at(ep::SyncNow, sync)
         .at(ep::Push, push)
-        .at(ep::Join, join)
-        .at(ep::Fleet, pass)
-        .at(ep::RemoveMachine, pass)
         .at(ep::Assignment, assignment)
-        .at(ep::SetAssignment, assignment)
-        .at(ep::SetMachineHarnessAssignment, machine_harness_assignment)
+        .at(ep::SetAssignment, set_assignment)
         .at(ep::SetHarnessAssignment, set_harness_assignment)
         .at(ep::RenameHarness, rename_harness)
         .at(ep::CopyHarnessAssignment, copy_harness_assignment)
-        .at(ep::Orphans, pass)
-        .at(ep::PruneOrphans, pass)
-        .at(ep::CopyMachineAssignment, pass)
-        .at(ep::PreviewAssignmentCopy, pass)
-        .at(ep::Log, pass)
-        .at(ep::LogFacets, pass)
-        .at(ep::Undo, pass)
-        .at(ep::JoinCode, pass)
         .at(ep::Events, events)
         .layer(middleware::from_fn_with_state(d.clone(), require_repo))
         .layer(middleware::from_fn(check_api_version))
@@ -154,8 +160,7 @@ impl Serve for Router<Arc<Daemon>> {
 
 /// Runs the request in a task of its own: hyper drops a handler's future
 /// when its client disconnects, which would stop an operation between two of
-/// its steps (a rejoin that has halted the daemon, before the restart it
-/// waits for). The response, an event stream too, still ends with its client.
+/// its steps. The response, an event stream too, still ends with its client.
 async fn run_to_the_end(request: Request, next: Next) -> Response {
     match tokio::spawn(next.run(request)).await {
         Ok(response) => response,
@@ -180,28 +185,23 @@ async fn check_api_version(request: Request, next: Next) -> Response {
     }
 }
 
-/// Repo-dependent endpoints fail consistently while standalone awaits Init.
+/// Repo-dependent endpoints fail consistently while there is no repo.
 async fn require_repo(State(d): St, request: Request, next: Next) -> Result<Response> {
     let path = request.uri().path();
     let repo_free = [
         ep::Status::ROUTE,
         ep::Events::ROUTE,
         ep::Init::ROUTE,
-        ep::Join::ROUTE,
+        ep::Clone::ROUTE,
+        ep::Peers::ROUTE,
+        ep::Tailnet::ROUTE,
         ep::Harnesses::ROUTE,
         ep::HarnessCandidates::ROUTE,
         ep::SuggestInstance::ROUTE,
         ep::MachineConfigPath::ROUTE,
-        ep::Fleet::ROUTE,
-        ep::Log::ROUTE,
-        ep::LogFacets::ROUTE,
-        ep::JoinCode::ROUTE,
+        ep::Assignment::ROUTE,
     ];
-    if !repo_free.contains(&path)
-        && !path.starts_with("/machines/")
-        && !path.starts_with("/setup/")
-        && !path.starts_with("/log/")
-    {
+    if !repo_free.contains(&path) && !path.starts_with("/setup/") && !path.starts_with("/peers/") {
         d.require_repo()?;
     }
     Ok(next.run(request).await)
@@ -210,6 +210,118 @@ async fn require_repo(State(d): St, request: Request, next: Next) -> Result<Resp
 async fn init(State(d): St) -> Result<StatusCode> {
     d.blocking(|d, eng| d.init(eng)).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn clone_repo(State(d): St, Json(req): Json<crate::local_api::CloneRequest>) -> Result<StatusCode> {
+    d.clone_repo(req).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn confirm_harnesses(State(d): St) -> Result<StatusCode> {
+    let _harnesses = d.harness_changes.lock().await;
+    d.blocking(|d, eng| d.confirm_harnesses(eng)).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn change_backup(
+    State(d): St,
+    Json(change): Json<crate::local_api::BackupChange>,
+) -> Result<Json<Option<crate::local_api::BackupView>>> {
+    Ok(Json(d.change_backup(change).await?))
+}
+
+async fn check_backup(State(d): St) -> Result<Json<Option<crate::local_api::BackupView>>> {
+    Ok(Json(d.check_backup().await?))
+}
+
+async fn divergence(
+    State(d): St,
+    Query(q): Query<crate::local_api::DivergenceQuery>,
+) -> Result<Json<crate::local_api::MergePreview>> {
+    Ok(Json(d.reading(move |d| d.divergence(&q.source)).await?))
+}
+
+async fn resolve_divergence(
+    State(d): St,
+    Json(req): Json<crate::local_api::ResolveRequest>,
+) -> Result<Json<PullResult>> {
+    Ok(Json(d.resolve_divergence(req).await?))
+}
+
+async fn peers(State(d): St) -> Result<Json<PeersView>> {
+    Ok(Json(d.reading(|d| d.peers_view()).await?))
+}
+
+async fn probe_peer(
+    State(d): St,
+    Json(req): Json<crate::local_api::ProbePeerRequest>,
+) -> Result<Json<crate::local_api::PeerCheck>> {
+    Ok(Json(d.probe_peer(req.destination.trim()).await?))
+}
+
+async fn trust_host(
+    State(d): St,
+    Json(req): Json<crate::local_api::TrustHostRequest>,
+) -> Result<Json<crate::local_api::PeerCheck>> {
+    Ok(Json(d.trust_host(req.destination.trim(), &req.fingerprint).await?))
+}
+
+async fn set_up_key(
+    State(d): St,
+    Json(req): Json<crate::local_api::SetUpKeyRequest>,
+) -> Result<Json<crate::local_api::KeySetup>> {
+    Ok(Json(d.set_up_key(req).await?))
+}
+
+async fn add_peer(State(d): St, Json(req): Json<crate::local_api::AddPeerRequest>) -> Result<Json<PeersView>> {
+    Ok(Json(d.add_peer(req).await?))
+}
+
+async fn answer_peer(
+    State(d): St,
+    UrlPath(id): UrlPath<String>,
+    Json(req): Json<crate::local_api::AnswerPeerRequest>,
+) -> Result<Json<PeersView>> {
+    Ok(Json(d.answer_peer(&id, &req.request, req.accept).await?))
+}
+
+async fn remove_peer(State(d): St, UrlPath(id): UrlPath<String>) -> Result<Json<PeersView>> {
+    Ok(Json(d.remove_peer(&id).await?))
+}
+
+async fn set_peer_destinations(
+    State(d): St,
+    UrlPath(id): UrlPath<String>,
+    Json(req): Json<crate::local_api::SetPeerDestinations>,
+) -> Result<Json<PeersView>> {
+    Ok(Json(d.set_peer_destinations(&id, req.destinations).await?))
+}
+
+async fn tailnet(State(d): St) -> Json<crate::local_api::TailnetView> {
+    Json(d.tailnet().await)
+}
+
+async fn let_peer_manage(
+    State(d): St,
+    UrlPath(id): UrlPath<String>,
+    Json(req): Json<crate::local_api::LetPeerManage>,
+) -> Result<Json<PeersView>> {
+    Ok(Json(d.let_peer_manage(&id, req.allow).await?))
+}
+
+async fn set_peer_assignment(
+    State(d): St,
+    UrlPath(id): UrlPath<String>,
+    Json(changes): Json<crate::local_api::AssignmentChanges>,
+) -> Result<Json<AssignmentUpdate>> {
+    Ok(Json(d.set_peer_assignment(&id, changes).await?))
+}
+
+async fn copy_assignment(
+    State(d): St,
+    Json(req): Json<crate::local_api::CopyAssignmentRequest>,
+) -> Result<Json<AssignmentUpdate>> {
+    Ok(Json(d.copy_assignment(req).await?))
 }
 
 /// Binds the socket with mode 0600 in a 0700 directory of ours: an existing
@@ -625,103 +737,34 @@ async fn push(State(d): St) -> Result<Json<PushResult>> {
     Ok(Json(d.push().await?))
 }
 
-/// Joins again (after a removal, or while the server rejects the token), then
-/// restarts the daemon in place so the new credentials take effect.
-async fn join(State(d): St, Json(req): Json<JoinApiRequest>) -> Result<Json<Joined>> {
-    let Some(world) = d.can_rejoin() else {
-        return Err(Error::Conflict(format!(
-            "this machine is in the fleet as `{}`; there is nothing to join",
-            d.ident.machine_id()
-        )));
-    };
-    let opts = JoinOptions {
-        server_url: req.server_url,
-        code: req.code,
-        admin_token: req.admin_token,
-        machine_id: req.machine_id,
-        copy_from: req.copy_from,
-        repo: req.repo.unwrap_or_else(|| d.ident.repo().to_path_buf()),
-    };
-    let joined = if d.is_standalone() {
-        let repo = opts.repo.clone();
-        d.blocking(move |d, _| d.check_standalone_join_request(&repo)).await?;
-        let (reg, pending) =
-            join::register_standalone(&d.cfg, &opts).await.map_err(|e| Error::Conflict(format!("{e:#}")))?;
-        let joined = d.join_standalone(reg).await.map_err(|e| {
-            Error::Conflict(format!("{e}; registration consumed the join code and reserved the machine id. Pending credentials are kept at {}. Fix the local obstruction and repeat the same join request to retry without a new code", pending.display()))
-        })?;
-        if let Err(e) = std::fs::remove_file(&pending) {
-            tracing::warn!("removing pending registration {}: {e}", pending.display());
-        }
-        Ok(joined)
-    } else {
-        let replace = !d.is_revoked();
-        let reg = join::register(&d.cfg, &opts, replace).await.map_err(|e| Error::BadRequest(format!("{e:#}")))?;
-        d.rejoin(reg, world).await?
-    };
-    let restart = d.clone();
-    tokio::spawn(async move {
-        // Let the response go out first.
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-        let _ = tokio::task::spawn_blocking(move || restart.restart()).await;
-    });
-    Ok(Json(joined?))
+async fn assignment(State(d): St) -> Result<Json<AssignmentSnapshot>> {
+    Ok(Json(d.reading(|d| d.store.get(d)).await?))
 }
 
-/// Assignment paths extract the decoded machine id, like the fleet API.
-async fn assignment(
+async fn set_assignment(
     State(d): St,
-    UrlPath(machine): UrlPath<String>,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    body: Bytes,
-) -> Result<Response> {
-    if machine != d.ident.machine_id() {
-        return pass(State(d), method, OriginalUri(uri), body).await;
-    }
-    if method == Method::GET {
-        return Ok(Json(d.store.get(&d).await?).into_response());
-    }
-    let changes = serde_json::from_slice(&body).map_err(|e| Error::BadRequest(e.to_string()))?;
-    let update = d.write_assignment(sk1ll_proto::AssignmentWrite::Changes(changes)).await?;
-    Ok(Json(update).into_response())
-}
-
-/// `/assignment/harness/{harness}` of any Machine: this one's is written
-/// here, another's at the server.
-async fn machine_harness_assignment(
-    State(d): St,
-    UrlPath((machine, harness)): UrlPath<(String, String)>,
-    method: Method,
-    OriginalUri(uri): OriginalUri,
-    body: Bytes,
-) -> Result<Response> {
-    if machine != d.ident.machine_id() {
-        return pass(State(d), method, OriginalUri(uri), body).await;
-    }
-    let body: sk1ll_proto::SetHarnessAssignment =
-        serde_json::from_slice(&body).map_err(|e| Error::BadRequest(e.to_string()))?;
-    let write = sk1ll_proto::AssignmentWrite::Harness { harness, enabled: body.enabled };
-    Ok(Json(d.write_assignment(write).await?).into_response())
+    Json(changes): Json<sk1ll_proto::AssignmentChanges>,
+) -> Result<Json<AssignmentUpdate>> {
+    Ok(Json(d.write_assignment(AssignmentWrite::Changes(changes)).await?))
 }
 
 async fn set_harness_assignment(
     State(d): St,
     UrlPath(harness): UrlPath<String>,
     Json(body): Json<sk1ll_proto::SetHarnessAssignment>,
-) -> Result<Json<sk1ll_proto::AssignmentUpdate>> {
-    let write = sk1ll_proto::AssignmentWrite::Harness { harness, enabled: body.enabled };
+) -> Result<Json<AssignmentUpdate>> {
+    let write = AssignmentWrite::Harness { harness, enabled: body.enabled };
     Ok(Json(d.write_assignment(write).await?))
 }
 
 async fn copy_harness_assignment(
     State(d): St,
     Json(copy): Json<crate::local_api::HarnessCopyRequest>,
-) -> Result<Json<sk1ll_proto::AssignmentUpdate>> {
+) -> Result<Json<AssignmentUpdate>> {
     d.reading({
         let copy = copy.clone();
         move |d| {
-            d.ensure_managed()?;
+            d.require_repo()?;
             d.known_harness(&copy.from)?;
             d.known_harness(&copy.to)
         }
@@ -735,12 +778,6 @@ async fn rename_harness(
     Json(rename): Json<crate::local_api::HarnessRenameRequest>,
 ) -> Result<Json<crate::local_api::HarnessRenameResult>> {
     Ok(Json(d.rename_harness(rename).await?))
-}
-
-/// Server pass-through: same path and query under the server's `/api`.
-async fn pass(State(d): St, method: Method, OriginalUri(uri): OriginalUri, body: Bytes) -> Result<Response> {
-    let path = uri.path_and_query().map_or(uri.path(), |p| p.as_str());
-    d.remote.proxy(&d, method, path, body).await
 }
 
 async fn events(State(d): St) -> impl IntoResponse {
@@ -790,30 +827,7 @@ async fn conflict_diff(State(d): St, Json(req): Json<crate::local_api::ConflictD
 }
 
 async fn imports(State(d): St) -> Result<Json<crate::local_api::ImportsView>> {
-    let view = d.local_imports(false).await?;
-    Ok(Json(import_checks(&d, view).await))
-}
-
-pub(crate) async fn import_checks(
-    d: &Daemon,
-    mut view: crate::local_api::ImportsView,
-) -> crate::local_api::ImportsView {
-    if d.remote.checks_imports()
-        && let Ok(response) = d.remote.proxy(d, Method::GET, "/imports", Bytes::new()).await
-        && response.status().is_success()
-        && let Ok(bytes) = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024).await
-        && let Ok(remote) = serde_json::from_slice::<sk1ll_proto::ImportsView>(&bytes)
-        && remote.checked_at > view.checked_at
-    {
-        view.checked_at = remote.checked_at;
-        view.updates = remote.updates;
-        view.errors = remote.errors;
-        view.skipped = remote.skipped;
-    }
-    view.updates.retain(|u| view.imports.iter().any(|i| i.name == u.name && i.locked.as_ref() == Some(&u.locked)));
-    view.errors.retain(|e| view.imports.iter().any(|i| i.name == e.name));
-    view.skipped.retain(|s| view.imports.iter().any(|i| i.name == s.name));
-    view
+    Ok(Json(d.local_imports(false).await?))
 }
 
 async fn check_imports(State(d): St) -> Result<Json<crate::local_api::ImportsView>> {

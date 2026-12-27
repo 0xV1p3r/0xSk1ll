@@ -21,10 +21,15 @@ use sk1ll_daemon::local_api::{
 };
 
 use crate::confirm;
-use crate::fleet::Session;
+use crate::session::Session;
 
 #[derive(Subcommand)]
 pub(crate) enum HarnessCmd {
+    /// Let a repo that came from elsewhere into the harnesses that are on
+    Confirm {
+        #[command(flatten)]
+        opts: ChangeOpts,
+    },
     /// Rename a harness and move its Assignment
     Rename {
         old: String,
@@ -124,7 +129,7 @@ impl HarnessCmd {
     /// harness's `machine.toml` entry sets ([`HarnessChange::Add`]).
     fn split(self) -> (HarnessChange, ChangeOpts, bool) {
         match self {
-            Self::Rename { .. } => unreachable!("renames are applied separately"),
+            Self::Rename { .. } | Self::Confirm { .. } => unreachable!("applied separately"),
             Self::Enable { name, opts } => (HarnessChange::Enable { name }, opts, false),
             Self::Disable { name, take, opts } => (HarnessChange::Disable { name }, opts, take.take_out),
             Self::Remove { name, take, opts } => (HarnessChange::Remove { name }, opts, take.take_out),
@@ -160,7 +165,7 @@ pub(crate) fn describe(c: &HarnessCandidate) -> String {
     format!("{kind} in {}, from {}", c.harness.home.as_deref().unwrap_or_default(), c.var)
 }
 
-/// First-run setup outside `sk1ll setup` (`init`, `join` without a repo):
+/// First-run setup outside `sk1ll setup` (`init`, `clone`):
 /// the engine adds the candidates that overlap nothing, as setup takes up
 /// the opt-in presets it finds.
 pub(crate) fn adopt_candidates(s: &Session) -> Result<()> {
@@ -202,6 +207,9 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
         };
         return list(&listing, all, &mut std::io::stdout());
     };
+    if let HarnessCmd::Confirm { opts } = &command {
+        return confirm_harnesses(s, opts);
+    }
     if let HarnessCmd::Rename { old, new, replace, .. } = command {
         let request = sk1ll_core::harness_rename::RenameRequest { from: old, to: new, replace };
         let (from, to) = (request.from.clone(), request.to.clone());
@@ -253,23 +261,13 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
         let name = req.change.name();
         println!("first {name} gets {from}'s Assignment: both defaults and every toggle, replacing its own");
     }
-    print_preview(&preview.path, &req.change, &rows, preview.awaiting_assignment, take_out);
+    print_preview(&preview.path, &req.change, &rows, take_out);
     decide(&opts)?;
     req.fingerprint = Some(preview.fingerprint);
     if take_out {
         return take_out_and_apply(s, &req);
     }
-    let applied = s.block(s.client.apply_harness(&req)).inspect_err(|e| {
-        // Offline, a joined Machine can't copy: the change can still be made on its own.
-        let offline = e.downcast_ref::<sk1ll_daemon::client::ClientError>().is_some_and(|c| c.status == Some(503));
-        if let (Some(from), true) = (&req.copy_assignment_from, offline) {
-            let name = req.change.name();
-            eprintln!(
-                "to add {name} now, run this again without --copy-assignment-from; once online, `sk1ll assign {name} \
-                 --copy-from {from}` copies the Assignment"
-            );
-        }
-    })?;
+    let applied = s.block(s.client.apply_harness(&req))?;
     for e in &applied.errors {
         eprintln!("error: {e}");
     }
@@ -277,6 +275,34 @@ pub(crate) fn run(s: &Session, all: bool, command: Option<HarnessCmd>) -> Result
         bail!("machine.toml changed, but {} failed", crate::plural(applied.errors.len(), "step", "steps"));
     }
     println!("harnesses in sync");
+    Ok(())
+}
+
+/// `sk1ll harnesses confirm`: ends the review of a repo that came from
+/// elsewhere, once the user has seen what goes where.
+fn confirm_harnesses(s: &Session, opts: &ChangeOpts) -> Result<()> {
+    if !s.status.repo_ready {
+        bail!("this Machine has no skills repo yet");
+    }
+    if !s.status.review_harnesses {
+        println!("nothing to confirm: this repo's content goes into your harnesses already");
+        return Ok(());
+    }
+    let repo = s.block(s.client.repo(false))?;
+    let count = |n, one: &str| crate::plural(n, one, &format!("{one}s"));
+    println!(
+        "{} and {} from {} go into:",
+        count(repo.skills.len(), "skill"),
+        count(repo.rules.len(), "rule"),
+        s.status.repo.display()
+    );
+    for e in s.block(s.client.harnesses())? {
+        println!("  {}", line(&e.name, &e.origin, &e.harness));
+    }
+    println!("turn one off first with `sk1ll harnesses disable`, or single items with `sk1ll assign`");
+    decide(opts)?;
+    s.block(s.client.call::<ep::ConfirmHarnesses>((), &()))?;
+    println!("confirmed; `sk1ll status` shows what was placed");
     Ok(())
 }
 
@@ -427,7 +453,7 @@ fn print_rows(rows: &[&Row]) {
     }
 }
 
-fn print_preview(config: &Path, change: &HarnessChange, rows: &[Row], awaiting_assignment: bool, take_out: bool) {
+fn print_preview(config: &Path, change: &HarnessChange, rows: &[Row], take_out: bool) {
     println!("changes {}", config.display());
     let placed: Vec<_> = rows.iter().filter(|r| r.placed).collect();
     let (managed, edited): (Vec<&Row>, Vec<&Row>) = placed.iter().partition(|r| r.kind == "remove");
@@ -460,8 +486,6 @@ fn print_preview(config: &Path, change: &HarnessChange, rows: &[Row], awaiting_a
     if !sync.is_empty() {
         println!("then sync does:");
         print_rows(&sync);
-    } else if awaiting_assignment {
-        println!("no assignment yet: the harness is left alone until it arrives");
     }
 }
 

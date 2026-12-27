@@ -1,4 +1,4 @@
-//! [`Repo::pull_keeping`]: "keep mine" for a Blocked pull in one step.
+//! [`Repo::apply_keeping`]: "keep mine" for a Blocked pull in one step.
 //! Each chosen item's Draft version goes into recovery as Restore keeps it,
 //! the pull takes the new Baseline, and the kept files go back on top as
 //! Draft changes, each the whole file: the other Machine's change to that
@@ -12,17 +12,14 @@
 //! error once a file moved) puts nothing back, ever: whatever the user did
 //! since can't be guessed. Its journal ([`FILE`] in the worktree's git
 //! directory), written before the first file moves, names each recovery
-//! entry before its file goes in, and the index entries the pull's
-//! un-commit staged at kept paths. The next pull or reconcile, once no pull
+//! entry before its file goes in. The next pull or reconcile, once no pull
 //! is pending ([`Repo::finish_keeping`]), turns it into a report: each kept
 //! version's recovery entry, for `sk1ll recover adopt`. Beyond that it only
-//! clears the run's own staging, and resets an index entry the un-commit
-//! staged where it is still exactly that; one changed since is reported and
-//! left as it is.
+//! clears the run's own staging directory.
 //!
-//! Staging is the user's or the run's own: a kept path the user staged
-//! before the run is refused before anything changes, so every other kept
-//! path's index entry is `HEAD`'s, or what the un-commit gave it.
+//! Staging is the user's: a kept path the user staged before the run is
+//! refused before anything changes, so every kept path's index entry is
+//! `HEAD`'s.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -51,7 +48,7 @@ pub enum Keep {
     Items(Vec<ItemRef>),
 }
 
-/// What [`Repo::pull_keeping`] did. `kept` is empty unless the pull went
+/// What [`Repo::apply_keeping`] did. `kept` is empty unless the pull went
 /// through with the Draft's version of those items on top.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct KeptPull {
@@ -78,10 +75,6 @@ pub(super) struct Kept {
     pub(super) entry: Option<String>,
 }
 
-/// An index entry: its mode and object id.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(super) struct IndexEntry(pub(super) String, pub(super) String);
-
 /// How far a run got, for its report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -95,8 +88,6 @@ enum Phase {
 struct Stored {
     phase: Phase,
     kept: Vec<StoredKept>,
-    /// Kept paths the pull's un-commit staged, and what it staged there.
-    staged: Vec<StoredStaged>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -107,17 +98,8 @@ struct StoredKept {
     entry: Option<String>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct StoredStaged {
-    item: ItemRef,
-    dest: String,
-    entry: Option<IndexEntry>,
-}
-
 /// What [`Repo::restore_recording`] tells the journal as it goes.
 pub(super) enum Event {
-    /// The pull's un-commit staged `entry` at this kept path.
-    Staged(ItemRef, PathBuf, Option<IndexEntry>),
     /// This file is about to move into recovery.
     Kept(Kept),
     /// This file is in recovery now.
@@ -132,7 +114,6 @@ struct Journal {
     path: PathBuf,
     phase: Phase,
     kept: Vec<Kept>,
-    staged: Vec<(ItemRef, PathBuf, Option<IndexEntry>)>,
 }
 
 impl Journal {
@@ -142,7 +123,7 @@ impl Journal {
     }
 
     fn new(repo: &Repo) -> Result<Self> {
-        Ok(Self { path: Self::path(repo)?, phase: Phase::Restoring, kept: Vec::new(), staged: Vec::new() })
+        Ok(Self { path: Self::path(repo)?, phase: Phase::Restoring, kept: Vec::new() })
     }
 
     fn load(repo: &Repo) -> Result<Option<Self>> {
@@ -162,8 +143,7 @@ impl Journal {
             .into_iter()
             .map(|k| Ok(Kept { dest: dest(&k.dest)?, item: k.item, entry: k.entry }))
             .collect::<Result<_>>()?;
-        let staged = stored.staged.into_iter().map(|s| Ok((s.item, dest(&s.dest)?, s.entry))).collect::<Result<_>>()?;
-        Ok(Some(Self { path, phase: stored.phase, kept, staged }))
+        Ok(Some(Self { path, phase: stored.phase, kept }))
     }
 
     fn save(&self) -> Result<()> {
@@ -174,15 +154,6 @@ impl Journal {
                 .kept
                 .iter()
                 .map(|k| StoredKept { item: k.item.clone(), dest: quoted(&k.dest), entry: k.entry.clone() })
-                .collect(),
-            staged: self
-                .staged
-                .iter()
-                .map(|(item, dest, entry)| StoredStaged {
-                    item: item.clone(),
-                    dest: quoted(dest),
-                    entry: entry.clone(),
-                })
                 .collect(),
         };
         let body = serde_json::to_vec_pretty(&stored).map_err(|e| Error::Invalid(e.to_string()))?;
@@ -203,32 +174,26 @@ impl Journal {
     }
 }
 
-/// See [`Repo::pull_keeping`].
+/// See [`Repo::apply_keeping`].
 ///
-/// A Blocked pull names only the clashes it found first: Draft changes,
-/// then (once those are out of the way) unpushed commits it turns back into
-/// Draft. So each Blocked outcome whose items `keep` covers is restored in
-/// turn, into the same journal, and the pull tried again; one with an item
-/// `keep` doesn't cover puts everything back and stays Blocked on all of them.
-pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, keep: &Keep) -> Result<KeptPull> {
+/// A Blocked pull names the clashes it found; more may appear while it runs.
+/// So each Blocked outcome whose items `keep` covers is restored in turn,
+/// into the same journal, and the pull tried again; one with an item `keep`
+/// doesn't cover puts everything back and stays Blocked on all of them.
+pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, incoming: &str, keep: &Keep) -> Result<KeptPull> {
     // An earlier run's journal becomes its report, which stays until acted on.
     finish(repo)?;
-    // What can clash: the Draft, and what unpushed commits change (a pull
-    // turns those back into Draft once it finds them in the way). Checked
-    // before anything changes, so a name that can't clash moves nothing.
+    // Checked before anything changes, so a name that can't clash moves nothing.
     if let Keep::Items(items) = keep {
         let draft = repo.draft()?;
-        let unpushed = repo.unpushed_items()?;
-        if let Some(other) =
-            items.iter().find(|item| !draft.iter().any(|d| d.item == **item) && !unpushed.contains(*item))
-        {
+        if let Some(other) = items.iter().find(|item| !draft.iter().any(|d| d.item == **item)) {
             return Err(Error::Invalid(format!(
-                "`{other}` is neither in the draft nor in an unpushed commit, so it can't clash (see `sk1ll draft`)"
+                "`{other}` is not in the draft, so it can't clash (see `sk1ll draft`)"
             )));
         }
     }
     // The user's staging, before the run or its pull changes the index.
-    let user_staged = repo.user_staged_paths()?;
+    let user_staged = repo.staged_paths()?;
     let named = |item: &ItemRef| match keep {
         Keep::All => true,
         Keep::Items(items) => items.contains(item),
@@ -242,7 +207,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, keep: &Keep) -> Result<
             journal.save()?;
             crate::failpoint!(KeepPull, repo.root());
         }
-        let pulled = repo.pull_fetched(lock);
+        let pulled = repo.apply_incoming(lock, incoming);
         let pending = repo.pull_pending()?;
         match pulled {
             Ok(outcome @ PullOutcome::Updated { .. }) if !pending => break outcome,
@@ -250,7 +215,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, keep: &Keep) -> Result<
                 let to = rev(repo.git()?, "HEAD")?.unwrap_or_default();
                 break PullOutcome::Updated { from: before.unwrap_or_default(), to };
             }
-            Ok(PullOutcome::Blocked { baseline, items, uncommitted }) if !pending => {
+            Ok(PullOutcome::Blocked { baseline, items }) if !pending => {
                 let fresh = !items.is_empty() && items.iter().all(|item| !chosen.contains(item));
                 if fresh && items.iter().all(named) {
                     let journal = match &mut journal {
@@ -267,12 +232,6 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, keep: &Keep) -> Result<
                     let set: BTreeSet<ItemRef> = items.iter().cloned().collect();
                     let mut moved = false;
                     let restored = repo.restore_recording(&items, &set, Some(&user_staged), &mut |event| match event {
-                        Event::Staged(item, dest, entry) => {
-                            journal.staged.push((item, dest.clone(), entry));
-                            journal.save()?;
-                            crate::failpoint!(KeepOwned, &dest);
-                            Ok(())
-                        }
                         Event::Kept(kept) => {
                             moved = true;
                             let dest = kept.dest.clone();
@@ -315,7 +274,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, keep: &Keep) -> Result<
                 let mut all: Vec<ItemRef> = chosen.into_iter().chain(items).collect();
                 all.sort();
                 all.dedup();
-                let outcome = PullOutcome::Blocked { baseline, items: all, uncommitted };
+                let outcome = PullOutcome::Blocked { baseline, items: all };
                 return Ok(KeptPull { outcome, kept: Vec::new() });
             }
             result if journal.is_none() => return result.map(|outcome| KeptPull { outcome, kept: Vec::new() }),
@@ -380,10 +339,8 @@ fn put_back(repo: &Repo, kept: &Kept) -> Result<()> {
 /// What an interrupted run left: `None` if there is no journal, or a pull
 /// is pending (it waits for that); else the report of each kept version
 /// still in recovery, saved (see [`report`]) before the journal goes.
-/// Nothing is adopted: only the run's own staging is cleared, and an
-/// index entry the journal names as the operation's own is reset where it
-/// is still exactly that. Staging at a kept path the journal doesn't name
-/// is left as it is, and reported.
+/// Nothing is adopted: only the run's own staging directory is cleared.
+/// Staging at a kept path is left as it is, and reported.
 pub(super) fn finish(repo: &Repo) -> Result<Option<Vec<Unkept>>> {
     let Some(journal) = Journal::load(repo)? else { return Ok(None) };
     if repo.pull_pending()? {
@@ -391,17 +348,7 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<Vec<Unkept>>> {
     }
     let mut report = Vec::new();
     let note = |item: &ItemRef, error: String| Unkept { item: item.clone(), entry: None, error };
-    for (item, dest, entry) in &journal.staged {
-        let Ok(rel) = dest.strip_prefix(repo.root()) else { continue };
-        let current = repo.index_entry(rel)?;
-        if current == *entry {
-            repo.git()?.literal().args(["reset", "--quiet", "--"]).arg(rel).run()?;
-        } else if current != repo.head_entry(rel)? {
-            let why =
-                format!("{} was staged since the keep stopped, so its index entry is left as it is", rel.display());
-            report.push(note(item, why));
-        }
-    }
+    let staged = repo.staged_paths()?;
     let when = match journal.phase {
         Phase::Restoring => "the keep stopped while restoring",
         Phase::Pulling => "the keep stopped before its pull went through",
@@ -409,8 +356,7 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<Vec<Unkept>>> {
     };
     for kept in &journal.kept {
         let Ok(rel) = kept.dest.strip_prefix(repo.root()) else { continue };
-        let owned = journal.staged.iter().any(|(_, dest, _)| *dest == kept.dest);
-        if !owned && repo.index_entry(rel)? != repo.head_entry(rel)? {
+        if staged.contains(rel) {
             let why = format!(
                 "{} has staged content the keep didn't record as its own, so it is left as it is",
                 rel.display()

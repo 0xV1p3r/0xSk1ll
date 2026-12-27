@@ -96,11 +96,11 @@ it('reports a failure in place, or as a toast once the component is gone', async
 it('updates a toast in place, merges repeated failures, and shows three at most', async () => {
   render(<ToastProvider><span /></ToastProvider>);
   let id = '';
-  act(() => { id = toast({ title: 'Pulling', description: 'From the Server', pending: true }); });
+  act(() => { id = toast({ title: 'Pulling', description: 'From the backup', pending: true }); });
   expect(notifications().queryByText('Dismiss')).toBeNull();
   act(() => { expect(toast({ id, title: 'Pull complete' })).toBe(id); });
   expect(notifications().queryByText('Pulling')).toBeNull();
-  expect(notifications().queryByText('From the Server')).toBeNull();
+  expect(notifications().queryByText('From the backup')).toBeNull();
   expect(notifications().getByText('Pull complete')).toBeTruthy();
   expect(notifications().getByText('Dismiss')).toBeTruthy();
   act(() => { for (let i = 0; i < 3; i++) toast({ title: 'Push failed', description: 'offline', tone: 'destructive' }); });
@@ -117,7 +117,7 @@ it('updates a toast in place, merges repeated failures, and shows three at most'
 });
 
 it('keeps a busy dialog open, without a close button, and the App behind it in place', async () => {
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   const view = render(<Dialog open><DialogContent busy><DialogTitle>Working</DialogTitle></DialogContent></Dialog>);
   const working = await screen.findByRole('dialog', { name: 'Working' });

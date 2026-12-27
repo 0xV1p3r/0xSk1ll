@@ -9,8 +9,7 @@
 //!
 //! Events only set a coalesced dirty flag. The reconcile is woken after a
 //! quiet period (`debounce`), but a steady stream of events postpones it at
-//! most `debounce_max`. Independently of events and of the server
-//! connection, the periodic tick (`reconcile_every`) wakes it too. A wake
+//! most `debounce_max`. Independently of events, the periodic tick (`reconcile_every`) wakes it too. A wake
 //! costs only the Inputs' fingerprint when nothing changed (see
 //! [`crate::daemon::Daemon::reconcile`]).
 
@@ -213,9 +212,6 @@ pub(crate) fn run(d: Arc<Daemon>) -> impl Future<Output = ()> {
                     file_events = true;
                 }
                 _ = reconcile.tick() => dirty.flag.store(true, Ordering::SeqCst),
-            }
-            if d.is_revoked() {
-                continue;
             }
             // Recheck identities on every wake, including reconciliation ticks.
             let now = watched_targets(&roots);

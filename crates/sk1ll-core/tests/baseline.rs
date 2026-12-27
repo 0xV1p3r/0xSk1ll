@@ -1,5 +1,5 @@
-//! Joining a fleet (`sk1ll_core::git::plumbing`): adopting the first
-//! Baseline into an unborn repo, cloning and adopting existing clones.
+//! Starting from a Git remote (`sk1ll_core::git::plumbing`): adopting the
+//! first Baseline into a repo without any, cloning, and naming the backup.
 #![cfg(unix)]
 
 mod common;
@@ -12,25 +12,15 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-/// A bare server whose `main` holds one Baseline commit (`sk1ll.toml`).
-fn server(s: &Scratch) -> String {
-    let seed = s.join("server-seed");
+/// A bare remote whose `main` holds one Baseline commit (`sk1ll.toml`).
+fn remote(s: &Scratch) -> String {
+    let seed = s.join("remote-seed");
     git(s.path(), &["init", "--quiet", "-b", "main", seed.to_str().unwrap()]);
     write(&seed.join("sk1ll.toml"), "");
     common::commit_all(&seed, "baseline");
-    let bare = s.join("server.git");
+    let bare = s.join("remote.git");
     git(s.path(), &["clone", "--quiet", "--bare", seed.to_str().unwrap(), bare.to_str().unwrap()]);
     bare.to_string_lossy().into_owned()
-}
-
-/// A repo made with `git init` on `branch`, not cloned, pointed at `remote`.
-fn independent(s: &Scratch, branch: &str, remote: &str) -> PathBuf {
-    let dir = s.join(format!("own-{branch}"));
-    git(s.path(), &["init", "--quiet", "-b", branch, dir.to_str().unwrap()]);
-    write(&dir.join("sk1ll.toml"), "# mine\n");
-    common::commit_all(&dir, "my own root");
-    git(&dir, &["remote", "add", "origin", remote]);
-    dir
 }
 
 /// An unborn skills repo (`Repo::init`, nothing committed, `sk1ll.toml`
@@ -53,9 +43,9 @@ fn unborn(s: &Scratch, files: &[(&str, &str)]) -> PathBuf {
     clone
 }
 
-fn fetched<T>(dir: &Path, adopt: fn(&Path) -> Result<T>) -> Result<T> {
+fn fetched<T>(dir: &Path, adopt: fn(&Path, &str) -> Result<T>) -> Result<T> {
     Repo::open_git_only(dir)?.fetch()?;
-    adopt(dir)
+    adopt(dir, &remote_head(dir)?.expect("the origin has commits"))
 }
 
 const OBSTRUCTIONS: [&str; 6] =
@@ -145,34 +135,9 @@ fn an_unborn_repo_adopts_the_baseline_and_keeps_unrelated_drafts() {
 }
 
 #[test]
-fn a_committed_init_is_pristine_until_anything_else_is_kept() {
-    let s = Scratch::new();
-    let remote = server(&s);
-    let fresh = |name: &str| {
-        let repo = s.join(name);
-        Repo::init_committed(&repo).unwrap();
-        repo
-    };
-    check_standalone_join(&fresh("pristine"), &remote).unwrap();
-    let draft = fresh("draft");
-    write(&draft.join("instructions/git.md"), "draft");
-    let second = fresh("second");
-    git(&second, &["commit", "--quiet", "--allow-empty", "-m", "more"]);
-    let branch = fresh("branch");
-    git(&branch, &["branch", "kept"]);
-    let removed = fresh("removed");
-    git(&removed, &["rm", "--quiet", "personal/.gitkeep"]);
-    let ignored = fresh("ignored");
-    write(&ignored.join(".sk1ll-stage-x"), "private");
-    for repo in [draft, second, branch, removed, ignored] {
-        assert!(check_standalone_join(&repo, &remote).is_err(), "{}", repo.display());
-    }
-}
-
-#[test]
 fn a_lone_init_commit_gives_way_to_an_unrelated_first_baseline_only() {
     let s = Scratch::new();
-    let remote = server(&s);
+    let remote = remote(&s);
     let repo = s.join("repo");
     Repo::init_committed(&repo).unwrap();
     git(&repo, &["remote", "add", "origin", &remote]);
@@ -197,98 +162,95 @@ fn a_lone_init_commit_gives_way_to_an_unrelated_first_baseline_only() {
     assert!(rev(&other, "HEAD").unwrap().is_some());
 }
 
+/// Cloning checks everything out, on `main`; an empty source gives a new
+/// repo that has it as its backup. Nothing that exists is ever replaced, and
+/// what isn't a skills repo any Machine could use leaves nothing behind.
 #[test]
-fn standalone_join_refuses_ignored_content_in_an_unborn_repo() {
-    for linked in [false, true] {
-        let s = Scratch::new();
-        let remote = server(&s);
-        let repo = s.join("local");
-        git(s.path(), &["init", "-q", repo.to_str().unwrap()]);
-        git(&repo, &["remote", "add", "origin", &remote]);
-        write(&repo.join(".git/info/exclude"), "*\n");
-        let outside = s.join("outside");
-        fs::create_dir(&outside).unwrap();
-        if linked {
-            symlink(&outside, repo.join("personal")).unwrap();
-        } else {
-            write(&repo.join("personal/.gitkeep"), "private");
-        }
-        assert!(check_standalone_join(&repo, &remote).is_err());
-        assert!(!outside.join(".gitkeep").exists());
+fn a_clone_is_complete_or_absent_and_replaces_nothing() {
+    let s = Scratch::new();
+    let source = remote(&s);
+    let dir = s.join("clone");
+    clone(&dir, &source, true).unwrap();
+    assert!(dir.join("sk1ll.toml").is_file());
+    assert_eq!(git(&dir, &["status", "--porcelain"]), "");
+    assert_eq!(common::head_ref(&dir), "refs/heads/main");
+    assert_eq!((backed_up(&dir).unwrap(), has_unpushed(&dir).unwrap()), (rev(&dir, "HEAD").unwrap(), false));
+    assert!(clone(&dir, &source, true).unwrap_err().to_string().contains("not empty"));
+
+    let seeded = s.join("seeded");
+    fs::create_dir(&seeded).unwrap();
+    clone(&seeded, &source, false).unwrap();
+    assert!(!has_origin(&seeded).unwrap());
+    assert_eq!(rev(&seeded, "HEAD").unwrap(), rev(&dir, "HEAD").unwrap());
+
+    let empty = s.join("empty.git");
+    sk1ll_testkit::git::init_bare(&empty);
+    let new = s.join("new");
+    clone(&new, empty.to_str().unwrap(), true).unwrap();
+    assert!(rev(&new, "HEAD").unwrap().is_some() && has_unpushed(&new).unwrap());
+
+    let odd = s.join("odd");
+    git(s.path(), &["init", "--quiet", "-b", "main", odd.to_str().unwrap()]);
+    write(&odd.join("sk1ll.toml"), "not toml [");
+    common::commit_all(&odd, "odd");
+    let refused = s.join("refused");
+    assert!(clone(&refused, odd.to_str().unwrap(), true).unwrap_err().to_string().contains("no skills repo"));
+    assert!(!refused.exists());
+    for url in ["https://token@example.invalid/x", "https://me:pw@example.invalid/x"] {
+        let error = clone(&refused, url, true).unwrap_err().to_string();
+        assert!(error.contains("credential helper") && !error.contains("token@") && !error.contains("pw"), "{error}");
     }
 }
 
+/// The backup can be named, replaced and dropped; what was known of the last
+/// one goes with it, and commits stay.
 #[test]
-fn an_existing_clone_on_another_branch_is_refused_before_joining() {
+fn replacing_the_backup_forgets_the_last_one() {
     let s = Scratch::new();
-    let remote = server(&s);
-    let dir = independent(&s, "master", &remote);
-    let err = format!("{:#}", check_repo_path(&dir, &remote).unwrap_err());
-    assert!(err.contains("branch `master`") && err.contains("branch -m master main"), "{err}");
-    assert!(ensure_clone(&dir, &remote, &[]).is_err());
-    assert_eq!(git(&dir, &["symbolic-ref", "--short", "HEAD"]), "master");
+    let source = remote(&s);
+    let dir = s.join("clone");
+    clone(&dir, &source, true).unwrap();
+    let head = rev(&dir, "HEAD").unwrap();
+    let other = s.join("other.git");
+    sk1ll_testkit::git::init_bare(&other);
+    set_remote(&dir, other.to_str()).unwrap();
+    assert_eq!((remote_head(&dir).unwrap(), backed_up(&dir).unwrap()), (None, None));
+    assert!(has_unpushed(&dir).unwrap());
+    set_remote(&dir, None).unwrap();
+    assert!(!has_origin(&dir).unwrap() && !has_unpushed(&dir).unwrap());
+    set_remote(&dir, None).unwrap();
+    assert_eq!(rev(&dir, "HEAD").unwrap(), head);
 }
 
-/// A new clone is checked out in full; an existing one is adopted only if
-/// it shares the server's history, and only once the server has a Baseline.
+/// A push goes where fetches come from: any configuration that sends it
+/// elsewhere is found before one.
 #[test]
-fn a_clone_is_checked_out_and_an_adopted_one_must_share_the_servers_history() {
+fn a_clone_that_would_push_elsewhere_is_found() {
     let s = Scratch::new();
-    let remote = server(&s);
-    let clone = s.join("clone");
-    assert_eq!(ensure_clone(&clone, &remote, &[]).unwrap(), Setup::Cloned);
-    assert!(clone.join("sk1ll.toml").is_file());
-    assert_eq!(git(&clone, &["status", "--porcelain"]), "");
-    // Commits of its own are fine.
-    write(&clone.join("notes.txt"), "n\n");
-    common::commit_all(&clone, "local");
-    assert_eq!(ensure_clone(&clone, &remote, &[]).unwrap(), Setup::Adopted);
-    check_shares_history(&clone, &[]).unwrap();
-
-    // On `main`, but started on its own.
-    let own = independent(&s, "main", &remote);
-    check_repo_path(&own, &remote).unwrap();
-    let err = format!("{:#}", check_shares_history(&own, &[]).unwrap_err());
-    assert!(err.contains("shares no history"), "{err}");
-    let empty = s.join("empty.git");
-    sk1ll_testkit::git::init_bare(&empty);
-    git(&own, &["remote", "set-url", "origin", empty.to_str().unwrap()]);
-    assert!(check_shares_history(&own, &[]).unwrap_err().to_string().contains("no commits on `main`"));
-}
-
-/// A fleet's clone pushes where it fetches from: adopting one drops a push
-/// URL, and any other way to push elsewhere is found before a push.
-#[test]
-fn a_clone_that_would_push_elsewhere_is_found_and_adoption_drops_its_push_url() {
-    let s = Scratch::new();
-    let remote = server(&s);
+    let source = remote(&s);
     let elsewhere = s.join("elsewhere.git").to_string_lossy().into_owned();
     let push_instead = format!("url.{elsewhere}.pushInsteadOf");
-    let instead = format!("url.{remote}.insteadOf");
+    let instead = format!("url.{source}.insteadOf");
     for (i, (config, refused)) in [
         (None, false),
         (Some(("remote.origin.pushurl", elsewhere.as_str())), true),
         (Some(("remote.origin.url", elsewhere.as_str())), true),
-        (Some((push_instead.as_str(), remote.as_str())), true),
+        (Some((push_instead.as_str(), source.as_str())), true),
         // Rewrites fetches and pushes alike.
         (Some((instead.as_str(), "https://alias.example/")), false),
     ]
     .into_iter()
     .enumerate()
     {
-        let clone = s.join(format!("clone-{i}"));
-        ensure_clone(&clone, &remote, &[]).unwrap();
+        let dir = s.join(format!("clone-{i}"));
+        clone(&dir, &source, true).unwrap();
         if let Some((key, value)) = config {
-            git(&clone, &["config", "--add", key, value]);
+            git(&dir, &["config", "--add", key, value]);
         }
-        let checked = check_push_url(&clone);
+        let checked = check_push_url(&dir);
         assert_eq!(checked.is_err(), refused, "{config:?}: {checked:?}");
         if let Err(e) = checked {
             assert!(e.to_string().contains("elsewhere.git"), "{e}");
-        }
-        if config.is_some_and(|(key, _)| key == "remote.origin.pushurl") {
-            assert_eq!(ensure_clone(&clone, &remote, &[]).unwrap(), Setup::Adopted);
-            check_push_url(&clone).unwrap();
         }
     }
 }
@@ -305,7 +267,7 @@ fn a_clone_runs_no_filter_driver_a_conditional_include_names() {
     write(&seed.join(".gitattributes"), "*.md filter=x\n");
     write(&seed.join("notes.md"), "notes\n");
     common::commit_all(&seed, "baseline");
-    let remote = s.join("server.git");
+    let remote = s.join("remote.git");
     git(s.path(), &["clone", "--quiet", "--bare", seed.to_str().unwrap(), remote.to_str().unwrap()]);
     let marker = s.join("ran");
     let filter = s.join("filter.gitconfig");
@@ -315,9 +277,9 @@ fn a_clone_runs_no_filter_driver_a_conditional_include_names() {
     // not the directory it is made from.
     let global = s.join("global.gitconfig");
     write(&global, &format!("[includeIf \"gitdir:{}/**\"]\n\tpath = {}\n", s.path().display(), filter.display()));
-    let env = [("GIT_CONFIG_GLOBAL".to_string(), global.to_string_lossy().into_owned())];
+    let _env = failpoints::git_env(&[("GIT_CONFIG_GLOBAL", global.to_str().unwrap())]);
     let dir = s.join("clone");
-    let error = ensure_clone(&dir, remote.to_str().unwrap(), &env).unwrap_err().to_string();
+    let error = clone(&dir, remote.to_str().unwrap(), true).unwrap_err().to_string();
     assert!(error.contains("notes.md") && error.contains("filter driver"), "{error}");
     assert!(!marker.exists(), "a filter driver ran");
     assert!(!dir.exists(), "a refused clone is not moved into place");

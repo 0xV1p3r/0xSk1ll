@@ -5,14 +5,15 @@ use std::sync::Arc;
 use sk1ll_core::recovery;
 use sk1ll_core::sync::{self, Action, ActionKind};
 use sk1ll_core::{ItemRef, MachineConfig, Repo};
-use sk1ll_proto::{AssignmentUpdate, AssignmentWrite};
+use sk1ll_proto::AssignmentUpdate;
 
 use crate::error::{Error, Result};
 use crate::local_api::{ConflictKind, ConflictTarget, DiscardRecoveredResult, Event, Undiscarded};
+use crate::store::AssignmentWrite;
 
 impl Daemon {
     pub(crate) fn resolve_displaced(&self, eng: &mut Engine, id: &str, adopt: bool) -> Result<Option<PathBuf>> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let result = if adopt {
             let root = self.repo_root();
@@ -32,7 +33,7 @@ impl Daemon {
     /// `POST /conflicts/displaced/discard`: deletes the entries `ids` for
     /// good, on the user's word, and says which of them it had to leave.
     pub(crate) fn discard_recovered(&self, eng: &mut Engine, ids: &[String]) -> Result<DiscardRecoveredResult> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let left = recovery::discard_each(&Repo::open_git_only(self.repo_root())?, ids);
         self.reconcile(eng)?;
@@ -45,7 +46,7 @@ impl Daemon {
     /// report (no recovery id to act on), on the user's word; returns how
     /// many. Versions in recovery stay until adopted or discarded.
     pub(crate) fn dismiss_keep_notes(&self, eng: &mut Engine) -> Result<usize> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let dismissed = Repo::open_git_only(self.repo_root())?.dismiss_keep_notes()?;
         self.reconcile(eng)?;
@@ -60,33 +61,27 @@ impl Daemon {
     }
 
     /// Takes the harness's content into the draft. Adopting an unmanaged
-    /// skill also enables it where it was found: the Assignment write runs
-    /// without the engine mutex, between publishing the skill and removing
-    /// the copies it came from.
+    /// skill also enables it where it was found: the Assignment is written
+    /// between publishing the skill and removing the copies it came from, all
+    /// in one engine operation.
     pub(crate) async fn adopt(self: &Arc<Self>, t: ConflictTarget) -> Result<()> {
         if t.kind == ConflictKind::Instructions {
             return Err(Error::BadRequest("move edits to an instructions block into the repo's rules by hand".into()));
         }
-        let target = t.clone();
-        if self.reading(move |d| d.adopts_unmanaged(&target)).await? {
-            self.store
-                .ready(self)
-                .await
-                .map_err(|e| Error::Unavailable(format!("Adopt needs a connection to the Server ({e})")))?;
-        }
-        let Some(pending) = self.blocking(move |d, eng| d.adopt_locally(eng, t)).await? else {
-            self.retry_stopped_pull().await;
-            return Ok(());
-        };
-        let write = AssignmentWrite::Changes(pending.changes.clone());
-        let written = self.write_assignment(write).await;
-        self.blocking(move |d, eng| d.finish_adoption(eng, pending, written)).await
+        self.blocking(move |d, eng| {
+            let Some(pending) = d.adopt_locally(eng, t)? else { return Ok(()) };
+            let written = d.store.write(d, eng, &AssignmentWrite::Changes(pending.changes.clone()));
+            d.finish_adoption(eng, pending, written)
+        })
+        .await?;
+        self.retry_stopped_pull().await;
+        Ok(())
     }
 
     /// Adopts a conflict (`None`), or publishes an unmanaged skill into the
     /// draft and returns the Assignment write that enables it.
     pub(super) fn adopt_locally(&self, eng: &mut Engine, t: ConflictTarget) -> Result<Option<PendingAdoption>> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
         let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
@@ -100,12 +95,10 @@ impl Daemon {
         }
         // A pending pull's tree is partial: nothing is published into it.
         repo.require_no_pending_pull()?;
-        let world = self.world()?;
         let adoption = match adopted {
             Some(adoption) => adoption,
             None => sync::unmanaged::select(&repo, &harnesses, &t.harness, &t.name)?,
         };
-        let created = repo.personal_dir().join(&adoption.name).symlink_metadata().is_err();
         sync::unmanaged::publish(&repo, &adoption)?;
         // Its toggles are keyed by Item ID: one published before (by
         // hand, or by an interrupted Adopt) may still lack it.
@@ -132,16 +125,7 @@ impl Daemon {
         // available to retry with the same ID. Original copies stay until
         // the Assignment has been confirmed.
         self.reconcile(eng)?;
-        Ok(Some(PendingAdoption { adoption, created, id, changes, world }))
-    }
-
-    /// A reader: whether adopting `t` takes an unmanaged skill in (and so
-    /// writes Assignment), rather than a conflict's content.
-    pub(super) fn adopts_unmanaged(&self, t: &ConflictTarget) -> Result<bool> {
-        let repo = Repo::open(self.repo_root())?;
-        let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
-        let (unmanaged, adopted) = Self::unmanaged_adoption(&repo, &harnesses, t)?;
-        Ok(unmanaged || adopted.is_some())
+        Ok(Some(PendingAdoption { adoption, id, changes }))
     }
 
     /// Whether `t` is an unmanaged skill, and else the adoption of one that
@@ -171,39 +155,21 @@ impl Daemon {
     }
 
     /// After the Assignment write: removes the copies an enabled adoption
-    /// came from, or rolls back a refused one, as of now. Nothing is done
-    /// once the daemon stopped managing the registration it wrote to. A
-    /// rollback keeps the skill if it was committed meanwhile or no longer
-    /// has its Item ID. If the published skill no longer has the Item ID that
-    /// was enabled, or a pull is pending (sync is paused), the copies stay
-    /// where they are: adopt it again (once the pull has finished).
-    pub(super) fn finish_adoption(
+    /// came from. If the write failed, or the published skill no longer has
+    /// the Item ID that was enabled, the skill stays in the Draft and the
+    /// copies stay where they are: adopt it again.
+    fn finish_adoption(
         &self,
         eng: &mut Engine,
         pending: PendingAdoption,
         written: Result<AssignmentUpdate>,
     ) -> Result<()> {
-        let PendingAdoption { mut adoption, created, id, world, .. } = pending;
-        self.same_world(world)?;
-        self.lock_repo(eng)?;
+        let PendingAdoption { mut adoption, id, .. } = pending;
         let repo = Repo::open(self.repo_root())?;
         if let Err(error) = written {
-            let kept = if created && matches!(error, Error::Upstream(_, _)) {
-                match sync::unmanaged::rollback(&repo, &adoption, &id)? {
-                    sync::unmanaged::RolledBack::Kept(why) => Some(why),
-                    _ => None,
-                }
-            } else {
-                None
-            };
             self.reconcile(eng)?;
             self.event(Event::Draft);
-            return Err(match (kept, error) {
-                (Some(why), Error::Upstream(status, message)) => {
-                    Error::Upstream(status, format!("{message}; skill:{} stays in the Draft: {why}", adoption.name))
-                }
-                (_, error) => error,
-            });
+            return Err(error);
         }
         if Self::adopted_id(&repo, &adoption).ok().flatten().as_ref() != Some(&id) {
             self.reconcile(eng)?;
@@ -213,29 +179,19 @@ impl Daemon {
                 adoption.name
             )));
         }
-        if let Err(why) = self.same_world_settled(world) {
-            self.reconcile(eng)?;
-            self.event(Event::Fleet);
-            return Err(Error::Conflict(format!(
-                "skill:{} is enabled, but its copies in the harnesses are kept ({why}); adopt it again once the \
-                 pull has finished",
-                adoption.name
-            )));
-        }
         let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
         let snapshot = self.applied();
-        adoption.locations.retain(|l| snapshot.as_ref().is_some_and(|s| s.assignment.skill_enabled(&l.harness, &id)));
+        adoption.locations.retain(|l| snapshot.assignment.skill_enabled(&l.harness, &id));
         sync::unmanaged::complete(&repo, &harnesses, &adoption)?;
         self.reconcile(eng)?;
         self.event(Event::Draft);
-        self.event(Event::Fleet);
         Ok(())
     }
 
     /// Replaces the harness's content with what the draft says: a forced plan,
     /// applied for this one item only.
     pub(crate) fn overwrite(&self, eng: &mut Engine, t: ConflictTarget) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let (_, actions) = self.plan(false)?;
         let conflict = Self::find_conflict(&actions, &t)?;
@@ -261,10 +217,6 @@ impl Daemon {
 /// write that enables it (see [`Daemon::adopt`]).
 pub(super) struct PendingAdoption {
     pub(super) adoption: sync::unmanaged::Adoption,
-    /// Publishing created it, so a refused write takes it back out.
-    pub(super) created: bool,
     pub(super) id: sk1ll_core::ItemId,
     pub(super) changes: sk1ll_proto::AssignmentChanges,
-    /// What the write's result is applied in (see [`Daemon::same_world`]).
-    pub(super) world: World,
 }

@@ -132,9 +132,8 @@ async fn respond(State((requests, replies)): State<(Requests, Replies)>, request
 
 fn status(repo: &Path) -> Value {
     json!({
-        "machine_id":"alpha", "server_url":"http://server", "mode":"joined", "has_origin":true,
-        "repo_ready":true, "repo":repo, "headline":"drafting", "connection":"connected", "last_error":null,
-        "revoked":false, "server_baseline":null, "assignment_revision":1, "report":{}, "draft_commit_complete":false,
+        "machine_id":"alpha", "backup":null, "repo_ready":true, "repo":repo, "headline":"drafting", "last_error":null,
+        "assignment_revision":1, "report":{}, "draft_commit_complete":false,
     })
 }
 
@@ -153,8 +152,10 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
     let resolve = json!({"link":"https://github.com/example/skills/tree/main/skills/pdf","path":""});
     let import =
         json!({"name":"pdf","source":"github:example/skills","path":"skills/pdf","ref":"main","commit":"abcdef"});
-    let join = json!({"server_url":"http://server","code":"CODE","machine_id":"alpha","copy_from":"beta","repo":null});
-    let log = json!({"machine":"a b","harness":"claude","author":"dev","item":"skill:pdf","before":9,"limit":50});
+    let backup = json!({"do":"set","url":"git@example.com:skills.git"});
+    let settled = json!({"ours":"abc","theirs":"def","settled":{"a.md":{"take":"theirs"}}});
+    let peer = json!({"destination":"dev@b","machine":"m-b"});
+    let peers = json!({"machine":{"id":"m-a","name":"alpha"},"peers":[],"requests":[]});
     let write_file = json!({"item":"rule:style","harness":null,"hash":null,"path":"style.md",
         "content":"# Updated","expected":"sha256:loaded"});
     let create = json!({"kind":"skill","name":"pdf","description":"PDF"});
@@ -166,34 +167,51 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
     // request body, and the daemon's reply. `connection_info` answers without a request.
     let cases = json!([
         ["connection_info", {}, "", null, 200, directory.path().join("daemon.sock")],
-        ["fleet", {}, "GET /fleet", null, 200, {"baseline":"abc","machines":[]}],
+        ["clone_repo", {"url":"git@example.com:skills.git"}, "POST /clone", {"url":"git@example.com:skills.git"}, 204, null],
+        ["change_backup", {"change":backup}, "POST /backup", backup, 200,
+            {"url":"git@example.com:skills.git","automatic":true,"state":"pending"}],
+        ["check_backup", {}, "POST /backup/check", null, 409, {"error":"No backup"}],
+        ["divergence", {"source":"m-b"}, "GET /divergence?source=m-b", null, 409, {"error":"Nothing diverged"}],
+        ["resolve_divergence", {"request":settled}, "POST /divergence/resolve", settled, 200, {"state":"updated","from":"abc","to":"fed"}],
+        ["confirm_harnesses", {}, "POST /harnesses/confirm", null, 204, null],
+        ["peers", {}, "GET /peers", null, 200, peers],
+        ["probe_peer", {"destination":"dev@b"}, "POST /peers/probe", {"destination":"dev@b"}, 200,
+            {"found":{"machine":{"id":"m-b","name":"b"},"version":"0.5.0","brings_repo":false,"takes_repo":true,"linked":false},"offers_key":true}],
+        ["trust_host", {"request":{"destination":"dev@b","fingerprint":"SHA256:x"}}, "POST /peers/trust",
+            {"destination":"dev@b","fingerprint":"SHA256:x"}, 200, {"problem":{"step":"login","message":"no","lasting":true},"offers_key":false}],
+        ["set_up_key", {"request":{"destination":"dev@b","answers":[{"question":"Password: ","answer":"x"}]}}, "POST /peers/key",
+            {"destination":"dev@b","answers":[{"question":"Password: ","answer":"x"}]}, 200, {"asked":["Password: "],"line":"ssh-ed25519"}],
+        ["add_peer", {"request":peer}, "POST /peers", peer, 200, peers],
+        ["set_peer_destinations", {"id":"m-b","destinations":["dev@b.lan","dev@b"]}, "PUT /peers/m-b/destinations",
+            {"destinations":["dev@b.lan","dev@b"]}, 200, peers],
+        ["tailnet", {}, "GET /tailnet", null, 200, {"state":"up","machines":[]}],
+        ["answer_peer", {"id":"m-b","request":"r1","accept":true}, "POST /peers/m-b/answer", {"request":"r1","accept":true}, 200,
+            peers],
+        ["let_peer_manage", {"id":"m-b","allow":true}, "POST /peers/m-b/manage", {"allow":true}, 200, peers],
+        ["remove_peer", {"id":"a/b"}, "DELETE /peers/a%2Fb", null, 200, peers],
+        ["set_peer_assignment", {"id":"m-b","changes":changes}, "PUT /peers/m-b/assignment", changes, 409,
+            {"error":"the Assignment changed since revision 7"}],
         ["items", {}, "GET /items", null, 200,
             [{"item":"skill:pdf","in_baseline":true,"draft":null,"unpushed":false,"description":"Read PDF files","id":null}]],
-        ["assignment", {"machine":"alpha"}, "GET /machines/alpha/assignment", null, 200, {"revision":7,"harnesses":{}}],
+        ["assignment", {}, "GET /assignment", null, 200, {"revision":7,"harnesses":{}}],
         ["draft", {}, "GET /draft", null, 200,
             [{"item":"skill:pdf","change":"added","paths":["personal/pdf/SKILL.md"],"fingerprint":"sha256:reviewed"}]],
         ["diff", {"item":"skill:pdf"}, "GET /draft/diff?item=skill%3Apdf", null, 200, {"item":"skill:pdf","diff":"+new\n"}],
         ["commit_message", {"items":["skill:pdf","rule:git"]}, "GET /commit/message?items=skill%3Apdf%2Crule%3Agit", null, 200,
             {"items":["skill:pdf","rule:git"],"message":"prefilled"}],
         ["commit", {"request":commit}, "POST /commit", commit, 200,
-            {"sha":"abc","items":["skill:pdf"],"message":"Ship PDF","pushed":false,"push_error":"Server offline"}],
+            {"sha":"abc","items":["skill:pdf"],"message":"Ship PDF"}],
         ["pull", {}, "POST /pull", null, 200, {"state":"blocked","baseline":"abc","items":["skill:pdf"]}],
         ["restore", {"request":restore}, "POST /restore", restore, 200,
             {"discarded":["skill:pdf"]}],
-        ["set_assignment", {"machine":"alpha","changes":changes}, "PUT /machines/alpha/assignment", changes, 409,
+        ["set_assignment", {"changes":changes}, "PUT /assignment", changes, 409,
             {"error":"the Assignment changed since revision 7"}],
-        ["log", {"query":log}, "GET /log?machine=a%20b&harness=claude&author=dev&item=skill%3Apdf&before=9&limit=50", null, 200, []],
-        ["log_facets", {}, "GET /log/facets", null, 200, {"machines":["a"],"harnesses":["claude"],"authors":["dev"]}],
-        ["join_code", {"scope":"fleet"}, "POST /join-codes", {"scope":"fleet"}, 200, {"code":"ONCE","scope":"fleet","expires_at":100}],
-        ["join", {"request":join}, "POST /join", join, 200,
-            {"machine_id":"alpha","repo":"/tmp/skills","setup":"adopted","harnesses":[],"revision":7}],
         ["adopt", {"target":target}, "POST /conflicts/adopt", target, 204, null],
         ["overwrite", {"target":target}, "POST /conflicts/overwrite", target, 204, null],
         ["adopt_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/adopt", null, 200, "/tmp/skills/personal/pdf"],
         ["discard_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/discard", null, 204, null],
         ["discard_recovered", {"request":{"ids":["a","b"]}}, "POST /conflicts/displaced/discard", {"ids":["a","b"]}, 200,
             {"left":[{"id":"b","error":"belongs to another repo"}]}],
-        ["remove_machine", {"machine":"a/b"}, "DELETE /machines/a%2Fb", null, 204, null],
         ["resolve_import", {"request":resolve}, "POST /imports/resolve", resolve, 200,
             {"source":"github:example/skills","git_ref":"main","commit":"abcdef","candidates":[]}],
         ["add_import", {"request":import}, "POST /imports/add", import, 409, {"error":"Import name already exists"}],
@@ -205,7 +223,7 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["search_skills", {"query":{"q":"a b"}}, "GET /skills/search?q=a%20b", null, 200, {"items":[],"truncated":false}],
         ["lint", {}, "GET /lint", null, 200, {"findings":[],"checked":0}],
         ["explain", {"query":{"item":"skill:pdf","harness":"claude"}}, "GET /explain?item=skill%3Apdf&harness=claude", null, 200,
-            {"item":"skill:pdf","id":"one","assignment":"current","harnesses":[]}],
+            {"item":"skill:pdf","id":"one","harnesses":[]}],
         ["edit_tags", {"request":{"item":"skill:pdf","add":["docs"],"remove":[]}}, "POST /items/tags",
             {"item":"skill:pdf","add":["docs"],"remove":[]}, 200, {"item":"skill:pdf","tags":["docs"]}],
         ["adopt_unmanaged", {"target":target}, "POST /skills/adopt", target, 204, null],
@@ -221,7 +239,7 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["preview_harness", {"request":change}, "POST /harnesses/preview", change, 200,
             {"path":"/h/machine.toml","fingerprint":"preview","name":"codex","before":null,"after":null,
              "placed":[{"harness":"codex","kind":"remove","item":"skill","name":"pdf","dest":"/h/pdf","reason":null}],
-             "sync":[],"awaiting_assignment":false}],
+             "sync":[]}],
         ["render_instructions", {"name":"codex"}, "GET /harnesses/codex/render", null, 200, []],
         ["preview_sync", {}, "GET /sync", null, 200, {"conflicts":[],"actions":[]}],
         ["sync_now", {"fingerprint":"reviewed"}, "POST /sync", {"dry_run":false,"force":false,"fingerprint":"reviewed"}, 200,
@@ -615,7 +633,7 @@ fn a_second_launch_passes_on_the_launchers_activation_token() {
 fn each_daemon_socket_has_its_own_app_instance() {
     let id = |socket: &str| instance_id("app.example", Path::new(socket));
     assert_eq!(id("/run/user/1000/sk1ll/daemon.sock"), id("/run/user/1000/sk1ll/daemon.sock"));
-    assert_ne!(id("/run/user/1000/sk1ll/daemon.sock"), id("/tmp/fleet/alpha/daemon.sock"));
+    assert_ne!(id("/run/user/1000/sk1ll/daemon.sock"), id("/tmp/dev/alpha/daemon.sock"));
     let key = id("/x").strip_prefix("app.example.s").unwrap().to_owned();
     assert!(key.len() == 16 && key.chars().all(|c| c.is_ascii_hexdigit()), "{key}");
 }

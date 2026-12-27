@@ -16,7 +16,7 @@ doctor:
       command -v "$t" >/dev/null && echo "ok    $t" || { echo "MISS  $t"; fail=1; }
     done
     rustup show active-toolchain 2>/dev/null | grep -q '^1.100' && echo "ok    rust 1.100 (rust-toolchain.toml)" || echo "WARN  rust toolchain is not 1.100"
-    command -v docker >/dev/null && docker info >/dev/null 2>&1 && echo "ok    docker" || echo "WARN  docker unavailable (only needed for the server image)"
+    [[ -x /usr/sbin/sshd ]] && echo "ok    sshd" || echo "WARN  /usr/sbin/sshd missing (the over_ssh test needs it)"
     exit $fail
 
 # Prepare a fresh worktree
@@ -25,9 +25,10 @@ setup:
     pnpm -C {{ui}} install --frozen-lockfile
     just doctor
 
-# Isolated real Server + two Daemons (never touches your real HOME)
-dev:
-    scripts/dev-fleet.sh
+# Two isolated, linked Machines, each with its own Daemon (never touches your real HOME).
+# `just dev --backup` adds a local bare repo as backup, `--gui` opens the app
+dev *args:
+    scripts/dev-machines.sh {{args}}
 
 # UI dev server against the mock Daemon: open http://127.0.0.1:1420/?mock=default
 dev-ui:
@@ -56,10 +57,10 @@ test-home *args:
 test-daemon:
     HOME=$(mktemp -d) cargo test -p sk1ll-daemon --all-features --locked
 
-# The isolated dev fleet end to end, all cases (CI: Dev fleet, which skips the slow ones on unrelated PRs)
-test-fleet:
-    cargo build -p sk1ll-server -p sk1ll-daemon --locked
-    python3 crates/sk1ll-gui/tests/test_dev_fleet.py
+# The two dev Machines end to end, all cases (CI: Dev machines, which skips the slow ones on unrelated PRs)
+test-machines:
+    cargo build -p sk1ll-cli --locked
+    python3 crates/sk1ll-gui/tests/test_dev_machines.py
 
 build:
     pnpm -C {{ui}} build
@@ -69,12 +70,8 @@ build:
 visual *args:
     node scripts/shots.mjs {{args}}
 
-# Server container image
-build-image:
-    docker build -f Dockerfile.server -t sk1ll-server:dev .
-
 # Same as CI's check job (actions-lock needs network + gh: just check-actions)
-verify: check test build test-fleet
+verify: check test build test-machines
 
 check-actions:
     gh actions-lock --verify

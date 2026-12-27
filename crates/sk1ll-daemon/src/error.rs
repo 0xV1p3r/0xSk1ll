@@ -11,14 +11,12 @@ pub enum Error {
     BadRequest(String),
     #[error("{0}")]
     NotFound(String),
-    /// The machine's state forbids it (e.g. it was removed from the fleet).
+    /// The machine's state forbids it (e.g. a pull is pending).
     #[error("{0}")]
     Conflict(String),
-    /// The server is unreachable.
+    /// The Git remote or a peer is unreachable.
     #[error("{0}")]
     Unavailable(String),
-    #[error("{1}")]
-    Upstream(StatusCode, String),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -33,7 +31,6 @@ impl Error {
             Self::NotFound(m) => Self::NotFound(f(&m)),
             Self::Conflict(m) => Self::Conflict(f(&m)),
             Self::Unavailable(m) => Self::Unavailable(f(&m)),
-            Self::Upstream(status, m) => Self::Upstream(status, f(&m)),
             Self::Internal(e) => Self::Internal(anyhow::anyhow!(f(&format!("{e:#}")))),
         }
     }
@@ -45,7 +42,6 @@ impl Error {
             Self::NotFound(m) => Self::NotFound(m.clone()),
             Self::Conflict(m) => Self::Conflict(m.clone()),
             Self::Unavailable(m) => Self::Unavailable(m.clone()),
-            Self::Upstream(status, m) => Self::Upstream(*status, m.clone()),
             Self::Internal(e) => Self::Internal(anyhow::anyhow!("{e:#}")),
         }
     }
@@ -77,7 +73,6 @@ impl IntoResponse for Error {
             Self::NotFound(_) => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
             Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
-            Self::Upstream(status, _) => *status,
             Self::Internal(e) => {
                 tracing::error!("{e:#}");
                 StatusCode::INTERNAL_SERVER_ERROR

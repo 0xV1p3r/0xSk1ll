@@ -69,7 +69,7 @@ the preset it is or is an instance of, none for a custom one. A Rule's
   setup the client sends the pairs to `POST /setup/candidates/adopt` before
   setup ends, with the candidates the user kept, by variable and the home
   shown (not by name, which a concurrent change can move to another
-  directory); unattended setup (`sk1ll init`, `join`) asks for every
+  directory); unattended setup (`sk1ll init`, `clone`) asks for every
   eligible one instead. The engine derives them again, resolving overlaps
   among the selected ones only (a declined one claims nothing), refuses the
   whole request while a Harness rename is pending, adds only the

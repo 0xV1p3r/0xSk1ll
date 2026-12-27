@@ -8,7 +8,7 @@ it('edits a file in place: guards unsaved edits, saves against what it read, and
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   // Only the five-second status poll notices that the Daemon went away.
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await user.click(await screen.findByRole('row', { name: /^View Personal code-review/ }));
   const detail = await dialog('code-review');
@@ -62,7 +62,7 @@ it('edits a file in place: guards unsaved edits, saves against what it read, and
 
 it('keeps an unsaved edit open when its item is renamed or deleted elsewhere', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');
   await user.click(await detail.findByRole('button', { name: 'Edit' }));
@@ -87,7 +87,7 @@ it('keeps an unsaved edit open when its item is renamed or deleted elsewhere', a
 
 it('asks about unsaved edits when a rename is submitted, not when it opens, and keeps the caret while saving', async () => {
   const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');
   await user.click(await detail.findByRole('button', { name: 'Edit' }));

@@ -1,6 +1,6 @@
 [package]
 name = "sk1ll-gui"
-description = "0xSk1ll desktop Fleet client"
+description = "0xSk1ll desktop app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

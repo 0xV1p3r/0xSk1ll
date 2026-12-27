@@ -52,7 +52,7 @@ fn disabling_lists_what_sync_placed_and_leaves_it() {
     write(&tmp.join("h/skills/mine/SKILL.md"), "Unmanaged.\n");
 
     let change = HarnessChange::Disable { name: "h".into() };
-    let preview = plan(&repo, &config, &change, Some(&Assignment::default())).unwrap();
+    let preview = plan(&repo, &config, &change, &Assignment::default()).unwrap();
     assert!(preview.after.is_none() && preview.sync.is_empty());
     let kinds: Vec<_> = preview.placed.iter().map(|a| (a.dest.clone(), a.kind)).collect();
     assert_eq!(kinds, [(skill.clone(), ActionKind::Remove), (agents.clone(), ActionKind::Remove)]);
@@ -86,18 +86,18 @@ fn unreadable_old_instructions_warn_without_blocking_disable_or_remove() {
             }
         }
         let remove = HarnessChange::Remove { name: "h".into() };
-        let preview = plan(&repo, &config, &remove, Some(&Assignment::default())).unwrap();
+        let preview = plan(&repo, &config, &remove, &Assignment::default()).unwrap();
         assert_eq!(preview.warnings.len(), 1, "{case}");
         assert_eq!(preview.placed.len(), 1, "{case}");
         let disable = HarnessChange::Disable { name: "h".into() };
-        let disable_preview = plan(&repo, &config, &disable, None).unwrap();
+        let disable_preview = plan(&repo, &config, &disable, &Assignment::default()).unwrap();
         assert_eq!(
             apply(&lock, &repo, &config, &disable, &disable_preview.fingerprint).unwrap().warnings.len(),
             1,
             "{case}"
         );
         MachineConfig::write_change(&config, &HarnessChange::Enable { name: "h".into() }, repo.root()).unwrap();
-        let preview = plan(&repo, &config, &remove, None).unwrap();
+        let preview = plan(&repo, &config, &remove, &Assignment::default()).unwrap();
         let removed = apply(&lock, &repo, &config, &remove, &preview.fingerprint).unwrap();
         assert_eq!(removed.warnings.len(), 1, "{case}");
         assert!(removed.after.is_none());
@@ -121,7 +121,7 @@ fn turning_the_items_off_first_lets_sync_take_them_out() {
     off.set_harness("h", false);
     sync_all(&repo, &config, &off);
     let change = HarnessChange::Disable { name: "h".into() };
-    let preview = plan(&repo, &config, &change, Some(&off)).unwrap();
+    let preview = plan(&repo, &config, &change, &off).unwrap();
     assert!(preview.placed.is_empty());
     apply(&lock, &repo, &config, &change, &preview.fingerprint).unwrap();
     assert!(!tmp.join("h/skills/pdf").exists());
@@ -139,7 +139,7 @@ fn moving_a_path_lists_only_the_old_location() {
         ..Harness::default()
     };
     let change = HarnessChange::Set { name: "h".into(), harness: moved };
-    let preview = plan(&repo, &config, &change, Some(&Assignment::default())).unwrap();
+    let preview = plan(&repo, &config, &change, &Assignment::default()).unwrap();
     assert_eq!(preview.placed.iter().map(|a| a.dest.clone()).collect::<Vec<_>>(), [tmp.join("h/skills/pdf")]);
     assert_eq!(
         preview.sync.iter().map(|a| (a.dest.clone(), a.kind)).collect::<Vec<_>>(),
@@ -155,7 +155,7 @@ fn a_harness_cannot_sync_into_the_repo() {
     let inside =
         Harness { skills: Some(repo.root().join("personal").to_string_lossy().into_owned()), ..Harness::default() };
     let change = HarnessChange::Set { name: "x".into(), harness: inside };
-    let err = plan(&repo, &config, &change, None).unwrap_err();
+    let err = plan(&repo, &config, &change, &Assignment::default()).unwrap_err();
     assert!(err.to_string().contains("overlaps the skills repo"), "{err}");
 }
 

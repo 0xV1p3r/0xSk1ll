@@ -278,7 +278,6 @@
   },
   "harness_preview": {
     "after": null,
-    "awaiting_assignment": false,
     "before": {
       "home": "~/.claude",
       "instructions": "~/.claude/CLAUDE.md",

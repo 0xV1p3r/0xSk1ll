@@ -1,8 +1,10 @@
-//! [`Repo::pull`]. Fetching and replaying unpushed commits happen in the
-//! object store; the working tree then changes path by path, only where the
-//! new commit differs from `HEAD`. Harnesses read skills straight from the
-//! working tree, so pull never moves a draft file out of the way, not even
-//! for a moment, and `HEAD` stays on the branch throughout.
+//! [`Repo::apply_incoming`]: moves the repo onto a commit another Machine or
+//! the Git backup has. The objects are here already; the working tree then
+//! changes path by path, only where the new commit differs from `HEAD`.
+//! Harnesses read skills straight from the working tree, so pull never moves
+//! a draft file out of the way, not even for a moment, and `HEAD` stays on
+//! the branch throughout. History only ever moves forward, to a commit that
+//! contains `HEAD`: it is shared, so pull never rebases or rewinds it.
 //!
 //! Once the last checks pass, pull writes a journal (see [`journal`]) and
 //! from then on only rolls forward: the files, then the index, then the
@@ -36,12 +38,11 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use super::{
-    FLEET_BRANCH, ItemRef, PullOutcome, REMOTE, has_git_identity, machine_author, on_fleet_branch, rev, split_author,
-    status_paths, unrelated_histories,
+    ItemRef, PullOutcome, REMOTE, REPO_BRANCH, Relation, on_repo_branch, rev, status_paths, unrelated_histories,
 };
 use crate::git::{Git, path_from_bytes};
 use crate::source::is_staging_path;
-use crate::{Error, IoExt, Repo, Result, machine};
+use crate::{Error, IoExt, Repo, Result};
 
 mod journal;
 mod worktree;
@@ -49,12 +50,27 @@ mod worktree;
 use journal::Journal;
 use worktree::{Content, Node, Outcome, Worktree};
 
-/// `fetch`: fetch [`REMOTE`] first. Without it, the pull moves onto the
-/// baseline fetched last (see [`fetch`]).
-pub(super) fn run(repo: &Repo, fetch: bool) -> Result<PullOutcome> {
+/// Finishes a pull that stopped half-way, then moves onto `incoming`, a
+/// commit in the object store; `None`: only finishes.
+pub(super) fn run(repo: &Repo, incoming: Option<&str>) -> Result<PullOutcome> {
     // Housekeeping, as everywhere: a failed prune never fails the pull.
     let _ = crate::recovery::prune(std::time::SystemTime::now());
-    with_pull(repo, |pull| pull.run(fetch))
+    with_pull(repo, |pull| pull.run(incoming))
+}
+
+/// The tip of [`REMOTE`]'s [`REPO_BRANCH`] as fetched last. `None`: it has
+/// no branches at all (an empty remote). One with other branches only is an
+/// error.
+pub(super) fn remote_tip(root: &Path) -> Result<Option<String>> {
+    with_pull_at(root, |pull| pull.remote_tip())
+}
+
+/// Where `incoming` stands against `HEAD`, by ancestry.
+pub(super) fn relation(repo: &Repo, incoming: &str) -> Result<Relation> {
+    with_pull(repo, |pull| {
+        let head = rev(pull.git(), "HEAD")?.ok_or_else(|| Error::Invalid("there are no commits here yet".into()))?;
+        pull.relation(&head, incoming)
+    })
 }
 
 /// Fetches every branch of [`REMOTE`] into `refs/remotes`, pruning the ones
@@ -73,11 +89,9 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<PullOutcome>> {
     with_pull(repo, |pull| {
         let Some(mut journal) = Journal::load(pull)? else { return Ok(None) };
         match pull.finish(&Worktree::open(&pull.root, &pull.git_dir)?, &mut journal, false)? {
-            Finished::Blocked(items) => Ok(Some(PullOutcome::Blocked {
-                baseline: journal.baseline,
-                items: items.into_iter().collect(),
-                uncommitted: Vec::new(),
-            })),
+            Finished::Blocked(items) => {
+                Ok(Some(PullOutcome::Blocked { baseline: journal.target, items: items.into_iter().collect() }))
+            }
             Finished::Updated { displaced: Some(displaced), .. } => Err(displaced),
             Finished::Updated { from, to, displaced: None } => Ok(Some(PullOutcome::Updated { from, to })),
         }
@@ -90,7 +104,7 @@ pub(super) fn pending_baseline(repo: &Repo) -> Result<Option<String>> {
     if !pending(repo)? {
         return Ok(None);
     }
-    with_pull(repo, |pull| Ok(Journal::load(pull)?.map(|journal| journal.baseline)))
+    with_pull(repo, |pull| Ok(Journal::load(pull)?.map(|journal| journal.target)))
 }
 
 pub(super) fn journal_exists(git_dir: &Path) -> Result<bool> {
@@ -181,51 +195,6 @@ pub(super) fn place_baseline(
     })
 }
 
-/// The index entries (mode and object id, or none) pull's un-commit left
-/// at the paths of the commits it turned back into Draft, by absolute path
-/// (git-quoted): the operation's staging, not the user's, while the entry
-/// is still exactly that.
-#[derive(Default, Serialize, Deserialize)]
-struct Uncommitted(BTreeMap<String, Option<(String, String)>>);
-
-impl Uncommitted {
-    const FILE: &'static str = "sk1ll-uncommitted.json";
-
-    fn load(git_dir: &Path) -> Result<Self> {
-        let path = git_dir.join(Self::FILE);
-        match fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).map_err(|e| Error::Parse { path, message: e.to_string() }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).at(path),
-        }
-    }
-
-    fn save(&self, git_dir: &Path) -> Result<()> {
-        let body = serde_json::to_vec_pretty(self).map_err(|e| Error::Invalid(e.to_string()))?;
-        crate::config_file::replace_private(&git_dir.join(Self::FILE), &body)
-    }
-}
-
-/// The mode and object id of the first `ls-files -s` record in `out`.
-fn index_fields(out: &[u8]) -> Option<(String, String)> {
-    let record = out.split(|b| *b == 0).find(|r| !r.is_empty())?;
-    let tab = record.iter().position(|b| *b == b'\t')?;
-    let mut fields = std::str::from_utf8(&record[..tab]).ok()?.split(' ');
-    Some((fields.next()?.to_string(), fields.next()?.to_string()))
-}
-
-/// What pull's un-commit staged, by absolute path (see [`Uncommitted`]).
-pub(super) fn uncommitted_staging(repo: &Repo) -> Result<BTreeMap<PathBuf, Option<(String, String)>>> {
-    with_pull(repo, |pull| {
-        let staged = Uncommitted::load(&pull.git_dir)?;
-        Ok(staged
-            .0
-            .into_iter()
-            .filter_map(|(quoted, entry)| Some((path_from_bytes(&super::unquote_path(&quoted)?), entry)))
-            .collect())
-    })
-}
-
 /// Removes what a keep's restore staged and never published (see
 /// [`Worktree::place_new`]): a copy of a Baseline file, in a directory of
 /// the keep's own.
@@ -276,15 +245,19 @@ pub(super) fn take_out(repo: &Repo, dest: &Path) -> Result<()> {
 }
 
 fn with_pull<T>(repo: &Repo, f: impl FnOnce(&Pull) -> Result<T>) -> Result<T> {
+    with_pull_at(repo.root(), f)
+}
+
+fn with_pull_at<T>(repo: &Path, f: impl FnOnce(&Pull) -> Result<T>) -> Result<T> {
     let hooks = NoHooks::new()?;
     let none = BTreeSet::new();
-    let git = || Git::for_pull(repo.root(), &hooks.0, &none);
+    let git = || Git::for_pull(repo, &hooks.0, &none);
     let line = |out: Vec<u8>| path_from_bytes(out.strip_suffix(b"\n").unwrap_or(&out));
     let root = line(git().args(["rev-parse", "--show-toplevel"]).run()?);
     let prefix = line(git().args(["rev-parse", "--show-prefix"]).run()?);
     let git_dir = line(git().args(["rev-parse", "--absolute-git-dir"]).run()?);
     let drivers = crate::git::configured_drivers(Git::for_pull(&root, &hooks.0, &none))?;
-    f(&Pull { repo: repo.root(), root, prefix, git_dir, hooks: &hooks.0, drivers })
+    f(&Pull { repo, root, prefix, git_dir, hooks: &hooks.0, drivers })
 }
 
 /// An empty directory for `core.hooksPath`, removed again when dropped.
@@ -379,18 +352,33 @@ impl Pull<'_> {
         Ok(())
     }
 
-    /// Finishes a pull that stopped half-way first, then pulls.
-    fn run(&self, fetch: bool) -> Result<PullOutcome> {
+    fn remote_tip(&self) -> Result<Option<String>> {
+        if let Some(tip) = rev(self.git(), &format!("refs/remotes/{REMOTE}/{REPO_BRANCH}"))? {
+            return Ok(Some(tip));
+        }
+        let prefix = format!("refs/remotes/{REMOTE}/");
+        let refs = self.git().args(["for-each-ref", "--format=%(refname)", &prefix]).text()?;
+        let others: Vec<&str> =
+            refs.lines().filter_map(|r| r.strip_prefix(prefix.as_str())).filter(|b| *b != "HEAD").collect();
+        if others.is_empty() {
+            return Ok(None);
+        }
+        Err(Error::Invalid(format!(
+            "{REMOTE} has no `{REPO_BRANCH}` branch (it has {}), so there is nothing to pull; the skills repo lives \
+             on `{REPO_BRANCH}`",
+            others.join(", ")
+        )))
+    }
+
+    /// Finishes a pull that stopped half-way first, then moves onto
+    /// `incoming`.
+    fn run(&self, incoming: Option<&str>) -> Result<PullOutcome> {
         let resumed = match Journal::load(self)? {
             Some(mut journal) => {
-                let baseline = journal.baseline.clone();
+                let baseline = journal.target.clone();
                 match self.finish(&Worktree::open(&self.root, &self.git_dir)?, &mut journal, false)? {
                     Finished::Blocked(items) => {
-                        return Ok(PullOutcome::Blocked {
-                            baseline,
-                            items: items.into_iter().collect(),
-                            uncommitted: Vec::new(),
-                        });
+                        return Ok(PullOutcome::Blocked { baseline, items: items.into_iter().collect() });
                     }
                     Finished::Updated { from, displaced, .. } => Some((from, displaced)),
                 }
@@ -400,7 +388,13 @@ impl Pull<'_> {
                 None
             }
         };
-        let (outcome, displaced) = self.update(fetch)?;
+        let (outcome, displaced) = match incoming {
+            Some(incoming) => self.update(incoming)?,
+            None => {
+                on_repo_branch(self.git(), self.repo)?;
+                (PullOutcome::UpToDate, None)
+            }
+        };
         let (outcome, displaced) = match resumed {
             None => (outcome, displaced),
             Some((from, earlier)) => {
@@ -410,7 +404,7 @@ impl Pull<'_> {
                         PullOutcome::Updated { from, to }
                     }
                     PullOutcome::Updated { to, .. } => PullOutcome::Updated { from, to },
-                    blocked => blocked,
+                    stopped => stopped,
                 };
                 (outcome, earlier.or(displaced))
             }
@@ -418,84 +412,64 @@ impl Pull<'_> {
         displaced.map_or(Ok(outcome), Err)
     }
 
-    /// Fetches (if `fetch`) and moves onto the new baseline.
-    fn update(&self, fetch: bool) -> Result<(PullOutcome, Option<Error>)> {
-        let branch = on_fleet_branch(self.git(), self.repo)?;
+    /// Where `incoming` stands against `head`, by ancestry.
+    fn relation(&self, head: &str, incoming: &str) -> Result<Relation> {
+        if head == incoming {
+            return Ok(Relation::Same);
+        }
+        Ok(match self.merge_base(head, incoming)? {
+            None => Relation::Unrelated,
+            Some(base) if base == incoming => Relation::Contained,
+            Some(base) if base == head => Relation::Newer,
+            Some(base) => Relation::Diverged { base },
+        })
+    }
+
+    /// Moves onto `incoming`, if it contains `HEAD`.
+    fn update(&self, incoming: &str) -> Result<(PullOutcome, Option<Error>)> {
+        let branch = on_repo_branch(self.git(), self.repo)?;
         // Submodules are refused, in HEAD or only in the index, before anything else.
-        let head = rev(self.git(), "HEAD")?;
-        let tracked = match &head {
-            Some(head) => self.tracked(head)?,
-            None => BTreeSet::new(),
+        let Some(head) = rev(self.git(), "HEAD")? else {
+            return Err(Error::Invalid(format!("`{branch}` has no commits yet; clone the repo instead")));
         };
+        let tracked = self.tracked(&head)?;
         self.index()?;
-        if fetch {
-            self.fetch()?;
+        match self.relation(&head, incoming)? {
+            Relation::Same | Relation::Contained => return Ok((PullOutcome::UpToDate, None)),
+            Relation::Diverged { .. } => return Ok((PullOutcome::Diverged { incoming: incoming.into() }, None)),
+            Relation::Unrelated => return Err(unrelated_histories(self.repo, &head, incoming)),
+            Relation::Newer => {}
         }
-        let Some(remote) = rev(self.git(), &format!("refs/remotes/{REMOTE}/{FLEET_BRANCH}"))? else {
-            let prefix = format!("refs/remotes/{REMOTE}/");
-            let refs = self.git().args(["for-each-ref", "--format=%(refname)", &prefix]).text()?;
-            let others: Vec<&str> =
-                refs.lines().filter_map(|r| r.strip_prefix(prefix.as_str())).filter(|b| *b != "HEAD").collect();
-            if others.is_empty() {
-                return Ok((PullOutcome::UpToDate, None));
-            }
-            return Err(Error::Invalid(format!(
-                "{REMOTE} has no `{FLEET_BRANCH}` branch (it has {}), so there is no baseline to pull; the fleet's \
-                 baseline must be on `{FLEET_BRANCH}`",
-                others.join(", ")
-            )));
-        };
-        let Some(head) = head else {
-            return Err(Error::Invalid(format!("`{branch}` has no commits yet; clone the repo from {REMOTE} instead")));
-        };
-        let base = self.merge_base(&branch, &head, &remote)?;
-        if base == remote {
-            return Ok((PullOutcome::UpToDate, None));
-        }
-        self.refuse_gitlinks(&base, &head, &remote)?;
+        self.refuse_gitlinks(&head, incoming)?;
         self.refuse_sparse_checkout()?;
         let blocked = |items: BTreeSet<ItemRef>| {
-            Ok((
-                PullOutcome::Blocked {
-                    baseline: remote.clone(),
-                    items: items.into_iter().collect(),
-                    uncommitted: Vec::new(),
-                },
-                None,
-            ))
+            Ok((PullOutcome::Blocked { baseline: incoming.into(), items: items.into_iter().collect() }, None))
         };
 
-        let upstream = self.changes(&base, &remote)?;
-        let items = self.blocking(&upstream, &[], &upstream, &tracked)?;
+        let changes = self.changes(&head, incoming)?;
+        let items = self.blocking(&changes, &tracked)?;
         if !items.is_empty() {
             return blocked(items);
         }
-        let (target, ours, changes) = if base == head {
-            (remote.clone(), Vec::new(), upstream.clone())
-        } else {
-            let target = match self.replay(&head, &base, &remote)? {
-                Ok(tip) => tip,
-                Err(clash) => return self.uncommit(&branch, &head, clash),
-            };
-            let (ours, changes) = (self.changes(&base, &target)?, self.changes(&head, &target)?);
-            (target, ours, changes)
-        };
 
-        // The draft may have changed meanwhile; a replayed rename can also
-        // bring an upstream change to a different path.
+        // The draft may have changed meanwhile.
         crate::failpoint!(PullChecks, self.repo);
-        on_fleet_branch(self.git(), self.repo)?;
+        on_repo_branch(self.git(), self.repo)?;
         if rev(self.git(), "HEAD")?.as_deref() != Some(&head) {
             return Err(Error::Invalid("HEAD changed during pull; try again".into()));
         }
-        let items = self.blocking(&upstream, &ours, &changes, &tracked)?;
+        let items = self.blocking(&changes, &tracked)?;
         if !items.is_empty() {
             return blocked(items);
         }
 
         // Whatever stops a pull from starting has to stop it here, before
         // anything changes.
-        self.refuse_filter_drivers(&target, &remote, &changes)?;
+        self.refuse_filter_drivers(incoming, &changes)?;
+        // Nor may it leave a repo no Machine can open.
+        if let Some(reason) = crate::baseline_check::check_metadata(self.repo, incoming)? {
+            return Err(Error::Invalid(format!("commit {} can't be used here: {reason}", short(incoming))));
+        }
         let tree = Worktree::open(&self.root, &self.git_dir)?;
         tree.preflight(&changes)?;
         if self.index()?.values().flatten().any(|(_, _, stage)| stage != "0") {
@@ -509,14 +483,8 @@ impl Pull<'_> {
         if !matches!(refresh.status.code(), Some(0 | 1)) {
             return Err(git_error("update-index --refresh", &refresh.stderr));
         }
-        let mut journal = Journal {
-            branch,
-            old: head.clone(),
-            target,
-            baseline: remote.clone(),
-            changes,
-            operations: BTreeMap::new(),
-        };
+        let mut journal =
+            Journal { branch, old: head.clone(), target: incoming.into(), changes, operations: BTreeMap::new() };
         self.attributes_from(&journal, &journal.old)?;
         crate::failpoint!(PullJournal, self.repo);
         journal.write(self)?;
@@ -524,46 +492,6 @@ impl Pull<'_> {
             Finished::Updated { to, displaced, .. } => Ok((PullOutcome::Updated { from: head, to }, displaced)),
             Finished::Blocked(items) => blocked(items),
         }
-    }
-
-    /// An unpushed commit conflicts with the new Baseline: turns it and the
-    /// commits after it back into Draft changes, then pulls as for a Draft
-    /// clash. Only the branch moves, back to the commit before the first
-    /// conflicting one; the index and the working tree keep their bytes, so
-    /// nothing is lost and `git status` shows those commits' changes (staged)
-    /// with the Draft that was on top of them. The commits before it are
-    /// replayed as usual.
-    fn uncommit(&self, branch: &str, head: &str, clash: Clash) -> Result<(PullOutcome, Option<Error>)> {
-        let range = format!("{}..{head}", clash.parent);
-        let log = self.git().args(["log", "--reverse", "--no-show-signature", "--format=%h %s", &range]).text()?;
-        let commits: Vec<String> = log.lines().map(str::to_string).collect();
-        let reference = format!("refs/heads/{branch}");
-        let message = "sk1ll: pull turns unpushed commits that conflict with the new baseline back into Draft";
-        // What the index holds at the paths these commits change is staged
-        // by this un-commit, not by the user: recorded, so a keep can tell,
-        // once the branch has moved. A stop in between leaves it unrecorded,
-        // which a keep then refuses as the user's: never the other way round.
-        let changed = self.git().args(["diff", "--name-only", "-z", "--no-renames", &clash.parent, head]).run()?;
-        let paths: Vec<PathBuf> = crate::git::split_paths(&changed).collect();
-        let mut staged = Uncommitted::load(&self.git_dir)?;
-        for path in &paths {
-            let out = self.git().literal().args(["ls-files", "-s", "-z", "--"]).arg(path).run()?;
-            staged.0.insert(super::quote_path(&crate::git::path_bytes(&self.root.join(path))), index_fields(&out));
-        }
-        self.git().args(["update-ref", "--no-deref", "-m", message, &reference, &clash.parent, head]).run()?;
-        crate::failpoint!(PullUncommitted, self.repo);
-        staged.save(&self.git_dir)?;
-        let (outcome, displaced) = self.update(false)?;
-        let outcome = match outcome {
-            PullOutcome::Blocked { baseline, mut items, uncommitted } => {
-                items.extend(clash.items.iter().filter(|item| !items.contains(item)).cloned().collect::<Vec<_>>());
-                items.sort();
-                PullOutcome::Blocked { baseline, items, uncommitted: commits.into_iter().chain(uncommitted).collect() }
-            }
-            // The Draft they became matches the new Baseline after all.
-            outcome => outcome,
-        };
-        Ok((outcome, displaced))
     }
 
     /// Takes the working tree, the index and then the branch from the
@@ -797,7 +725,7 @@ impl Pull<'_> {
     /// [`crate::git::driver_paths`]): a pull onto `target` that writes a
     /// file through one stops here, before anything changes. Its attributes
     /// are read where the pull reads them (see [`Convert`]).
-    fn refuse_filter_drivers(&self, target: &str, baseline: &str, changes: &[Change]) -> Result<()> {
+    fn refuse_filter_drivers(&self, target: &str, changes: &[Change]) -> Result<()> {
         let files: Vec<&Path> = changes
             .iter()
             .filter(|c| c.new.as_ref().is_some_and(|e| matches!(e.mode.as_str(), "100644" | "100755")))
@@ -809,7 +737,7 @@ impl Pull<'_> {
             return Ok(());
         }
         let items: BTreeSet<ItemRef> = paths.iter().map(|path| self.item(path)).collect();
-        Err(Error::FilterDriver { baseline: baseline.to_string(), paths, items: items.into_iter().collect() })
+        Err(Error::FilterDriver { baseline: target.to_string(), paths, items: items.into_iter().collect() })
     }
 
     /// Checks that git can read `.gitattributes` from `tree` if the journal
@@ -859,16 +787,14 @@ impl Pull<'_> {
         Ok(index)
     }
 
-    fn merge_base(&self, branch: &str, head: &str, remote: &str) -> Result<String> {
-        let out = self.git().args(["merge-base", head, remote]).output()?;
+    /// `None`: they share no history at all.
+    fn merge_base(&self, head: &str, incoming: &str) -> Result<Option<String>> {
+        let out = self.git().args(["merge-base", head, incoming]).output()?;
         let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
         match out.status.code() {
-            Some(0) if !stdout.is_empty() => Ok(stdout),
-            // No output: they share no history at all.
-            Some(1) if stdout.is_empty() && out.stderr.is_empty() => {
-                Err(unrelated_histories(self.repo, branch, head, remote))
-            }
-            _ => Err(git_error(&format!("merge-base {head} {remote}"), &out.stderr)),
+            Some(0) if !stdout.is_empty() => Ok(Some(stdout)),
+            Some(1) if stdout.is_empty() && out.stderr.is_empty() => Ok(None),
+            _ => Err(git_error(&format!("merge-base {head} {incoming}"), &out.stderr)),
         }
     }
 
@@ -889,8 +815,8 @@ impl Pull<'_> {
         Ok(paths)
     }
 
-    /// A link added and removed within either range is still unsupported.
-    fn refuse_gitlinks(&self, base: &str, head: &str, remote: &str) -> Result<()> {
+    /// A link added and removed within the range is still unsupported.
+    fn refuse_gitlinks(&self, head: &str, incoming: &str) -> Result<()> {
         let out = self
             .git()
             .args([
@@ -906,9 +832,8 @@ impl Pull<'_> {
                 "--no-renames",
                 "--no-ext-diff",
                 "--ignore-submodules=none",
-                &format!("^{base}"),
-                head,
-                remote,
+                &format!("^{head}"),
+                incoming,
                 "--",
             ])
             .run()?;
@@ -1000,27 +925,17 @@ impl Pull<'_> {
             .collect())
     }
 
-    /// What stands in the way of checking out `changes`: draft items that
-    /// `upstream` (the new baseline) or `changes` touch, staging directories
-    /// that `ours` (the replayed commits) or `changes` would write into or
-    /// replace, and local files git doesn't track in the way of the new tree.
-    fn blocking(
-        &self,
-        upstream: &[Change],
-        ours: &[Change],
-        changes: &[Change],
-        tracked: &BTreeSet<PathBuf>,
-    ) -> Result<BTreeSet<ItemRef>> {
+    /// What stands in the way of checking out `changes`: draft items they
+    /// touch, staging directories they would write into or replace, and
+    /// local files git doesn't track in the way of the new tree.
+    fn blocking(&self, changes: &[Change], tracked: &BTreeSet<PathBuf>) -> Result<BTreeSet<ItemRef>> {
         let draft = self.draft()?;
         let mut items = BTreeSet::new();
-        for change in upstream.iter().chain(changes) {
+        for change in changes {
             let item = self.item(&change.path);
-            if draft.contains(&item) {
+            if draft.contains(&item) || self.reaches_stage(change) {
                 items.insert(item);
             }
-        }
-        for change in ours.iter().chain(changes).filter(|c| self.reaches_stage(c)) {
-            items.insert(self.item(&change.path));
         }
         let removed: BTreeSet<_> = changes.iter().filter(|c| c.new.is_none()).map(|c| c.path.as_path()).collect();
         for change in changes.iter().filter(|c| c.new.is_some() && self.obstructed(&c.path, tracked, &removed)) {
@@ -1117,83 +1032,6 @@ impl Pull<'_> {
         let above: Vec<_> = path.ancestors().skip(1).filter(|a| !a.as_os_str().is_empty()).collect();
         above.into_iter().rev().find(|parent| fs::symlink_metadata(self.root.join(parent)).is_ok_and(|m| !m.is_dir()))
     }
-
-    /// Replays the unpushed commits `base..head` onto `remote`, like `git
-    /// rebase` would, in the object store only. `Err(clash)`: a commit
-    /// conflicts there, in these items.
-    fn replay(&self, head: &str, base: &str, remote: &str) -> Result<std::result::Result<String, Clash>> {
-        let commits = self.git().args(["rev-list", "--parents", "--reverse", &format!("{base}..{head}")]).text()?;
-        if commits.lines().any(|line| line.split_whitespace().count() != 2) {
-            return Err(Error::Invalid("can't pull with merge commits among the unpushed commits".into()));
-        }
-        let mut ident = self.git().args(["var", "GIT_COMMITTER_IDENT"]);
-        if !has_git_identity(|| self.git())? {
-            let (name, email) = split_author(&machine_author(&machine::hostname()));
-            ident = ident.env("GIT_COMMITTER_NAME", name).env("GIT_COMMITTER_EMAIL", email);
-        }
-        let ident = ident.run()?;
-        let committer = ident.strip_suffix(b"\n").unwrap_or(&ident);
-        let tree_of = |commit: &str| self.git().args(["rev-parse", &format!("{commit}^{{tree}}")]).text();
-        let mut tip = remote.to_string();
-        let mut tip_tree = tree_of(remote)?;
-        for (commit, parent) in commits.lines().filter_map(|line| line.split_once(' ')) {
-            let args = [
-                "merge-tree",
-                "--write-tree",
-                "-z",
-                "--name-only",
-                "--no-messages",
-                "--merge-base",
-                parent,
-                &tip,
-                commit,
-            ];
-            let out = self.git().args(args).output()?;
-            // `<tree>\0<conflicted path>\0...`
-            let mut fields = out.stdout.split(|b| *b == 0);
-            let tree = String::from_utf8_lossy(fields.next().unwrap_or_default()).trim().to_string();
-            match out.status.code() {
-                Some(0) => {}
-                Some(1) => {
-                    let mut items: BTreeSet<ItemRef> =
-                        fields.filter(|p| !p.is_empty()).map(|p| self.item(&path_from_bytes(p))).collect();
-                    if items.is_empty() {
-                        items = self.changes(parent, commit)?.iter().map(|c| self.item(&c.path)).collect();
-                    }
-                    if items.is_empty() {
-                        return Err(Error::Invalid(format!("replaying {commit} conflicts, but git names no path")));
-                    }
-                    return Ok(Err(Clash { items, parent: parent.to_string() }));
-                }
-                Some(129) => {
-                    return Err(Error::Invalid(
-                        "rebasing unpushed commits during pull requires Git 2.40 or later".into(),
-                    ));
-                }
-                _ => return Err(git_error(&args.join(" "), &out.stderr)),
-            }
-            // Like git rebase, drop commits that become empty and keep ones
-            // that were empty to begin with.
-            if tree == tip_tree && tree_of(commit)? != tree_of(parent)? {
-                continue;
-            }
-            let raw = self.git().args(["cat-file", "commit", commit]).run()?;
-            let raw = replayed_commit(&raw, &tree, &tip, committer)
-                .ok_or_else(|| Error::Invalid(format!("can't read commit {commit}")))?;
-            tip = self.git().args(["hash-object", "-t", "commit", "-w", "--stdin"]).stdin(raw).text()?;
-            tip_tree = tree;
-        }
-        Ok(Ok(tip))
-    }
-}
-
-/// An unpushed commit that conflicts with the new Baseline when replayed.
-struct Clash {
-    /// The items it conflicts in.
-    items: BTreeSet<ItemRef>,
-    /// Its parent: the last commit that replays cleanly (or the Baseline it
-    /// started from).
-    parent: String,
 }
 
 /// Which side of a journal a check is about.
@@ -1321,39 +1159,6 @@ fn staged_as(entries: &[Staged], entry: Option<&Entry>) -> bool {
 
 fn short(commit: &str) -> String {
     commit.chars().take(12).collect()
-}
-
-/// The raw commit object `raw` with only its tree, parent and committer
-/// replaced, so author, message, encoding and any other headers stay
-/// byte for byte. Signatures (`gpgsig`, `gpgsig-sha256`) are dropped: they
-/// no longer match. `None` if `raw` doesn't look like a commit.
-fn replayed_commit(raw: &[u8], tree: &str, parent: &str, committer: &[u8]) -> Option<Vec<u8>> {
-    let end = raw.windows(2).position(|w| w == b"\n\n")?;
-    let mut out = Vec::with_capacity(raw.len());
-    let mut in_signature = false;
-    for line in raw[..end].split(|b| *b == b'\n') {
-        // A header's continuation lines start with a space.
-        if !line.starts_with(b" ") {
-            in_signature = line.starts_with(b"gpgsig ") || line.starts_with(b"gpgsig-sha256 ");
-        }
-        if in_signature {
-            continue;
-        }
-        let replace = |name: &[u8], value: &[u8], out: &mut Vec<u8>| {
-            out.extend_from_slice(name);
-            out.push(b' ');
-            out.extend_from_slice(value);
-        };
-        match line.split(|b| *b == b' ').next()? {
-            b"tree" => replace(b"tree", tree.as_bytes(), &mut out),
-            b"parent" => replace(b"parent", parent.as_bytes(), &mut out),
-            b"committer" => replace(b"committer", committer, &mut out),
-            _ => out.extend_from_slice(line),
-        }
-        out.push(b'\n');
-    }
-    out.extend_from_slice(&raw[end + 1..]);
-    Some(out)
 }
 
 fn unsupported_submodules() -> Error {

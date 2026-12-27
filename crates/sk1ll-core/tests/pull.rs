@@ -1,5 +1,5 @@
-//! Pull (`Repo::pull`, `finish_pull`): fast-forward and replay of
-//! unpushed commits, clashes, refusals, and a journal that lets an
+//! Pull (`Repo::pull`, `finish_pull`): fast-forwards, histories
+//! that went apart, clashes, refusals, and a journal that lets an
 //! interrupted pull finish without losing a Draft change.
 
 mod common;
@@ -49,7 +49,7 @@ fn at_hit(point: Point, mut nth: usize, run: impl FnOnce() -> Action) -> impl Fn
 /// commit that was checked.
 #[test]
 fn fetching_and_pushing_split_from_the_local_steps() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let old = git(&f.b, &["rev-parse", "HEAD"]);
     write(&f.a.join("personal/pdf/SKILL.md"), "v2\n");
@@ -75,15 +75,12 @@ fn fetching_and_pushing_split_from_the_local_steps() {
 /// that negates sk1ll's exclude.
 #[test]
 fn pull_leaves_imports_being_staged_alone() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     write(&f.b.join(".git/info/exclude"), ".sk1ll-stage-*\n");
     write(&f.b.join(".gitignore"), "!.sk1ll-stage-*/\n");
     let staged = f.b.join("imported/.sk1ll-stage-1-2-3/tree/SKILL.md");
     write(&staged, "being staged\n");
-    // An unpushed commit, so the pull rebases.
-    write(&f.b.join("instructions/style.md"), "b committed\n");
-    b.commit(&[item("rule:style")], "style from b", None).unwrap();
     write(&f.b.join("instructions/git.md"), "b draft\n");
     let draft = b.draft().unwrap();
     assert!(draft.iter().all(|d| !d.item.to_string().contains(".sk1ll-stage-")), "{draft:?}");
@@ -101,34 +98,8 @@ fn pull_leaves_imports_being_staged_alone() {
 }
 
 #[test]
-fn pull_replay_detects_duplicate_ids_from_two_clones_before_push() {
-    let f = Fleet::new();
-    let a = f.a();
-    let b = f.b();
-    // Both machines committed a copy of the same skill at disjoint paths.
-    a.create_item("skill", "a-copy", "").unwrap();
-    let from = a.personal_dir().join("a-copy");
-    let to = b.personal_dir().join("b-copy");
-    fs::create_dir(&to).unwrap();
-    for name in ["SKILL.md", ".sk1ll-id"] {
-        fs::copy(from.join(name), to.join(name)).unwrap();
-    }
-    a.commit(&[item("skill:a-copy")], "Add copy on A", None).unwrap();
-    b.commit(&[item("skill:b-copy")], "Add copy on B", None).unwrap();
-    a.push().unwrap();
-    let err = pull(&b).unwrap_err().to_string();
-    assert!(err.contains("sk1ll repair-ids") && err.contains("a-copy") && err.contains("b-copy"), "{err}");
-    assert!(b.push().unwrap_err().to_string().contains("sk1ll repair-ids"));
-    // The copy, and the fixture's items that never had an Item ID.
-    assert!(b.repair_ids().unwrap() > 1);
-    assert!(b.draft().unwrap().iter().any(|change| change.item == item("skill:b-copy")));
-    b.commit(&[item("skill:b-copy")], "Repair duplicate ID", None).unwrap();
-    b.push().unwrap();
-}
-
-#[test]
 fn pull_blocked_by_clash_changes_nothing() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     write(&f.b.join("personal/pdf/ref.md"), "b's edit\n");
     write(&f.b.join("personal/new/SKILL.md"), "b new\n");
@@ -141,38 +112,27 @@ fn pull_blocked_by_clash_changes_nothing() {
 
     let before = snapshot(&f.b);
     let outcome = pull(&b).unwrap();
-    assert_eq!(
-        outcome,
-        PullOutcome::Blocked { baseline: remote.clone(), items: vec![item("skill:pdf")], uncommitted: Vec::new() }
-    );
+    assert_eq!(outcome, PullOutcome::Blocked { baseline: remote.clone(), items: vec![item("skill:pdf")] });
     assert_eq!(snapshot(&f.b), before);
 
-    // An unpushed commit that conflicts with the new baseline backs out too.
+    // With a commit of its own too, the histories went apart: that is said
+    // before the clash, and again nothing changes.
     b.restore(&[item("skill:pdf")]).unwrap();
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's committed edit\n");
-    b.commit(&[item("skill:pdf")], "b", None).unwrap();
-    write(&f.b.join("personal/pdf/ref.md"), "unrelated?\n");
-    let before = snapshot(&f.b);
-    // The draft touches pdf too, so this is caught before anything moves.
-    assert!(matches!(pull(&b).unwrap(), PullOutcome::Blocked { .. }));
+    write(&f.b.join("instructions/git.md"), "b's committed edit\n");
+    b.commit(&[item("rule:git")], "b", None).unwrap();
+    write(&f.b.join("personal/pdf/ref.md"), "b's edit\n");
+    // Force stale stat information to catch a status call writing the index.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::File::options().write(true).open(f.b.join("instructions/style.md")).unwrap().set_modified(old).unwrap();
+    let (before, index) = (snapshot(&f.b), fs::read(f.b.join(".git/index")).unwrap());
+    assert_eq!(pull(&b).unwrap(), PullOutcome::Diverged { incoming: remote });
     assert_eq!(snapshot(&f.b), before);
-
-    // Without the draft on top, the conflicting commit turns back into
-    // Draft: only the branch moves, every file stays as it was.
-    b.restore(&[item("skill:pdf")]).unwrap();
-    let files = snapshot(&f.b).files;
-    let outcome = pull(&b).unwrap();
-    let PullOutcome::Blocked { baseline, items, uncommitted } = outcome else { panic!("{outcome:?}") };
-    assert_eq!((baseline, items), (remote, vec![item("skill:pdf")]));
-    assert!(uncommitted.len() == 1 && uncommitted[0].ends_with(" b"), "{uncommitted:?}");
-    assert_eq!(snapshot(&f.b).files, files);
-    assert!(f.b.join("personal/new/SKILL.md").is_file());
-    assert!(items_of(&b).contains(&item("skill:pdf")));
+    assert_eq!(fs::read(f.b.join(".git/index")).unwrap(), index);
 }
 
 #[test]
 fn pull_never_overwrites_ignored_files() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.b.join(".git/info/exclude"), "secret.txt\nbuild\n");
     write(&f.b.join("secret.txt"), "mine\n");
@@ -183,20 +143,11 @@ fn pull_never_overwrites_ignored_files() {
     let remote = a.commit(&[item("other:secret.txt"), item("other:build/out.txt")], "secret", None).unwrap();
     a.push().unwrap();
 
-    // Fast-forward path.
     let before = snapshot(&f.b);
     let blocked = PullOutcome::Blocked {
         baseline: remote.clone(),
         items: vec![item("other:build/out.txt"), item("other:secret.txt")],
-        uncommitted: Vec::new(),
     };
-    assert_eq!(pull(&b).unwrap(), blocked);
-    assert_eq!(snapshot(&f.b), before);
-
-    // Rebase path.
-    write(&f.b.join("instructions/style.md"), "b committed\n");
-    b.commit(&[item("rule:style")], "style", None).unwrap();
-    let before = snapshot(&f.b);
     assert_eq!(pull(&b).unwrap(), blocked);
     assert_eq!(snapshot(&f.b), before);
     assert_eq!(read(&f.b.join("secret.txt")), "mine\n");
@@ -204,21 +155,16 @@ fn pull_never_overwrites_ignored_files() {
 
 /// An ignored file that appears in the way during the pull is caught by
 /// pull's last checks, or else when the new file goes in (which never
-/// replaces anything), on the fast-forward path and when rebasing.
+/// replaces anything).
 #[test]
 fn pull_protects_an_ignored_file_created_during_the_pull() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     write(&f.b.join(".git/info/exclude"), "private.txt\n");
     let remote = f.publish("private.txt", "upstream\n", "other:private.txt", "private");
     let path = f.b.join("private.txt");
-    let blocked =
-        PullOutcome::Blocked { baseline: remote, items: vec![item("other:private.txt")], uncommitted: Vec::new() };
-    for rebase in [false, true] {
-        if rebase {
-            write(&f.b.join("instructions/style.md"), "b committed\n");
-            b.commit(&[item("rule:style")], "style", None).unwrap();
-        }
+    let blocked = PullOutcome::Blocked { baseline: remote, items: vec![item("other:private.txt")] };
+    {
         for point in [(Point::PullChecks, 0), (Point::PullJournal, 0), (Point::PullFile, 0)] {
             let before = snapshot(&f.b);
             assert_eq!(during_pull(&b, point, || write(&path, "mine\n")).unwrap(), blocked, "{point:?}");
@@ -234,16 +180,12 @@ fn pull_protects_an_ignored_file_created_during_the_pull() {
 /// changes, blocks the pull like any draft edit there.
 #[test]
 fn pull_blocks_a_save_made_during_the_pull() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let remote = f.publish("personal/pdf/SKILL.md", "a's edit\n", "skill:pdf", "pdf");
     let (skill, sibling) = (f.b.join("personal/pdf/SKILL.md"), f.b.join("personal/pdf/ref.md"));
-    let blocked = PullOutcome::Blocked { baseline: remote, items: vec![item("skill:pdf")], uncommitted: Vec::new() };
-    for rebase in [false, true] {
-        if rebase {
-            write(&f.b.join("instructions/style.md"), "b committed\n");
-            b.commit(&[item("rule:style")], "style", None).unwrap();
-        }
+    let blocked = PullOutcome::Blocked { baseline: remote, items: vec![item("skill:pdf")] };
+    {
         let before = snapshot(&f.b);
         assert_eq!(
             during_pull(&b, (Point::PullChecks, 0), || write(&sibling, "saved during pull\n")).unwrap(),
@@ -262,76 +204,8 @@ fn pull_blocks_a_save_made_during_the_pull() {
     assert!(!pending(&b));
 }
 
-#[test]
-fn pull_rebase_conflict_leaves_head_index_and_files_unchanged() {
-    let f = Fleet::new();
-    let b = f.b();
-    // The first commit replays cleanly. The second conflicts.
-    write(&f.b.join("instructions/style.md"), "b committed\n");
-    b.commit(&[item("rule:style")], "style", None).unwrap();
-    write(&f.b.join("imported/web/SKILL.md"), "b committed\n");
-    let head = b.commit(&[item("skill:web")], "web from b", None).unwrap();
-    let remote = f.publish("imported/web/SKILL.md", "web v2\n", "skill:web", "web v2");
-    write(&f.b.join("instructions/git.md"), "staged\n");
-    git(&f.b, &["add", "instructions/git.md"]);
-    write(&f.b.join("instructions/git.md"), "unstaged\n");
-    write(&f.b.join("personal/new/SKILL.md"), "untracked\n");
-    // Force stale stat information to catch a status call writing the index.
-    fs::File::options()
-        .write(true)
-        .open(f.b.join("personal/pdf/SKILL.md"))
-        .unwrap()
-        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))
-        .unwrap();
-
-    let files = snapshot(&f.b).files;
-    let index = fs::read(f.b.join(".git/index")).unwrap();
-    let style = git(&f.b, &["rev-parse", &format!("{head}^")]);
-    let outcome =
-        during_pull(&b, (Point::PullChecks, 0), || panic!("conflicting replay reached the tree switch")).unwrap();
-    let PullOutcome::Blocked { baseline, items, uncommitted } = outcome else { panic!("{outcome:?}") };
-    assert_eq!((baseline, items), (remote, vec![item("skill:web")]));
-    assert!(uncommitted.len() == 1 && uncommitted[0].ends_with(" web from b"), "{uncommitted:?}");
-    // The branch is back on the commit that replays cleanly; the
-    // conflicting one is Draft again, staged, and no byte of the
-    // working tree or the index changed.
-    assert_eq!(snapshot(&f.b).files, files);
-    assert_eq!(git(&f.b, &["rev-parse", "refs/heads/main"]), style);
-    assert_eq!(fs::read(f.b.join(".git/index")).unwrap(), index);
-    assert!(items_of(&b).contains(&item("skill:web")));
-    assert_eq!(fs::read_to_string(f.b.join("imported/web/SKILL.md")).unwrap(), "b committed\n");
-}
-
-/// The whole way out of a clash with a committed item: the commit turns
-/// back into Draft, a restore that keeps it in recovery clears the way,
-/// and adopting the entry brings it back on the new Baseline.
-#[test]
-fn a_conflicting_unpushed_commit_turns_back_into_draft_and_comes_back_after_the_pull() {
-    let f = Fleet::new();
-    let b = f.b();
-    write(&f.b.join("personal/pdf/SKILL.md"), "b's edit\n");
-    let remote = f.publish("personal/pdf/SKILL.md", "a's edit\n", "skill:pdf", "a");
-    let base = git(&f.b, &["rev-parse", "HEAD"]);
-    b.commit(&[item("skill:pdf")], "b", None).unwrap();
-
-    let outcome = pull(&b).unwrap();
-    assert!(matches!(&outcome, PullOutcome::Blocked { uncommitted, .. } if uncommitted.len() == 1), "{outcome:?}");
-    assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base);
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
-
-    let kept = b.restore_keeping(&[item("skill:pdf")], &[item("skill:pdf")].into()).unwrap().kept;
-    let entries: Vec<_> = kept.iter().map(|id| sk1ll_core::recovery::entry(&f.b, id).unwrap()).collect();
-    let skill = entries.iter().find(|e| e.dest.ends_with("personal/pdf/SKILL.md")).expect("SKILL.md is kept");
-    assert_eq!(pull(&b).unwrap(), PullOutcome::Updated { from: base, to: remote });
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "a's edit\n");
-    let _lock = sk1ll_core::EngineLock::acquire(b.root()).unwrap();
-    sk1ll_core::recovery::adopt(&b, &skill.id, &_lock).unwrap();
-    assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "b's edit\n");
-    assert!(items_of(&b).contains(&item("skill:pdf")));
-}
-
-/// A repo started on its own (not cloned) on `c`'s branch, with the fleet's origin.
-fn independent(f: &Fleet, branch: &str, origin: &Path) -> PathBuf {
+/// A repo started on its own (not cloned) on `c`'s branch, with `f`'s origin.
+fn independent(f: &Clones, branch: &str, origin: &Path) -> PathBuf {
     let c = f.tmp.path().join(format!("c-{branch}"));
     git(f.tmp.path(), &["init", "--quiet", "-b", branch, c.to_str().unwrap()]);
     git(&c, &["config", "user.name", "Machine C"]);
@@ -351,7 +225,7 @@ fn origin_branches(origin: &Path) -> String {
 /// executable change in three items. `b` gets a draft pull carries:
 /// a staged new file, a staged and then edited rule, an untracked
 /// skill. Returns the new baseline.
-fn half_way_setup(f: &Fleet) -> String {
+fn half_way_setup(f: &Clones) -> String {
     fs::remove_dir_all(f.a.join("imported/web")).unwrap();
     write(&f.a.join("instructions/git.md"), "git v2\n");
     write(&f.a.join("personal/pdf/SKILL.md"), "---\nname: pdf\n---\nPDFs v2.\n");
@@ -397,19 +271,9 @@ fn logged_driver(b: &Path, name: &str) -> PathBuf {
 }
 
 #[test]
-fn pull_rebases_without_touching_the_draft_or_author_metadata() {
-    let f = Fleet::new();
+fn pull_never_touches_the_draft_or_its_staging() {
+    let f = Clones::new();
     let b = f.b();
-    {
-        let _date = failpoints::git_env(&[("GIT_AUTHOR_DATE", "1700000000 +0230")]);
-        write(&f.b.join("instructions/style.md"), "b committed\n");
-        b.commit(&[item("rule:style")], "Style\n\nKeep this body.\n", Some("Éditor <editor@example.com>")).unwrap();
-        write(&f.b.join("personal/local/SKILL.md"), "b committed too\n");
-        b.commit(&[item("skill:local")], "Local skill", Some("Other Author <other@example.com>")).unwrap();
-    }
-    let authors_and_messages =
-        |range: &str| Git::new(&f.b).args(["log", "--format=%an <%ae> %ai%n%B", "--reverse", range]).run().unwrap();
-    let original = authors_and_messages("origin/main..HEAD");
     let head = git(&f.b, &["rev-parse", "HEAD"]);
     let remote = f.publish("imported/web/SKILL.md", "web v2\n", "skill:web", "web v2");
 
@@ -440,22 +304,16 @@ fn pull_rebases_without_touching_the_draft_or_author_metadata() {
         write(&late, "saved during pull\n");
     })
     .unwrap();
-    assert!(matches!(outcome, PullOutcome::Updated { from, to } if from == head && to != head));
+    assert!(matches!(outcome, PullOutcome::Updated { from, to } if from == head && to == remote));
     check_draft();
     assert_eq!(fs::read(&late).unwrap(), b"saved during pull\n");
-    assert_eq!(git(&f.b, &["rev-parse", "HEAD~2"]), remote);
-    assert_eq!(authors_and_messages("origin/main..HEAD"), original);
-    assert_eq!(git(&f.b, &["log", "-1", "--format=%cn", "HEAD"]), hostname());
     assert_eq!(read(&f.b.join("imported/web/SKILL.md")), "web v2\n");
 }
 
 #[test]
 fn pull_leaves_an_identical_stash_in_place() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
-    // a: an unpushed commit, so the pull rebases; b moves the baseline.
-    write(&f.a.join("instructions/style.md"), "a committed\n");
-    a.commit(&[item("rule:style")], "style", None).unwrap();
     write(&f.b.join("imported/web/SKILL.md"), "web v2\n");
     b.commit(&[item("skill:web")], "web v2", None).unwrap();
     b.push().unwrap();
@@ -473,58 +331,9 @@ fn pull_leaves_an_identical_stash_in_place() {
 }
 
 #[test]
-fn pull_drops_commits_that_become_empty() {
-    let f = Fleet::new();
-    let (a, b) = (f.a(), f.b());
-    for root in [&f.a, &f.b] {
-        write(&root.join("personal/pdf/SKILL.md"), "v2\n");
-        // The same commit on both: with the same Item ID too.
-        write(&root.join("personal/pdf/.sk1ll-id"), "pdf-id\n");
-        Repo::open(root).unwrap().commit(&[item("skill:pdf")], "pdf v2", None).unwrap();
-    }
-    git(
-        &f.b,
-        &[
-            "-c",
-            "user.name=Machine B",
-            "-c",
-            "user.email=b@example.com",
-            "commit",
-            "--quiet",
-            "--allow-empty",
-            "-m",
-            "originally empty",
-        ],
-    );
-    a.push().unwrap();
-
-    assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    assert_eq!(git(&f.b, &["log", "--format=%s", "origin/main..HEAD"]), "originally empty");
-    assert!(b.draft().unwrap().is_empty());
-}
-
-#[test]
-fn pull_refuses_unpushed_merge_commits() {
-    let f = Fleet::new();
-    let (a, b) = (f.a(), f.b());
-    git(&f.a, &["checkout", "--quiet", "-b", "topic"]);
-    write(&f.a.join("instructions/style.md"), "topic\n");
-    commit_all(&f.a, "topic");
-    git(&f.a, &["checkout", "--quiet", "main"]);
-    git(&f.a, &["merge", "--quiet", "--no-ff", "topic"]);
-    write(&f.b.join("imported/web/SKILL.md"), "web v2\n");
-    b.commit(&[item("skill:web")], "web v2", None).unwrap();
-    b.push().unwrap();
-
-    let before = snapshot(&f.a);
-    assert!(invalid(pull(&a)).contains("merge commits among the unpushed commits"));
-    assert_eq!(snapshot(&f.a), before);
-}
-
-#[test]
 fn pull_refuses_unrelated_histories_without_touching_anything() {
-    // Two machines joined an empty server and each made its own root commit.
-    let f = Fleet::new();
+    // Two machines connected to an empty backup and each made its own root commit.
+    let f = Clones::new();
     let c = independent(&f, "main", &f.origin);
     write(&c.join("instructions/git.md"), "c draft\n");
     let r = Repo::open(&c).unwrap();
@@ -538,10 +347,10 @@ fn pull_refuses_unrelated_histories_without_touching_anything() {
 }
 
 #[test]
-fn pull_and_push_refuse_a_branch_other_than_the_fleet_branch() {
+fn pull_and_push_refuse_a_branch_other_than_main() {
     // Adopted from an independent `git init` on `master`: there is no
     // `origin/master`, which must not read as "up to date".
-    let f = Fleet::new();
+    let f = Clones::new();
     let origin = f.origin.clone();
     let c = independent(&f, "master", &origin);
     let r = Repo::open(&c).unwrap();
@@ -556,8 +365,8 @@ fn pull_and_push_refuse_a_branch_other_than_the_fleet_branch() {
 }
 
 #[test]
-fn pull_needs_the_fleet_branch_on_origin_unless_origin_is_empty() {
-    let f = Fleet::new();
+fn pull_needs_main_on_origin_unless_origin_is_empty() {
+    let f = Clones::new();
     // An origin whose only branch isn't `main`.
     let other = f.tmp.path().join("other.git");
     git(f.tmp.path(), &["init", "--quiet", "--bare", "-b", "main", other.to_str().unwrap()]);
@@ -569,7 +378,7 @@ fn pull_needs_the_fleet_branch_on_origin_unless_origin_is_empty() {
     assert!(message.contains("no `main` branch") && message.contains("trunk"), "{message}");
     assert_eq!(snapshot(&c), before);
 
-    // An empty origin (an older server): nothing to pull, and the first push creates `main`.
+    // An empty origin: nothing to pull, and the first push creates `main`.
     let empty = f.tmp.path().join("empty.git");
     git(f.tmp.path(), &["init", "--quiet", "--bare", "-b", "main", empty.to_str().unwrap()]);
     git(&c, &["remote", "set-url", "origin", empty.to_str().unwrap()]);
@@ -583,7 +392,7 @@ fn pull_needs_the_fleet_branch_on_origin_unless_origin_is_empty() {
 /// doesn't reach pull's switch.
 #[test]
 fn pull_ignores_autostash_merge_options_and_hooks() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     git(&f.b, &["config", "merge.autoStash", "true"]);
     git(&f.b, &["config", "rebase.autoStash", "true"]);
@@ -618,7 +427,7 @@ fn pull_ignores_autostash_merge_options_and_hooks() {
 
 #[test]
 fn pull_never_writes_into_or_replaces_a_staging_directory() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.b.join(".git/info/exclude"), ".sk1ll-stage-*\n");
     let backup = f.b.join("imported/.sk1ll-stage-old-web/SKILL.md");
@@ -682,17 +491,10 @@ fn pull_checks_the_whole_worktree_around_a_skills_subdirectory() {
     let blocked = |items: &[&str]| PullOutcome::Blocked {
         baseline: git(&a, &["rev-parse", "HEAD"]),
         items: items.iter().map(|i| item(i)).collect(),
-        uncommitted: Vec::new(),
     };
     assert_eq!(pull(&r).unwrap(), blocked(&["other:../notes.txt"]));
-    // Also with an unpushed commit, so that pull rebases.
-    write(&b.join("skills/personal/pdf/SKILL.md"), "b committed\n");
-    r.commit(&[item("skill:pdf")], "pdf from b", Some("B <b@example.com>")).unwrap();
-    let before_rebase = snapshot(&b);
-    assert_eq!(pull(&r).unwrap(), blocked(&["other:../notes.txt"]));
-    assert_eq!(snapshot(&b), before_rebase);
+    assert_eq!(snapshot(&b), before);
     assert_eq!(read(&b.join("notes.txt")), "mine\n");
-    assert_ne!(before, before_rebase);
 
     // A local change outside the skills repo to a file upstream changes.
     fs::remove_file(b.join("notes.txt")).unwrap();
@@ -709,14 +511,13 @@ fn pull_checks_the_whole_worktree_around_a_skills_subdirectory() {
     assert!(matches!(pull(&r).unwrap(), PullOutcome::Updated { .. }));
     assert_eq!(read(&b.join("notes.txt")), "upstream\n");
     assert_eq!(read(&b.join("README.md")), "upstream README\n");
-    assert_eq!(read(&b.join("skills/personal/pdf/SKILL.md")), "b committed\n");
-    assert_eq!(git(&b, &["rev-parse", "HEAD~1"]), git(&a, &["rev-parse", "HEAD"]));
+    assert_eq!(git(&b, &["rev-parse", "HEAD"]), git(&a, &["rev-parse", "HEAD"]));
     assert_ne!(remote, git(&a, &["rev-parse", "HEAD"]));
 }
 
 #[test]
 fn pull_refuses_submodules() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let seed = git(&f.a, &["rev-parse", "HEAD"]);
     let gitlink = format!("160000,{seed},vendor/lib");
@@ -763,7 +564,7 @@ fn pull_refuses_submodules() {
 
 #[test]
 fn pull_refuses_sparse_checkouts() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     f.publish("personal/pdf/SKILL.md", "v2\n", "skill:pdf", "v2");
     let before = snapshot(&f.b);
@@ -775,72 +576,13 @@ fn pull_refuses_sparse_checkouts() {
     assert_eq!(read(&f.b.join("personal/pdf/SKILL.md")), "v2\n");
 }
 
-/// The conflict is named even when the unpushed commits end up where
-/// they started (an edit, then its revert), and both turn back into Draft.
-#[test]
-fn pull_names_the_items_a_replayed_commit_conflicts_in() {
-    let f = Fleet::new();
-    let b = f.b();
-    write(&f.b.join("instructions/style.md"), "b's style\n");
-    b.commit(&[item("rule:style")], "style", None).unwrap();
-    write(&f.b.join("instructions/style.md"), "Be terse.\n");
-    b.commit(&[item("rule:style")], "revert style", None).unwrap();
-    let remote = f.publish("instructions/style.md", "a's style\n", "rule:style", "style");
-    // Both commits turn back into Draft: the first conflicts, and the
-    // second is built on it. What they leave (the rule's new Item ID)
-    // is in the way as Draft.
-    let base = git(&f.b, &["rev-parse", "HEAD~2"]);
-    let files = snapshot(&f.b).files;
-    let outcome = pull(&b).unwrap();
-    let PullOutcome::Blocked { baseline, items, uncommitted } = outcome else { panic!("{outcome:?}") };
-    assert_eq!((baseline, items), (remote, vec![item("rule:style")]));
-    assert_eq!(uncommitted.len(), 2, "{uncommitted:?}");
-    assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base);
-    assert_eq!(snapshot(&f.b).files, files);
-}
-
-/// A replayed commit is the original object with a new tree, parent and
-/// committer, minus its signature.
-#[test]
-fn pull_replays_commits_byte_for_byte() {
-    let f = Fleet::new();
-    let b = f.b();
-    write(&f.b.join("instructions/style.md"), "b committed\n");
-    git(&f.b, &["add", "instructions/style.md"]);
-    let (tree, parent) = (git(&f.b, &["write-tree"]), git(&f.b, &["rev-parse", "HEAD"]));
-    let author = b"author Caf\xe9 Author <c@example.com> 1700000000 +0230\n".as_slice();
-    let kept = [author, b"encoding ISO-8859-1\nx-extra kept\n\nCaf\xe9\n\nBody \xe9.\n"].concat();
-    let original = [
-        format!("tree {tree}\nparent {parent}\n").as_bytes(),
-        author,
-        b"committer Old <old@example.com> 1700000001 +0100\nencoding ISO-8859-1\n",
-        b"gpgsig -----BEGIN PGP SIGNATURE-----\n \n c2lnbmF0dXJl\n -----END PGP SIGNATURE-----\n",
-        b"gpgsig-sha256 -----BEGIN PGP SIGNATURE-----\n c2lnbmF0dXJl\n -----END PGP SIGNATURE-----\n",
-        b"x-extra kept\n\nCaf\xe9\n\nBody \xe9.\n",
-    ]
-    .concat();
-    let commit = Git::new(&f.b).args(["hash-object", "-t", "commit", "-w", "--stdin"]).stdin(original);
-    git(&f.b, &["update-ref", "refs/heads/main", &commit.text().unwrap()]);
-    let remote = f.publish("imported/web/SKILL.md", "web v2\n", "skill:web", "web v2");
-
-    assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
-    let replayed = Git::new(&f.b).args(["cat-file", "commit", "HEAD"]).run().unwrap();
-    let (header, rest) = replayed.split_at(replayed.windows(2).position(|w| w == b"\n\n").unwrap() + 1);
-    let lines: Vec<&[u8]> = header.split_inclusive(|b| *b == b'\n').collect();
-    assert_eq!(lines[0], format!("tree {}\n", git(&f.b, &["rev-parse", "HEAD^{tree}"])).as_bytes());
-    assert_eq!(lines[1], format!("parent {remote}\n").as_bytes());
-    assert!(lines[3].starts_with(format!("committer {} <", hostname()).as_bytes()));
-    assert_eq!([lines[2], &lines[4..].concat(), rest].concat(), kept);
-    assert_eq!(git(&f.b, &["show", "HEAD:instructions/style.md"]), "b committed");
-}
-
 /// A save that lands while pull replaces a file is never lost: the swap
 /// stands and the save is kept in the recovery area, from where it can
 /// be adopted back as a draft change.
 #[cfg(unix)]
 #[test]
 fn a_save_during_a_file_swap_is_kept_in_recovery() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let path = f.b.join("personal/pdf/SKILL.md");
     type Save<'a> = (&'a str, Box<dyn Fn() + 'a>);
@@ -901,7 +643,7 @@ fn a_save_during_a_file_swap_is_kept_in_recovery() {
 /// restored; then the next pull finishes.
 #[test]
 fn a_draft_change_after_the_checks_blocks_the_rest_of_the_pull() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("imported/web/SKILL.md"), "web v2\n");
     write(&f.a.join("personal/pdf/SKILL.md"), "pdf v2\n");
@@ -911,10 +653,7 @@ fn a_draft_change_after_the_checks_blocks_the_rest_of_the_pull() {
     let old = git(&f.b, &["rev-parse", "HEAD"]);
     let pdf = f.b.join("personal/pdf/SKILL.md");
     let outcome = during_pull(&b, (Point::PullFile, 1), || write(&pdf, "draft edit\n")).unwrap();
-    assert_eq!(
-        outcome,
-        PullOutcome::Blocked { baseline: remote.clone(), items: vec![item("skill:pdf")], uncommitted: Vec::new() }
-    );
+    assert_eq!(outcome, PullOutcome::Blocked { baseline: remote.clone(), items: vec![item("skill:pdf")] });
     assert_eq!(read(&pdf), "draft edit\n");
     assert_eq!(read(&f.b.join("imported/web/SKILL.md")), "web v2\n");
     assert!(pending(&b));
@@ -938,7 +677,7 @@ fn a_draft_change_after_the_checks_blocks_the_rest_of_the_pull() {
 /// clash, and stays as a draft change on top of it.
 #[test]
 fn a_save_to_an_untouched_file_of_a_changed_item_stays_in_the_draft() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let remote = f.publish("personal/pdf/SKILL.md", "pdf v2\n", "skill:pdf", "pdf");
     let sibling = f.b.join("personal/pdf/ref.md");
@@ -954,7 +693,7 @@ fn a_save_to_an_untouched_file_of_a_changed_item_stays_in_the_draft() {
 /// the files, the next pull finishes.
 #[test]
 fn an_index_lock_is_an_error_not_a_clash() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let remote = half_way_setup(&f);
     let old = git(&f.b, &["rev-parse", "HEAD"]);
@@ -991,7 +730,7 @@ fn an_index_lock_is_an_error_not_a_clash() {
 #[test]
 fn a_pull_resumes_over_converted_line_endings() {
     // Conversion from config.
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     git(&f.b, &["config", "core.autocrlf", "true"]);
     write(&f.a.join("instructions/git.md"), "git v2\n");
@@ -1006,7 +745,7 @@ fn a_pull_resumes_over_converted_line_endings() {
 
     // Conversion from `.gitattributes` the pull itself adds: each side
     // is read with its own commit's, whatever the working tree has yet.
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     write(&f.a.join(".gitattributes"), "*.md text eol=crlf\n");
     write(&f.a.join("instructions/git.md"), "git v2\n");
@@ -1022,7 +761,7 @@ fn a_pull_resumes_over_converted_line_endings() {
 }
 
 /// A Baseline that writes a file through a filter driver (Git LFS, say:
-/// the server has no LFS endpoint) is refused before the pull changes
+/// whose content is not in Git) is refused before the pull changes
 /// anything, wherever the attribute comes from and whether or not this
 /// Machine has the driver, and no driver runs. `git check-attr` prints
 /// `set` both for `filter` without a value (no driver) and for a driver
@@ -1037,7 +776,7 @@ fn a_pull_through_a_filter_driver_is_refused_and_runs_no_driver() {
         (".gitattributes", "*.md filter", None, false),
     ] {
         let case = format!("{attributes}: {line}");
-        let f = Fleet::new();
+        let f = Clones::new();
         let (a, b) = (f.a(), f.b());
         let log = driver.map(|name| logged_driver(&f.b, name));
         let local = attributes.starts_with(".git/");
@@ -1081,7 +820,7 @@ fn a_pull_through_a_filter_driver_is_refused_and_runs_no_driver() {
 #[cfg(unix)]
 #[test]
 fn a_resumed_pull_finishes_with_filter_drivers_off() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("instructions/git.md"), "git v2\n");
     write(&f.a.join("personal/pdf/SKILL.md"), "pdf v2\n");
@@ -1101,7 +840,7 @@ fn a_resumed_pull_finishes_with_filter_drivers_off() {
 #[test]
 fn pull_keeps_permissions_and_sets_the_executable_bit() {
     use std::os::unix::fs::PermissionsExt;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let mode = |path: &str| fs::metadata(f.b.join(path)).unwrap().permissions().mode() & 0o7777;
     write(&f.a.join("personal/pdf/run.sh"), "#!/bin/sh\n");
@@ -1141,7 +880,7 @@ fn pull_keeps_permissions_and_sets_the_executable_bit() {
 #[test]
 fn pull_stops_when_another_command_switches_branches() {
     for (n, point) in [(Point::PullFile, 1), (Point::PullIndex, 0), (Point::PullUpdateRef, 0)].into_iter().enumerate() {
-        let f = Fleet::new();
+        let f = Clones::new();
         let b = f.b();
         let remote = half_way_setup(&f);
         let old = git(&f.b, &["rev-parse", "HEAD"]);
@@ -1173,7 +912,7 @@ fn pull_stops_when_another_command_switches_branches() {
 /// moves the branch from where it was, and says what is left.
 #[test]
 fn pull_stops_when_another_command_moves_the_branch() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     f.publish("personal/pdf/SKILL.md", "v2\n", "skill:pdf", "v2");
     let head = git(&f.b, &["rev-parse", "HEAD"]);
@@ -1207,7 +946,7 @@ fn a_failed_write_rolls_forward_on_the_next_pull() {
     if unsafe { libc::geteuid() } == 0 {
         return; // root can write into the read-only directory below
     }
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let remote = half_way_setup(&f);
     let old = git(&f.b, &["rev-parse", "HEAD"]);
@@ -1241,7 +980,7 @@ fn a_failed_write_rolls_forward_on_the_next_pull() {
 /// never in the working tree, and nothing is left staged.
 #[test]
 fn pull_keeps_the_working_tree_free_of_its_own_files() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     half_way_setup(&f);
     assert!(matches!(pull(&b).unwrap(), PullOutcome::Updated { .. }));
@@ -1274,7 +1013,7 @@ fn pull_keeps_the_working_tree_free_of_its_own_files() {
 fn pull_entries_keep_late_writes_and_local_metadata() {
     use sk1ll_core::recovery;
     use std::io::Write;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let (git_md, style_md) = ("instructions/git.md", "instructions/style.md");
     write(&f.a.join(git_md), "new rule\n");
@@ -1305,7 +1044,7 @@ fn pull_entries_keep_late_writes_and_local_metadata() {
 #[cfg(unix)]
 #[test]
 fn pull_probes_exchange_before_starting() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("instructions/git.md"), "new\n");
     commit_all(&f.a, "replace a rule");
@@ -1326,7 +1065,7 @@ fn pull_probes_exchange_before_starting() {
 #[test]
 fn pull_keeps_local_bytes_the_old_commit_cant_give_back() {
     use sk1ll_core::recovery;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let (clean, edited) = ("instructions/clean.md", "instructions/edited.md");
     write(&f.a.join(".gitattributes"), "instructions/*.md ident\n");
@@ -1362,7 +1101,7 @@ fn pull_keeps_local_bytes_the_old_commit_cant_give_back() {
 fn pull_keeps_a_mode_git_cant_give_back() {
     use sk1ll_core::recovery;
     use std::os::unix::fs::PermissionsExt;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
     fs::set_permissions(f.b.join(rel), fs::Permissions::from_mode(0o600)).unwrap();
@@ -1385,7 +1124,7 @@ fn pull_keeps_a_mode_git_cant_give_back() {
 fn pull_keeps_a_mode_git_cant_give_back_on_a_symlink_placeholder() {
     use sk1ll_core::recovery;
     use std::os::unix::fs::PermissionsExt;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/link";
     std::os::unix::fs::symlink("git.md", f.a.join(rel)).unwrap();
@@ -1412,7 +1151,7 @@ fn pull_keeps_a_mode_git_cant_give_back_on_a_symlink_placeholder() {
 #[test]
 fn pull_entries_get_their_grace_period_from_when_the_swap_completed() {
     use sk1ll_core::recovery;
-    let f = Fleet::new();
+    let f = Clones::new();
     let a = f.a();
     write(&f.a.join("instructions/git.md"), "new rule\n");
     commit_all(&f.a, "replace a rule");
@@ -1442,7 +1181,7 @@ fn recovery_keeps_open_writers_through_prune_and_adoption() {
     use sk1ll_core::recovery::{self, Kind};
     use std::io::Write;
 
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
     write(&f.a.join(rel), "new rule\n");
@@ -1476,7 +1215,7 @@ fn recovery_keeps_open_writers_through_prune_and_adoption() {
 #[test]
 fn draft_adoption_refuses_an_ignored_destination_absent_from_head() {
     use sk1ll_core::recovery;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
     fs::remove_file(f.a.join(rel)).unwrap();
@@ -1501,7 +1240,7 @@ fn draft_adoption_refuses_an_ignored_destination_absent_from_head() {
 #[test]
 fn a_directory_displaced_during_removal_is_reported_and_preserved() {
     use sk1ll_core::recovery;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
     fs::remove_file(f.a.join(rel)).unwrap();
@@ -1528,7 +1267,7 @@ fn a_directory_displaced_during_removal_is_reported_and_preserved() {
 #[test]
 fn resumed_pull_leaves_later_edits_to_published_paths_as_draft() {
     for operation in ["add", "replace", "remove"] {
-        let f = Fleet::new();
+        let f = Clones::new();
         let a = f.a();
         let rel = if operation == "add" { "instructions/new.md" } else { "instructions/git.md" };
         if operation == "remove" {
@@ -1573,7 +1312,7 @@ fn resumed_pull_leaves_later_edits_to_published_paths_as_draft() {
 #[cfg(unix)]
 #[test]
 fn pull_replaces_a_nested_directory_with_a_file() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("a/b/c"), "tracked\n");
     commit_all(&f.a, "nested directory");
@@ -1594,7 +1333,7 @@ fn pull_recovers_byte_paths_and_full_length_leaf_names() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let long = "x".repeat(255);
     let names = [OsStr::from_bytes(b"invalid-\xff"), OsStr::new(&long)];
@@ -1625,7 +1364,7 @@ fn pull_recovers_byte_paths_and_full_length_leaf_names() {
 #[test]
 fn pull_applies_mode_only_changes_and_recovers_a_racing_chmod() {
     use std::os::unix::fs::PermissionsExt;
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     let rel = "instructions/git.md";
     let path = f.b.join(rel);
@@ -1648,7 +1387,7 @@ fn pull_applies_mode_only_changes_and_recovers_a_racing_chmod() {
 #[cfg(unix)]
 #[test]
 fn pull_accepts_a_case_only_rename_on_case_folding_filesystems() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let (a, b) = (f.a(), f.b());
     write(&f.a.join("lowercase"), "baseline\n");
     commit_all(&f.a, "lowercase");
@@ -1676,7 +1415,7 @@ fn pull_accepts_a_case_only_rename_on_case_folding_filesystems() {
 
 #[test]
 fn pull_requires_the_repos_engine_lock() {
-    let f = Fleet::new();
+    let f = Clones::new();
     let b = f.b();
     let wrong = sk1ll_core::EngineLock::acquire(&f.a).unwrap();
     assert!(invalid(b.pull(&wrong)).contains("different repository"));
@@ -1693,22 +1432,8 @@ fn a_pull_restarts_at_every_checkpoint_without_losing_draft_or_staged_changes() 
         pull(&Repo::open(root).unwrap()).unwrap();
         panic!("pull missed the index checkpoint");
     }
-    // Each takes a while: fast-forward and rebase run side by side.
-    std::thread::scope(|s| {
-        s.spawn(|| restart_sweep(false));
-        restart_sweep(true);
-    });
-}
-
-/// The body of [`a_pull_restarts_at_every_checkpoint_without_losing_draft_or_staged_changes`].
-fn restart_sweep(rebase: bool) {
-    use sk1ll_testkit::child;
-    let f = Fleet::new();
+    let f = Clones::new();
     let upstream = half_way_setup(&f);
-    if rebase {
-        write(&f.b.join("sk1ll.toml"), "# b committed\n");
-        f.b().commit(&[item("manifest")], "manifest from b", None).unwrap();
-    }
     let old = head(&f.b);
     let draft = f.b().draft().unwrap();
     let probe = f.copy_b();
@@ -1730,8 +1455,8 @@ fn restart_sweep(rebase: bool) {
             let copy = f.copy_b();
             let root = copy.b.as_path();
             let by = if by_pull { "pull" } else { "refresh" };
-            let case = format!("rebase={rebase}, hit {n} ({:?}), finished by {by}", hit.point);
-            if !rebase && hit.point == Point::PullIndex {
+            let case = format!("hit {n} ({:?}), finished by {by}", hit.point);
+            if hit.point == Point::PullIndex {
                 let name = "a_pull_restarts_at_every_checkpoint_without_losing_draft_or_staged_changes";
                 let out = copy.home.apply(&mut child::command(name, root)).output().unwrap();
                 assert_eq!(out.status.code(), Some(child::CRASHED), "{case}: {}", sk1ll_testkit::text(&out));
@@ -1750,7 +1475,7 @@ fn restart_sweep(rebase: bool) {
             let target = head(root);
             assert_eq!(outcome, PullOutcome::Updated { from: old.clone(), to: target.clone() }, "{case}");
             assert_eq!(anchor.unwrap_or_else(|| target.clone()), target, "{case}: the anchor kept the target");
-            assert_eq!(git(root, &["rev-parse", if rebase { "HEAD~1" } else { "HEAD" }]), upstream, "{case}");
+            assert_eq!(target, upstream, "{case}");
             assert!(!repo.pull_pending().unwrap(), "{case}");
             assert_eq!(repo.draft().unwrap(), draft, "{case}");
             assert_at_upstream(root);

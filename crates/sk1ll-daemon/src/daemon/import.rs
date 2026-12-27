@@ -27,7 +27,7 @@ impl Daemon {
         let UpdateImportsRequest { name, force, expected } = req;
         let (root, todo) = self
             .blocking(move |d, eng| {
-                d.ensure_managed()?;
+                d.require_repo()?;
                 d.lock_repo(eng)?;
                 let todo = Repo::open(d.repo_root())?.update_targets(name.as_deref(), force)?;
                 Ok((d.repo_root().to_path_buf(), todo))
@@ -38,7 +38,7 @@ impl Daemon {
             fetched.check_commit(expected)?;
         }
         self.blocking(move |d, eng| {
-            d.ensure_managed()?;
+            d.require_repo()?;
             d.lock_repo(eng)?;
             let failed = fetched
                 .failed
@@ -88,7 +88,7 @@ impl Daemon {
         // `taken` reflects the repo after the fetch, not before it.
         let r = self
             .blocking(move |d, _| {
-                d.ensure_managed()?;
+                d.require_repo()?;
                 Ok(Repo::open(d.repo_root())?.with_taken(fetched.resolved))
             })
             .await?;
@@ -126,7 +126,7 @@ impl Daemon {
         })
         .await?;
         self.blocking(move |d, eng| {
-            d.ensure_managed()?;
+            d.require_repo()?;
             d.lock_repo(eng)?;
             let added = Repo::open(d.repo_root())?.add_fetched(given(&name), fetched);
             d.reconcile(eng)?;
@@ -137,13 +137,13 @@ impl Daemon {
 
     /// The repo an import operation fetches for, if the daemon manages it.
     pub(super) fn import_root(&self) -> Result<PathBuf> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         Ok(self.repo_root().to_path_buf())
     }
 
     /// Removes an import (a draft change).
     pub(crate) fn remove_import(&self, eng: &mut Engine, name: &str, force: bool) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         Repo::open(self.repo_root())?.remove_import(name, force)?;
         self.reconcile(eng).map(drop)
@@ -151,7 +151,7 @@ impl Daemon {
 
     /// Turns an import into a personal skill (a draft change).
     pub(crate) fn fork(&self, eng: &mut Engine, name: &str) -> Result<()> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let forked = Repo::open(self.repo_root())?.fork(name);
         self.reconcile(eng)?;
@@ -191,8 +191,6 @@ impl Daemon {
             if check {
                 view.updates.clear();
                 view.errors.clear();
-                // This machine checks every import itself.
-                view.skipped.clear();
             }
             if check {
                 for i in &view.imports {

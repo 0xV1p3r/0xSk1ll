@@ -1,9 +1,9 @@
-//! Git plumbing beyond [`crate::Repo`]: reading refs, ancestry, unpushed
-//! items, and setting up the local clone of a fleet's repo. Never prompts.
+//! Git plumbing beyond [`crate::Repo`]: reading refs, ancestry, what the
+//! Git backup lacks, and setting up a clone. Never prompts.
 //!
 //! Every command, clone included, runs through [`super::Git`], so it
 //! has the same execution deadline as core's own git calls
-//! (`SK1LL_GIT_TIMEOUT` / `SK1LL_GIT_LOCAL_TIMEOUT`): a server that accepts the
+//! (`SK1LL_GIT_TIMEOUT` / `SK1LL_GIT_LOCAL_TIMEOUT`): a remote that accepts the
 //! connection and then never answers can't hold the daemon forever.
 //!
 //! No URL here carries credentials (git authenticates through its
@@ -15,10 +15,9 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use super::{Git, RepoGit};
-use crate::draft::{FLEET_BRANCH, REMOTE};
+use crate::draft::{REMOTE, REPO_BRANCH};
 use crate::redact::redact;
 use crate::{Error, IoExt, ItemRef, Repo, Result};
-use serde::{Deserialize, Serialize};
 
 type Env<'a> = &'a [(String, String)];
 
@@ -116,61 +115,41 @@ pub fn branch(dir: &Path) -> Result<Option<String>> {
     try_run(dir, &["symbolic-ref", "--quiet", "--short", "HEAD"])
 }
 
-/// `refs/remotes/origin/main`: the server's baseline as last fetched or pushed.
+/// `refs/remotes/origin/main`: the Git backup's tip as last fetched or pushed.
 pub fn remote_head(dir: &Path) -> Result<Option<String>> {
-    rev(dir, &format!("refs/remotes/{REMOTE}/{FLEET_BRANCH}"))
-}
-
-/// Fetches every branch of origin (pruning the ones it no longer has), so
-/// `refs/remotes/origin/*` is exactly what the server has.
-fn fetch_all(dir: &Path, env: Env) -> Result<()> {
-    let refspec = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
-    run_env(dir, &["fetch", "--quiet", "--prune", REMOTE, &refspec], env).map(drop)
-}
-
-fn no_fleet_branch(others: &[String]) -> Error {
-    if others.is_empty() {
-        Error::Invalid(format!("the server has no commits on `{FLEET_BRANCH}`"))
-    } else {
-        Error::Invalid(format!("the server has no `{FLEET_BRANCH}` branch (it has {})", others.join(", ")))
-    }
-}
-
-/// The branches origin had at the last [`fetch_all`].
-fn remote_branches(dir: &Path) -> Result<Vec<String>> {
-    let prefix = format!("refs/remotes/{REMOTE}/");
-    let refs = run(dir, &["for-each-ref", "--format=%(refname)", &prefix])?;
-    Ok(refs.lines().filter_map(|r| r.strip_prefix(&prefix)).filter(|b| *b != "HEAD").map(str::to_string).collect())
+    rev(dir, &format!("refs/remotes/{REMOTE}/{REPO_BRANCH}"))
 }
 
 pub fn is_ancestor(dir: &Path, a: &str, b: &str) -> Result<bool> {
     Ok(output(dir, &["merge-base", "--is-ancestor", a, b], &[])?.status.success())
 }
 
-/// The server baseline the working tree is built on: origin's branch if `HEAD`
-/// contains it, else where `HEAD` forked from it (Blocked: the old baseline).
+/// The Baseline: this Machine's committed tip, `HEAD` (ADR 0011).
 pub fn baseline(dir: &Path) -> Result<Option<String>> {
+    rev(dir, "HEAD")
+}
+
+/// The newest commit of `HEAD`'s history the Git backup had when last
+/// fetched or pushed.
+pub fn backed_up(dir: &Path) -> Result<Option<String>> {
     let (Some(remote), Some(head)) = (remote_head(dir)?, rev(dir, "HEAD")?) else {
         return Ok(None);
     };
-    if is_ancestor(dir, &remote, &head)? {
-        return Ok(Some(remote));
-    }
     try_run(dir, &["merge-base", &head, &remote])
 }
 
-/// Whether `HEAD` has commits origin doesn't.
+/// Whether `HEAD` has commits the Git backup doesn't; never without one.
 pub fn has_unpushed(dir: &Path) -> Result<bool> {
     let Some(head) = rev(dir, "HEAD")? else {
         return Ok(false);
     };
     match remote_head(dir)? {
         Some(remote) => Ok(!is_ancestor(dir, &head, &remote)?),
-        None => Ok(true),
+        None => has_origin(dir),
     }
 }
 
-/// Items touched by commits in `HEAD` that origin doesn't have.
+/// Items touched by commits in `HEAD` that the Git backup doesn't have.
 pub fn unpushed_items(dir: &Path) -> Result<Vec<ItemRef>> {
     if !has_unpushed(dir)? {
         return Ok(Vec::new());
@@ -196,32 +175,25 @@ pub fn unpushed_items(dir: &Path) -> Result<Vec<ItemRef>> {
 
 /// The first baseline can clash with files even though HEAD is unborn.
 pub enum FirstBaseline {
-    Empty,
     Adopted(String),
     Blocked { baseline: String, items: Vec<ItemRef> },
 }
 
-/// Adopts an empty clone's first baseline, keeping the generated init files
-/// as draft. Every checkout destination is checked before HEAD or the index
-/// moves. Ignored files and symlinks are checked directly on disk too.
-/// Talks to no server: the caller has fetched origin's branches.
-pub fn adopt_first_baseline(dir: &Path) -> Result<FirstBaseline> {
+/// Takes `incoming`, fetched already, as the first commit of a repo without
+/// any, keeping the generated init files as draft. Every checkout destination
+/// is checked before HEAD or the index moves. Ignored files and symlinks are
+/// checked directly on disk too.
+pub fn adopt_first_baseline(dir: &Path, incoming: &str) -> Result<FirstBaseline> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
-    let Some(remote) = remote_head(dir)? else {
-        let others = remote_branches(dir)?;
-        if others.is_empty() {
-            return Ok(FirstBaseline::Empty);
-        }
-        return Err(no_fleet_branch(&others));
-    };
+    let remote = incoming.to_string();
     let args = ["ls-tree", "-rz", &remote];
     let tree = output(dir, &args, &[])?;
     if !tree.status.success() {
         return Err(failed(&args, &tree));
     }
-    // An empty server clone and /init already contain core's starter files.
+    // `init` made core's starter files.
     // Keep those untouched; any other existing target belongs to the user.
     let template = temp_dir()?;
     Repo::init(template.path())?;
@@ -290,7 +262,8 @@ pub fn adopt_first_baseline(dir: &Path) -> Result<FirstBaseline> {
         return Ok(FirstBaseline::Blocked { baseline: remote, items: blocked.into_iter().collect() });
     }
     // Git only writes metadata, after every working-tree publication succeeds.
-    run(dir, &["symbolic-ref", "HEAD", &format!("refs/heads/{FLEET_BRANCH}")])?;
+    set_harness_review(dir, true)?;
+    run(dir, &["symbolic-ref", "HEAD", &format!("refs/heads/{REPO_BRANCH}")])?;
     run_env(dir, &["reset", "--quiet", "--mixed", &remote], &[])?;
     Ok(FirstBaseline::Adopted(remote))
 }
@@ -299,10 +272,9 @@ pub fn adopt_first_baseline(dir: &Path) -> Result<FirstBaseline> {
 /// baseline of unrelated history as an unborn init would: that commit is
 /// dropped, so the starter files are draft again, and the baseline adopted.
 /// Unless it is adopted, the commit is restored. `None` when this doesn't apply.
-/// Like [`adopt_first_baseline`], it reads what the caller fetched.
-pub fn adopt_first_baseline_over_init(dir: &Path) -> Result<Option<FirstBaseline>> {
+pub fn adopt_first_baseline_over_init(dir: &Path, incoming: &str) -> Result<Option<FirstBaseline>> {
     let Some(head) = rev(dir, "HEAD")? else { return Ok(None) };
-    if branch(dir)?.as_deref() != Some(FLEET_BRANCH) || rev(dir, "HEAD^")?.is_some() {
+    if branch(dir)?.as_deref() != Some(REPO_BRANCH) || rev(dir, "HEAD^")?.is_some() {
         return Ok(None);
     }
     let template = temp_dir()?;
@@ -311,13 +283,12 @@ pub fn adopt_first_baseline_over_init(dir: &Path) -> Result<Option<FirstBaseline
     if run(template.path(), &["write-tree"])? != run(dir, &["rev-parse", "HEAD^{tree}"])? {
         return Ok(None);
     }
-    match remote_head(dir)? {
-        Some(remote) if try_run(dir, &["merge-base", &head, &remote])?.is_none() => {}
-        _ => return Ok(None),
+    if try_run(dir, &["merge-base", &head, incoming])?.is_some() {
+        return Ok(None);
     }
-    let branch = format!("refs/heads/{FLEET_BRANCH}");
+    let branch = format!("refs/heads/{REPO_BRANCH}");
     run(dir, &["update-ref", "-d", &branch, &head])?;
-    let adopted = adopt_first_baseline(dir);
+    let adopted = adopt_first_baseline(dir, incoming);
     if !matches!(adopted, Ok(FirstBaseline::Adopted(_))) {
         // Files published before a block stay as draft, as for an unborn init.
         run(dir, &["update-ref", &branch, &head, ""])?;
@@ -325,130 +296,140 @@ pub fn adopt_first_baseline_over_init(dir: &Path) -> Result<Option<FirstBaseline
     adopted.map(Some)
 }
 
-/// What [`ensure_clone`] found at the repo path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Setup {
-    /// Cloned the server's repo.
-    Cloned,
-    /// An existing clone of the server's repo; its origin was updated.
-    Adopted,
-}
-
-/// Whether `dir` can become the machine's clone of `remote`: missing, an
-/// empty directory, or a git repo whose origin is `remote` (credentials
-/// aside). Checked before joining, so a refusal costs no join code.
-pub fn check_repo_path(dir: &Path, remote: &str) -> Result<()> {
-    match std::fs::read_dir(dir) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(e).at(dir),
-        Ok(mut entries) => {
-            if entries.next().is_none() {
-                return Ok(());
+/// Clones `source` (a URL, a path or a bundle) to `dir`, which must be
+/// missing or an empty directory: a skills repo is never replaced. A source
+/// without any commits gives a new repo instead, with its starter files
+/// committed. With `keep_remote`, `source` stays as [`REMOTE`], the Git
+/// backup; credentials in it are refused, git has helpers for them.
+pub fn clone(dir: &Path, source: &str, keep_remote: bool) -> Result<()> {
+    if has_credentials(source) {
+        return Err(credentials_in_url());
+    }
+    require_vacant(dir)?;
+    let stage = clone_stage(dir)?;
+    let target = stage.path().join("repo");
+    let clone = ["clone", "--quiet", "--no-checkout", "--origin", REMOTE, "--", source, &target.to_string_lossy()];
+    run_env(stage.path(), &clone, &[])?;
+    let branch = format!("refs/heads/{REPO_BRANCH}");
+    match Repo::remote_tip_at(&target)? {
+        Some(tip) => {
+            run(&target, &["update-ref", &branch, &tip])?;
+            run(&target, &["symbolic-ref", "HEAD", &branch])?;
+            check_out_clone(&target)?;
+            set_harness_review(&target, true)?;
+            if let Some(reason) = crate::baseline_check::check_metadata(&target, "HEAD")? {
+                return Err(Error::Invalid(format!("{} is no skills repo: {reason}", redact(source))));
             }
         }
-    }
-    if !dir.join(".git").exists() {
-        return Err(Error::Invalid(format!(
-            "{} exists and is not empty or a clone of the server's repo; pick another --repo",
-            dir.display()
-        )));
-    }
-    let origin = try_run(dir, &["remote", "get-url", REMOTE])?;
-    match origin {
-        Some(url) if without_credentials(&url) == without_credentials(remote) => check_fleet_branch(dir),
-        Some(url) => Err(Error::Invalid(format!(
-            "{} is a clone of {}, not of the server ({}); pick another --repo",
-            dir.display(),
-            without_credentials(&url),
-            without_credentials(remote)
-        ))),
         None => {
-            Err(Error::Invalid(format!("{} is a git repo without an `{REMOTE}`; pick another --repo", dir.display())))
+            std::fs::remove_dir_all(&target).at(&target)?;
+            Repo::init_committed(&target)?;
+            run(&target, &["remote", "add", REMOTE, source])?;
         }
     }
+    if !keep_remote {
+        run(&target, &["remote", "remove", REMOTE])?;
+    }
+    private_config(&target)?;
+    place_clone(&target, dir)
 }
 
-/// An existing clone must be on the fleet branch: the server's baseline is
-/// `main`, and a clone on another branch would pull nothing and push a
-/// separate branch the fleet never sees. An unborn `HEAD` is fine (it is
-/// pointed at `main` before anything is committed).
-fn check_fleet_branch(dir: &Path) -> Result<()> {
+/// Starts the repo at `dir` from the bundle `file` peer `id` sent for `tip`,
+/// as [`clone`] does: never over anything that exists, complete once it is
+/// there, and with its Harnesses to be reviewed. It has no backup.
+pub fn seed(dir: &Path, id: &str, tip: &str, file: &Path) -> Result<()> {
+    require_vacant(dir)?;
+    let stage = clone_stage(dir)?;
+    let target = stage.path().join("repo");
+    let format = super::exchange::object_format(tip);
+    run_env(stage.path(), &["init", "--quiet", format, "-b", REPO_BRANCH, &target.to_string_lossy()], &[])?;
+    super::exchange::take_bundle(&target, id, tip, file)?;
+    run(&target, &["update-ref", &format!("refs/heads/{REPO_BRANCH}"), tip])?;
+    check_out_clone(&target)?;
+    set_harness_review(&target, true)?;
+    if let Some(reason) = crate::baseline_check::check_metadata(&target, "HEAD")? {
+        return Err(Error::Invalid(format!("what the other Machine sent is no skills repo: {reason}")));
+    }
+    private_config(&target)?;
+    place_clone(&target, dir)
+}
+
+/// The commits `HEAD`'s history starts with: two repos are one if they share
+/// one. Empty before any commit.
+pub fn roots(dir: &Path) -> Result<Vec<String>> {
     if rev(dir, "HEAD")?.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    match branch(dir)? {
-        Some(b) if b == FLEET_BRANCH => Ok(()),
-        Some(b) => Err(Error::Invalid(format!(
-            "{} is on branch `{b}`, but the fleet's baseline is `{FLEET_BRANCH}`; rename it (`git -C {} branch -m {b} \
-             {FLEET_BRANCH}`) or check out `{FLEET_BRANCH}`, or pick another --repo",
-            dir.display(),
-            dir.display()
-        ))),
-        None => Err(Error::Invalid(format!(
-            "{} has a detached HEAD; check out `{FLEET_BRANCH}` (the fleet's baseline) or pick another --repo",
-            dir.display()
-        ))),
+    Ok(run(dir, &["rev-list", "--max-parents=0", "HEAD"])?.lines().map(String::from).collect())
+}
+
+fn require_vacant(dir: &Path) -> Result<()> {
+    match std::fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e).at(dir),
+        Ok(mut entries) => match entries.next() {
+            Some(_) => Err(Error::Invalid(format!("{} is not empty; clone into a directory that is", dir.display()))),
+            None => Ok(()),
+        },
     }
 }
 
-/// For an existing clone being adopted at join: fetches the server and checks
-/// that the clone's history and the server's `main` share a commit, so the
-/// first pull or push can't go off on a history of its own. A clone without
-/// commits has no local history to check.
-/// `env` authenticates git, as for [`ensure_clone`].
-pub fn check_shares_history(dir: &Path, env: &[(String, String)]) -> Result<()> {
-    check_fleet_branch(dir)?;
-    fetch_all(dir, env)?;
-    let Some(head) = rev(dir, "HEAD")? else {
-        return Ok(());
-    };
-    let Some(remote) = remote_head(dir)? else {
-        let others = remote_branches(dir)?;
-        return Err(no_fleet_branch(&others));
-    };
-    if output(dir, &["merge-base", &head, &remote], &[])?.status.success() {
-        return Ok(());
-    }
-    Err(Error::Invalid(format!(
-        "{}'s `{FLEET_BRANCH}` shares no history with the server's `{FLEET_BRANCH}` (it was started on its own, not \
-         cloned from the server), so its commits can't be pulled or pushed; move it aside and the daemon clones the server's \
-         repo there, or pick another --repo",
-        dir.display()
-    )))
+/// A clone is made beside `dir` and moved into place once complete, so
+/// nothing that runs meanwhile takes a half-made one for the repo.
+fn clone_stage(dir: &Path) -> Result<tempfile::TempDir> {
+    let parent: PathBuf = dir.parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
+    std::fs::create_dir_all(&parent).at(&parent)?;
+    tempfile::Builder::new().prefix(".sk1ll-clone-").tempdir_in(&parent).at(&parent)
 }
 
-/// Makes `dir` a clone of `remote` (see [`check_repo_path`]). `env` is how
-/// git authenticates (see [`super::config_env`]); origin
-/// never carries credentials, and an existing clone whose origin still has
-/// them from an older version is rewritten without them. A push URL of its
-/// own is dropped: commits go to the server (see [`check_push_url`]).
-pub fn ensure_clone(dir: &Path, remote: &str, env: &[(String, String)]) -> Result<Setup> {
-    let remote = without_credentials(remote);
-    check_repo_path(dir, &remote)?;
-    let setup = if dir.join(".git").exists() {
-        run(dir, &["remote", "set-url", REMOTE, &remote])?;
-        let push_url = format!("remote.{REMOTE}.pushurl");
-        if try_run(dir, &["config", "--local", "--get-all", &push_url])?.is_some() {
-            run(dir, &["config", "--local", "--unset-all", &push_url])?;
-        }
-        Setup::Adopted
-    } else {
-        // Cloned beside `dir` and moved into place once complete, so nothing
-        // that runs meanwhile (the daemon clones outside its engine mutex)
-        // takes a half-made clone for the repo. `dir` is missing or empty.
-        let parent: PathBuf = dir.parent().map(Path::to_path_buf).unwrap_or_else(|| ".".into());
-        std::fs::create_dir_all(&parent).at(&parent)?;
-        let stage = tempfile::Builder::new().prefix(".sk1ll-clone-").tempdir_in(&parent).at(&parent)?;
-        let target = stage.path().join("repo");
-        let clone = ["clone", "--quiet", "--no-checkout", "--origin", REMOTE, &remote, &target.to_string_lossy()];
-        run_env(stage.path(), &clone, env)?;
-        check_out_clone(&target, env)?;
-        std::fs::rename(&target, dir).at(dir)?;
-        Setup::Cloned
-    };
-    private_config(dir)?;
-    Ok(setup)
+/// Moves a complete clone to `dir`: a rename replaces an empty directory
+/// only, so anything that appeared there meanwhile stays.
+fn place_clone(target: &Path, dir: &Path) -> Result<()> {
+    std::fs::rename(target, dir).at(dir)
+}
+
+/// Makes `url` the Git backup of the repo at `dir`, in place of any other:
+/// what was known of that one is forgotten. `None`: no backup.
+pub fn set_remote(dir: &Path, url: Option<&str>) -> Result<()> {
+    if url.is_some_and(has_credentials) {
+        return Err(credentials_in_url());
+    }
+    if has_origin(dir)? {
+        run(dir, &["remote", "remove", REMOTE])?;
+    }
+    if let Some(url) = url {
+        run(dir, &["remote", "add", "--", REMOTE, url])?;
+    }
+    private_config(dir)
+}
+
+/// Set in the git config of a repo whose content came from elsewhere, until
+/// the user has reviewed which Harnesses it goes into. It is there before the
+/// repo is, so nothing is ever placed unreviewed.
+const HARNESS_REVIEW: &str = "sk1ll.reviewHarnesses";
+
+pub fn needs_harness_review(dir: &Path) -> Result<bool> {
+    Ok(try_run(dir, &["config", "--local", "--type=bool", "--get", HARNESS_REVIEW])?.as_deref() == Some("true"))
+}
+
+pub fn set_harness_review(dir: &Path, needed: bool) -> Result<()> {
+    match needed {
+        true => run(dir, &["config", "--local", HARNESS_REVIEW, "true"]).map(drop),
+        false => try_run(dir, &["config", "--local", "--unset-all", HARNESS_REVIEW]).map(drop),
+    }
+}
+
+fn credentials_in_url() -> Error {
+    Error::Invalid(
+        "the URL carries a password or token, which would be stored in plain text; leave it out and let a git \
+         credential helper or SSH authenticate"
+            .into(),
+    )
+}
+
+/// The Git backup's URL, for display.
+pub fn remote_url(dir: &Path) -> Result<Option<String>> {
+    Ok(try_run(dir, &["remote", "get-url", REMOTE])?.map(|url| redact(&url)))
 }
 
 /// Checks out a clone made with `--no-checkout`. Its filter drivers are
@@ -456,11 +437,8 @@ pub fn ensure_clone(dir: &Path, remote: &str, env: &[(String, String)]) -> Resul
 /// include on its `gitdir`, say) applies as it does for the checkout, and
 /// turned off for it; a Baseline that writes a file through one is refused,
 /// as a pull refuses it (see [`crate::git::driver_paths`]).
-fn check_out_clone(dir: &Path, env: Env) -> Result<()> {
-    if rev(dir, "HEAD")?.is_none() {
-        return Ok(());
-    }
-    let repo = RepoGit::with_env(dir, env).map_err(redacted)?;
+fn check_out_clone(dir: &Path) -> Result<()> {
+    let repo = RepoGit::with_env(dir, &[]).map_err(redacted)?;
     let listed = repo.git().args(["ls-tree", "-r", "-z", "--name-only", "HEAD"]).run().map_err(redacted)?;
     let paths: Vec<PathBuf> = crate::git::split_paths(&listed).collect();
     let paths: Vec<&Path> = paths.iter().map(PathBuf::as_path).collect();
@@ -468,7 +446,7 @@ fn check_out_clone(dir: &Path, env: Env) -> Result<()> {
     if !filtered.is_empty() {
         let names: Vec<String> = filtered.iter().map(|p| p.display().to_string()).collect();
         return Err(Error::Invalid(format!(
-            "the server's Baseline writes {} through a git filter driver (`filter` in .gitattributes), which the \
+            "the repo writes {} through a git filter driver (`filter` in .gitattributes), which the \
              skills repo doesn't support; remove it from .gitattributes there",
             names.join(", ")
         )));
@@ -493,8 +471,8 @@ pub fn has_origin(dir: &Path) -> Result<bool> {
 
 /// Fails unless a push to origin goes where a fetch from it comes from, and
 /// nowhere else: a push URL (`remote.origin.pushurl`), a second URL or a
-/// `url.<base>.pushInsteadOf` rule would send a fleet's commits elsewhere
-/// while they count as pushed to the server.
+/// `url.<base>.pushInsteadOf` rule would send commits elsewhere while they
+/// count as backed up.
 pub fn check_push_url(dir: &Path) -> Result<()> {
     let fetch = run(dir, &["remote", "get-url", REMOTE])?;
     let push = run(dir, &["remote", "get-url", "--push", "--all", REMOTE])?;
@@ -503,90 +481,15 @@ pub fn check_push_url(dir: &Path) -> Result<()> {
     }
     let push: Vec<String> = push.lines().map(without_credentials).collect();
     Err(Error::Invalid(format!(
-        "nothing was pushed: git would push {} to {}, not only to the server ({}); remove `remote.{REMOTE}.pushurl`, \
-         any second URL of `{REMOTE}` and any `url.<base>.pushInsteadOf` rule for the server from git's configuration",
+        "nothing was pushed: git would push {} to {}, not only to the backup it fetches from ({}); remove `remote.{REMOTE}.pushurl`, \
+         any second URL of `{REMOTE}` and any `url.<base>.pushInsteadOf` rule for it from git's configuration",
         dir.display(),
         push.join(", "),
         without_credentials(&fetch)
     )))
 }
 
-/// A standalone repo may join only when it is an untouched init, or an
-/// unchanged clone of this server without any local commits to preserve.
-pub fn check_standalone_join(dir: &Path, remote: &str) -> Result<()> {
-    if is_pristine_init(dir)? {
-        return Ok(());
-    }
-    // Git status hides ignored content. An unborn repo that is not the
-    // complete pristine init may only be adopted when it has no worktree entries.
-    if dir.join(".git").exists()
-        && rev(dir, "HEAD")?.is_none()
-        && std::fs::read_dir(dir).at(dir)?.any(|entry| entry.map_or(true, |e| e.file_name() != ".git"))
-    {
-        return Err(Error::Invalid(
-            "the standalone repo has a draft or local commits, or other content outside a pristine init; move it aside before joining a Fleet"
-                .into(),
-        ));
-    }
-    if dir.join(".git").exists()
-        && (!run(dir, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() || has_unpushed(dir)?)
-    {
-        return Err(Error::Invalid(
-            "the standalone repo has a draft or local commits; move it aside or choose another repo before joining a Fleet"
-                .into(),
-        ));
-    }
-    check_repo_path(dir, remote)?;
-    Ok(())
-}
-
-/// Compare every non-git entry with core's init output, including ignored
-/// files and symlinks. No user content is removed when this directory moves.
-/// The repo may be unborn, or hold only the commit of those files that
-/// `init_committed` makes: one root commit on the fleet branch, no other
-/// refs, nothing staged or changed.
-pub fn is_pristine_init(dir: &Path) -> Result<bool> {
-    if dir.symlink_metadata().is_ok_and(|m| m.is_symlink()) || !dir.join(".git").is_dir() {
-        return Ok(false);
-    }
-    if rev(dir, "HEAD")?.is_some()
-        && (rev(dir, "HEAD^")?.is_some()
-            || run(dir, &["for-each-ref", "--format=%(refname)"])? != format!("refs/heads/{FLEET_BRANCH}")
-            || !run(dir, &["status", "--porcelain", "--untracked-files=all", "--ignored"])?.is_empty())
-    {
-        return Ok(false);
-    }
-    fn files(root: &Path, dir: &Path, out: &mut std::collections::BTreeMap<PathBuf, Option<Vec<u8>>>) -> Result<bool> {
-        for entry in std::fs::read_dir(dir).at(dir)? {
-            let path = entry.at(dir)?.path();
-            let rel = path.strip_prefix(root).expect("a directory's entry is inside its root");
-            if rel == Path::new(".git") {
-                continue;
-            }
-            let meta = path.symlink_metadata().at(&path)?;
-            if meta.is_symlink() {
-                return Ok(false);
-            }
-            if meta.is_dir() {
-                out.insert(rel.to_path_buf(), None);
-                if !files(root, &path, out)? {
-                    return Ok(false);
-                }
-            } else if meta.is_file() {
-                out.insert(rel.to_path_buf(), Some(std::fs::read(&path).at(&path)?));
-            } else {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-    let template = temp_dir()?;
-    Repo::init(template.path())?;
-    let (mut expected, mut actual) = (Default::default(), Default::default());
-    Ok(files(template.path(), template.path(), &mut expected)? && files(dir, dir, &mut actual)? && expected == actual)
-}
-
-/// `url` without `user:password@`, for comparing remotes.
+/// `url` without `user:password@`, for messages.
 pub fn without_credentials(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) => {
@@ -599,9 +502,12 @@ pub fn without_credentials(url: &str) -> String {
     }
 }
 
-/// Whether `url` carries `user[:password]@`.
+/// Whether `url` carries a secret: `user:password@`, or a lone user (often
+/// a token) over HTTP. The user of an SSH URL is none.
 pub fn has_credentials(url: &str) -> bool {
-    url.split_once("://").is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|host| host.contains('@')))
+    let Some((scheme, rest)) = url.split_once("://") else { return false };
+    let host = rest.split('/').next().unwrap_or_default();
+    host.rsplit_once('@').is_some_and(|(user, _)| user.contains(':') || scheme.starts_with("http"))
 }
 
 /// The canonical git directory of the repo at `root`, `None` while it is no

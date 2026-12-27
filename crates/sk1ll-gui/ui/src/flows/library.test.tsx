@@ -8,7 +8,7 @@ import { installMock } from '../dev/mock';
 import { ToastProvider } from '../toast';
 import { Skills, newLibrarySession, type LibrarySession, type SkillsHandoff } from '../Skills';
 import type { FileEditState } from '../SkillFile';
-import type { ContentEntry, FleetView } from '../types';
+import type { ContentEntry, PeersView } from '../types';
 import type { Resource } from '../hooks';
 import { dialog, heading, isDisabled, launch, nav, notify, toastButton } from './harness';
 
@@ -17,7 +17,7 @@ const searchLabel = 'Search names, descriptions, tags and file contents';
 const rows = () => within(screen.getByRole('table', { name: 'Skills' })).getAllByRole('row', { name: /^View / });
 
 it('filters, searches and sorts the Library, and reads an item\'s files rendered or raw', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await screen.findByRole('table', { name: 'Skills' });
   expect(rows()).toHaveLength(7);
@@ -68,13 +68,13 @@ it('filters, searches and sorts the Library, and reads an item\'s files rendered
 
   // A Harness chip opens the Assignment matrix at that cell.
   await user.click(screen.getByRole('button', { name: 'Assignment for code-review in codex' }));
-  await heading('Assignment matrix');
+  await heading('Assignment');
   const target = await screen.findByRole('checkbox', { name: 'skill:code-review in workstation / codex, inherited' });
   await waitFor(() => expect(target.closest('td')?.hasAttribute('data-highlighted')).toBe(true));
 });
 
 it('forks an Import and adopts an Unmanaged skill\'s chosen variant before opening either in an editor', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await user.click(await screen.findByRole('row', { name: 'View Import pdf' }));
   let detail = await dialog('pdf');
@@ -115,25 +115,14 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   await waitFor(() => expect(document.activeElement).toBe(review));
 });
 
-it('keeps adoption off while the Server is unreachable, explaining why', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library', setup: daemon => { daemon.status.connection = 'offline'; } });
-  await heading('Library');
-  await user.click(await screen.findByRole('row', { name: 'View Unmanaged notes, Differs' }));
-  const detail = await dialog('notes');
-  expect(isDisabled(detail.getByRole('button', { name: 'Adopt into Draft' }))).toBe(true);
-  expect(isDisabled(detail.getByRole('button', { name: 'Choose editor' }))).toBe(true);
-  expect(detail.getByText('Needs a connection to the Server')).toBeTruthy();
-  expect(daemon.sent('adopt_unmanaged')).toEqual([]);
-});
-
 it('creates, renames and deletes personal items in the Draft, refusing names already taken', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await user.click(await screen.findByRole('button', { name: 'New' }));
   await user.click(await screen.findByRole('menuitem', { name: 'New Skill' }));
   let form = await dialog('New Skill');
   const name = form.getByLabelText('Name');
-  expect(form.getByText("Added to this Machine's Draft. Other Machines get it after you Commit.")).toBeTruthy();
+  expect(form.getByText("Added to this Machine's Draft. Linked Machines get it after you Commit.")).toBeTruthy();
   expect(form.getByText(/^Use letters, numbers, dots/)).toBeTruthy();
   await user.click(name); await user.tab();
   expect(form.getByRole('alert').textContent).toBe('Enter a name');
@@ -182,12 +171,12 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
 });
 
 it('says what deleting an item loses, by its Draft state', async () => {
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   for (const [row, title, text] of [
     [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This was never committed. Deleting it can't be undone."],
     [/^View Rule style, Modified/, 'Delete Rule style?', 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'],
-    [/^View Rule security/, 'Delete Rule security?', /The deletion reaches other Machines after you commit and push it and they sync./],
+    [/^View Rule security/, 'Delete Rule security?', /Commit makes the deletion part of the Baseline, which linked Machines get\./],
   ] as const) {
     await user.click(await screen.findByRole('row', { name: row }));
     await user.click(await screen.findByRole('button', { name: 'Delete…' }));
@@ -203,7 +192,7 @@ it('says what deleting an item loses, by its Draft state', async () => {
 
 it('keeps a new, renamed or forked item open while the list still shows the state before the write', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   await screen.findByRole('table', { name: 'Skills' });
   const stale = () => { const before = structuredClone(daemon.content); daemon.override('skills', () => before); };
@@ -252,7 +241,7 @@ it('keeps a new, renamed or forked item open while the list still shows the stat
 });
 
 it('does not open a row when its text is being selected', async () => {
-  const { user } = launch('fleet', { hash: '#/library' });
+  const { user } = launch('linked', { hash: '#/library' });
   const row = await screen.findByRole('row', { name: 'View Personal deploy' });
   const selection = vi.spyOn(window, 'getSelection').mockReturnValue({ isCollapsed: false, containsNode: (node: Node) => node === row } as unknown as Selection);
   await user.pointer([{ keys: '[MouseLeft>]', target: row, coords: { x: 10, y: 10 } }, { target: row, coords: { x: 90, y: 12 } }, { keys: '[/MouseLeft]', target: row, coords: { x: 90, y: 12 } }]);
@@ -264,7 +253,7 @@ it('does not open a row when its text is being selected', async () => {
 });
 
 it('opens web links in the browser and links to the item\'s own files in place', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   daemon.override('skill_file', args => {
     const { path } = args.query as { path: string };
     return { fingerprint: 'f', path, binary: false, too_large: false, size: 9, text: path === 'SKILL.md'
@@ -285,16 +274,16 @@ it('opens web links in the browser and links to the item\'s own files in place',
 
 // Skills on its own, with the props the App hands it.
 function libraryProps(entries: ContentEntry[]) {
-  const daemon = installMock('fleet', { latency: 0 });
-  const fleet = { data: undefined, error: '', loading: false } as unknown as Resource<FleetView>;
+  const daemon = installMock('linked', { latency: 0 });
+  const peers = { data: undefined, error: '', loading: false } as unknown as Resource<PeersView>;
   const session = createRef() as { current: LibrarySession };
   session.current = { ...newLibrarySession };
   const fileEditState = createRef() as { current: FileEditState };
   fileEditState.current = 'clean';
-  const props = { entries: entries.length ? entries : [], session, fileEditState, fleet, status: daemon.status, revision: 0, changed: () => {}, reviewDraft: vi.fn(), assignment: () => {}, addImport: vi.fn() };
+  const props = { entries: entries.length ? entries : [], session, fileEditState, peers, status: daemon.status, revision: 0, changed: () => {}, reviewDraft: vi.fn(), assignment: () => {}, addImport: vi.fn() };
   return { daemon, props, show: (more: Partial<Parameters<typeof Skills>[0]> = {}) => <ToastProvider><Skills {...props} {...more} /></ToastProvider> };
 }
-const content = () => installMock('fleet', { latency: 0 }).content;
+const content = () => installMock('linked', { latency: 0 }).content;
 
 it('keeps search, Type, sort and scroll for the next visit, unless a handoff asks for others', async () => {
   const user = userEvent.setup();
@@ -383,9 +372,8 @@ it('leaves adding the first item to the getting-started checklist while that sho
 
 it('discovers unmanaged skills on entry and while Library is open, without daemon events', async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
-  const { daemon, user } = launch('fleet', { hash: '#/fleet' });
-  await heading('Fleet');
-  await screen.findByText('1 unmanaged skill · notes');
+  const { daemon, user } = launch('linked', { hash: '#/machines' });
+  await heading('Machines');
   const skill = daemon.content.find(entry => entry.type === 'unmanaged')!;
   daemon.content.push({ ...skill, name: 'added-before-entry' });
   await user.click(nav().getByRole('button', { name: 'Library' }));
@@ -397,9 +385,9 @@ it('discovers unmanaged skills on entry and while Library is open, without daemo
 });
 
 it('opens on Library and matches placements by ID across renames, offline reports and reused names', async () => {
-  const { user, daemon } = launch('fleet', { setup: d => {
-    const [local, laptop, runner, build] = d.machines;
-    local.report!.items.find(i => i.id === 'id-deploy')!.placed_in = ['claude'];
+  const { user, daemon } = launch('linked', { setup: d => {
+    const [laptop, build, runner] = d.peers.peers;
+    d.status.report.items.find(i => i.id === 'id-deploy')!.placed_in = ['claude'];
     laptop.report!.items = [{ id: 'id-deploy', item: 'skill:ship', placed_in: ['claude_2'] }];
     laptop.report!.drafts = ['skill:ship'];
     runner.report!.items = [{ id: 'id-deploy', item: 'skill:deploy' }];
@@ -417,15 +405,15 @@ it('opens on Library and matches placements by ID across renames, offline report
   expect(row('build-box')).toContain('Not in repo');
   expect(detail.queryByText('wrong-tool')).toBeNull();
   expect(daemon.sent('assignment')).toHaveLength(0);
-  await user.click(detail.getByRole('button', { name: 'Open in Assignment matrix' }));
-  await heading('Assignment matrix');
+  await user.click(detail.getByRole('button', { name: 'Open Assignment' }));
+  await heading('Assignment');
 });
 
 it('says when a Machine has no report or an incomplete one instead of guessing placements', async () => {
-  const { user } = launch('fleet', { setup: d => {
-    const [, laptop, runner] = d.machines;
+  const { user } = launch('linked', { setup: d => {
+    const [laptop, , runner] = d.peers.peers;
     laptop.report = { ...laptop.report!, inventory_complete: false, inventory_error: 'scan failed', items: [{ id: 'id-deploy', item: 'skill:deploy', placed_in: ['claude'] }] };
-    runner.report = null;
+    runner.report = undefined;
   } });
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');

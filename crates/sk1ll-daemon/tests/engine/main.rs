@@ -78,7 +78,7 @@ fn the_router_serves_every_declared_endpoint() {
 }
 
 #[test]
-fn inventory_reads_the_applied_baseline_and_leaves_the_index_alone() {
+fn inventory_reads_the_committed_tip_and_leaves_the_index_alone() {
     use sk1ll_daemon::local_api::ChangeKind;
     use sk1ll_testkit::Skill;
 
@@ -117,7 +117,7 @@ fn inventory_reads_the_applied_baseline_and_leaves_the_index_alone() {
         assert_eq!(with_id("spaced").description.as_deref(), Some("Spaced"));
         assert_eq!(with_id("huge").description, None);
         assert!(with_id("queued").unpushed);
-        assert!(!with_id("queued").in_baseline);
+        assert!(with_id("queued").in_baseline, "committed here is the Baseline, backed up or not");
         assert!(!items.iter().any(|entry| entry.item.to_string() == "rule:remote"));
 
         repo.write("sk1ll.toml", "[import.vendored]\nid = 42\n");
@@ -146,8 +146,9 @@ fn previews_leave_a_pending_rename_for_the_writer_even_through_a_second_config_l
     assignment.set_harness("agent", false);
     assignment.save(&cfg.assignment).unwrap();
     let request = RenameRequest { from: "agent".into(), to: "renamed".into(), replace: false };
-    let intent = RenameIntent::prepare(&cfg.state_dir, &a, m.repo.root(), request, &assignment, None).unwrap();
-    intent.apply_config(&a).unwrap();
+    RenameIntent::prepare(&cfg.state_dir, &a, m.repo.root(), request, &assignment).unwrap();
+    // It stopped after the first of its two writes.
+    write(&config, &read(&config).replace("harnesses.agent]", "harnesses.renamed]"));
     let before = (read(&config), read(&cfg.assignment));
     let skill = m.repo.write("personal/new/SKILL.md", "New.");
     let id = skill.with_file_name(".sk1ll-id");
@@ -155,7 +156,7 @@ fn previews_leave_a_pending_rename_for_the_writer_even_through_a_second_config_l
     runtime(m.home.dirs()).block_on(async {
         let reader = Engine::for_tests(cfg.clone(), false, Duration::ZERO).unwrap();
         let c = reader.client();
-        assert!(c.assignment("test").await.unwrap().assignment.harnesses.contains_key("agent"));
+        assert!(c.assignment().await.unwrap().assignment.harnesses.contains_key("agent"));
         let content = c.repo(false).await.unwrap();
         assert!(content.skills.iter().any(|s| s.name == "new" && s.id.is_none()));
         let plan = c.call::<ep::PreviewSync>(SyncPreviewQuery::default(), &()).await.unwrap();
@@ -167,13 +168,13 @@ fn previews_leave_a_pending_rename_for_the_writer_even_through_a_second_config_l
         c.call::<ep::Diff>(&ItemQuery { item: "skill:new".into() }, &()).await.unwrap();
         c.call::<ep::Editable>(&ItemQuery { item: "new".into() }, &()).await.unwrap();
         assert_eq!((read(&config), read(&cfg.assignment)), before);
-        assert!(RenameIntent::exists(&cfg.state_dir, &b).unwrap());
+        assert!(RenameIntent::load(&cfg.state_dir, &b).unwrap().is_some());
         assert!(!id.exists());
 
         let writer = writer(&cfg);
         writer.client().repo(true).await.unwrap();
         assert!(id.exists());
-        assert!(!RenameIntent::exists(&cfg.state_dir, &a).unwrap());
+        assert!(RenameIntent::load(&cfg.state_dir, &a).unwrap().is_none());
         let saved = Assignment::load(&cfg.assignment).unwrap();
         assert!(!saved.harnesses.contains_key("agent"));
         assert!(!saved.harness("renamed").new_skills_default);
@@ -212,100 +213,46 @@ fn reconcile_publishes_and_dismisses_the_note_from_an_interrupted_keep() {
     });
 }
 
+/// An update a crash interrupted, or that waits for the user, goes on from
+/// the commit it is about: finished if `HEAD` is there, Blocked if not,
+/// whatever the backup's tip is by now.
 #[test]
-fn a_restart_clears_a_finished_pull_and_keeps_a_newer_baseline_pending() {
-    use sk1ll_daemon::DaemonState;
-    use sk1ll_daemon::state::{PullRecord, PullState};
+fn a_restart_clears_a_finished_pull_and_keeps_a_newer_one_pinned() {
+    use sk1ll_daemon::local_api::Source;
+    use sk1ll_daemon::state::{PullRecord, PullState, load_record, save_record};
 
     let (m, cfg) = fixture();
     let _home = m.home.enter();
     let repo = &m.repo;
     let head = repo.head();
-    let future = repo.git(&["commit-tree", "HEAD^{tree}", "-p", &head, "-m", "next baseline"]);
-    repo.git(&["update-ref", "refs/remotes/origin/main", &future]);
-    let state = DaemonState::new("test".into(), "http://127.0.0.1:1".into(), "token".into(), repo.root().into());
+    let next = |parent: &str| repo.git(&["commit-tree", "HEAD^{tree}", "-p", parent, "-m", "next"]);
+    let future = next(&head);
+    let newer = next(&future);
+    repo.git(&["remote", "add", "origin", "/nowhere"]);
+    repo.git(&["update-ref", "refs/remotes/origin/main", &newer]);
     runtime(m.home.dirs()).block_on(async {
         for (baseline, blocked) in [(&head, false), (&future, true)] {
-            let saved = DaemonState {
-                record: PullRecord {
-                    server_baseline: Some(future.clone()),
-                    pull: PullState::Pending { baseline: baseline.clone(), items: vec!["skill:pdf".parse().unwrap()] },
-                    ..PullRecord::default()
-                },
-                ..state.clone()
-            };
-            saved.save(&cfg.state).unwrap();
+            let items = vec!["skill:pdf".parse().unwrap()];
+            let pull = PullState::Pending { source: Some(Source::Backup), baseline: baseline.clone(), items };
+            save_record(&cfg.state, repo.root(), &PullRecord { pull, ..PullRecord::default() }).unwrap();
             let engine = writer(&cfg);
             engine.client().draft_fresh().await.unwrap();
             let status = engine.client().status().await.unwrap();
             assert!(status.report.behind);
             assert_eq!(status.report.blocked, blocked, "{status:?}");
-            let pull = DaemonState::load(&cfg.state).unwrap().unwrap().record.pull;
+            let pull = load_record(&cfg.state, repo.root()).unwrap().pull;
             if blocked {
                 assert!(matches!(pull, PullState::Blocked { baseline, .. } if baseline == future));
+                assert_eq!(status.stopped.unwrap().commit, future);
             } else {
                 assert_eq!(pull, PullState::Clear);
             }
         }
-        let mut old = serde_json::to_value(state).unwrap();
-        old["pull"] = serde_json::json!({ "state": "pending", "items": ["skill:pdf"] });
-        write(&cfg.state, &old.to_string());
-        let engine = writer(&cfg);
-        engine.client().draft_fresh().await.unwrap();
-        assert!(!engine.client().status().await.unwrap().report.blocked);
     });
 }
 
 #[test]
-fn an_on_demand_engine_reports_its_inventory_and_protects_server_only_assignment() {
-    use sk1ll_daemon::local_api::HarnessRenameRequest;
-    use sk1ll_daemon::{DaemonState, JoinOptions, join, state};
-    use sk1ll_proto::{AssignmentSnapshot, AssignmentUpdate};
-    use sk1ll_testkit::server::{ADMIN, Server};
-
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let repo = m.repo.root();
-    std::fs::remove_dir_all(repo).unwrap();
-    runtime(m.home.dirs()).block_on(async {
-        let server = Server::start().await;
-        join(&cfg, JoinOptions {
-            server_url: server.url(),
-            code: server.join_code().await,
-            admin_token: None,
-            machine_id: Some("test".into()),
-            copy_from: None,
-            repo: repo.into(),
-        })
-        .await
-        .unwrap();
-        m.repo.skill(sk1ll_testkit::Skill::new("pdf").id("pdf"));
-        let engine = writer(&cfg);
-        let c = engine.client();
-        assert!(!server.row("test").await.unwrap().connected);
-        let confirmed = c.set_harness_assignment("agent", false).await.unwrap();
-        let report = server.row("test").await.unwrap().report.unwrap();
-        assert!(report.items.iter().any(|item| item.id.to_string() == "pdf"));
-        let owner = DaemonState::load(&cfg.state).unwrap().unwrap().registration_key();
-        let stored = state::load_snapshot(&cfg.snapshot_path(), Some(&owner)).unwrap().unwrap();
-        assert_eq!((stored.revision, stored.assignment), (confirmed.revision, confirmed.assignment));
-
-        let updated: AssignmentUpdate = server.http().put(format!("{}/api/machines/test/assignment", server.url()))
-            .bearer_auth(ADMIN)
-            .json(&serde_json::json!({"changes":[{"harness":"occupied","kind":"skill","item_id":"absent","enabled":true}]}))
-            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        let before = read(&cfg.machine_config);
-        let req = HarnessRenameRequest { from: "agent".into(), to: "occupied".into(), replace: false };
-        let error = c.call::<ep::RenameHarness>((), &req).await.unwrap_err();
-        assert!(error.message.contains("still has an Assignment"), "{error}");
-        assert_eq!(read(&cfg.machine_config), before);
-        let remote: AssignmentSnapshot = server.get("/machines/test/assignment").await;
-        assert_eq!((remote.revision, remote.assignment), (updated.revision, updated.assignment));
-    });
-}
-
-#[test]
-fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
+fn the_assignment_tracks_item_ids_through_adopt_and_recreate() {
     use sk1ll_core::Assignment;
     use sk1ll_daemon::local_api::{ConflictTarget, CreateItemRequest, DeleteItemRequest};
     use sk1ll_proto::{AssignmentChanges, ToggleChange, ToggleKind};
@@ -345,19 +292,16 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
 
         // With the harness back to its default, an explicit off applies to the old ID.
         c.set_harness_assignment("agent", true).await.unwrap();
-        c.set_assignment(
-            "test",
-            &AssignmentChanges {
-                changes: vec![ToggleChange {
-                    harness: "agent".into(),
-                    kind: ToggleKind::Skill,
-                    item_id: Some(old.clone()),
-                    name: Some("pdf".into()),
-                    enabled: Some(false),
-                }],
-                expected: None,
-            },
-        )
+        c.set_assignment(&AssignmentChanges {
+            changes: vec![ToggleChange {
+                harness: "agent".into(),
+                kind: ToggleKind::Skill,
+                item_id: Some(old.clone()),
+                name: Some("pdf".into()),
+                enabled: Some(false),
+            }],
+            ..Default::default()
+        })
         .await
         .unwrap();
         assert!(!source.exists());
@@ -370,7 +314,7 @@ fn standalone_assignment_tracks_item_ids_through_adopt_and_recreate() {
         .unwrap();
         assert_ne!(id(), old);
         assert!(source.exists());
-        assert!(!c.assignment("test").await.unwrap().assignment.skill_enabled("agent", &old));
+        assert!(!c.assignment().await.unwrap().assignment.skill_enabled("agent", &old));
     });
 }
 
@@ -455,7 +399,7 @@ fn a_starting_daemon_waits_for_an_on_demand_engine_and_loads_its_revision() {
         drop(engine);
         let ready = eventually(|| async { client.status().await.ok() }).await;
         assert_eq!(ready.assignment_revision, updated.revision);
-        assert!(!client.assignment("test").await.unwrap().assignment.harness("agent").new_skills_default);
+        assert!(!client.assignment().await.unwrap().assignment.harness("agent").new_skills_default);
         assert!(!placed(&m, "pdf").exists());
         process.kill().await.unwrap();
     });
@@ -888,7 +832,7 @@ fn candidates_are_not_adopted_under_a_pending_rename() {
         let c = engine.client();
         let request = RenameRequest { from: "agent".into(), to: "renamed".into(), replace: false };
         let assignment = Assignment::default();
-        RenameIntent::prepare(&cfg.state_dir, &cfg.machine_config, m.repo.root(), request, &assignment, None).unwrap();
+        RenameIntent::prepare(&cfg.state_dir, &cfg.machine_config, m.repo.root(), request, &assignment).unwrap();
         let req = AdoptCandidatesRequest { vars, adopt: CandidateSelection::AllEligible };
         let error = c.adopt_candidates(&req).await.unwrap_err();
         assert_eq!(error.status, Some(409), "{error}");

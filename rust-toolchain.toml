@@ -1,4 +1,4 @@
-# The toolchain CI, release builds and the server image use.
+# The toolchain CI and release builds use.
 [toolchain]
 channel = "1.100"
 components = ["rustfmt", "clippy"]

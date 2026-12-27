@@ -1,5 +1,5 @@
 //! The daemon's first start after an upgrade from sk1ll 0.3.0, which kept a
-//! standalone Machine's Assignment in the cache directory.
+//! Machine's Assignment in the cache directory.
 
 use sk1ll_core::{Assignment, ItemId};
 use sk1ll_testkit::daemon::{DaemonMachine, HARNESS};

@@ -51,7 +51,7 @@ impl Manifest {
     }
 }
 
-/// Manifests from before the fleet model may still declare harnesses and
+/// Manifests from early versions may still declare harnesses and
 /// profiles; say where they went instead of a bare "unknown field".
 fn reject_moved_keys(table: &toml::Table, path: &Path) -> Result<()> {
     let mut moved = Vec::new();

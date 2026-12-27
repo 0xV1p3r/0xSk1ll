@@ -4,13 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use sk1ll_core::explain::{AssignmentState as A, Explanation, PlacementState as P, SettingSource};
+use sk1ll_core::explain::{Explanation, PlacementState as P};
 use sk1ll_core::{Assignment, HarnessAssignment, ItemRef};
 use sk1ll_daemon::client::ClientError;
-use sk1ll_daemon::local_api::ExplainQuery;
-use sk1ll_daemon::state::{PullRecord, PullState, PushRefusal, save_snapshot};
-use sk1ll_daemon::{DaemonState, local::Engine};
-use sk1ll_proto::AssignmentSnapshot;
+use sk1ll_daemon::local::Engine;
+use sk1ll_daemon::local_api::{ExplainQuery, Source};
+use sk1ll_daemon::state::{PullRecord, PullState, PushRefusal, save_record};
 use sk1ll_testkit::{Rule, Skill};
 
 use super::*;
@@ -45,29 +44,24 @@ fn commands(found: &Explanation) -> Vec<&str> {
     found.harnesses[0].issues.iter().map(|issue| issue.command.as_deref().unwrap_or("-")).collect()
 }
 
-fn joined(m: &Machine, cfg: &Config, assignment: Option<Assignment>, revoked: bool, record: PullRecord) {
-    let mut state = DaemonState::new("test".into(), "http://127.0.0.1:1".into(), "token".into(), m.repo.root().into());
-    (state.revoked, state.record) = (revoked, record);
-    state.save(&cfg.state).unwrap();
-    let _ = std::fs::remove_file(cfg.snapshot_path());
-    if let Some(assignment) = assignment {
-        let snapshot = AssignmentSnapshot { revision: 1, assignment, registration: None };
-        save_snapshot(&cfg.snapshot_path(), &snapshot, Some(&state.registration_key())).unwrap();
-    }
+/// What the daemon remembers, and its Assignment.
+fn machine_state(m: &Machine, cfg: &Config, assignment: &Assignment, record: PullRecord) {
+    save_record(&cfg.state, m.repo.root(), &record).unwrap();
+    assignment.save(&cfg.assignment).unwrap();
 }
 
 #[test]
-fn a_standalone_machine_explains_its_items_without_writing_even_an_item_id() {
+fn a_machine_explains_its_items_without_writing_even_an_item_id() {
     let (m, cfg) = fixture();
     let _home = m.home.enter();
     m.repo.skill(Skill::new("pdf"));
     m.repo.rule(Rule::new("style").id("style-id").body("Be brief."));
 
     let found = explain(&m, &cfg, "pdf", None).unwrap();
-    assert_eq!((found.item.clone(), &found.id, found.assignment), (ItemRef::Skill("pdf".into()), &None, A::Current));
+    assert_eq!((found.item.clone(), &found.id), (ItemRef::Skill("pdf".into()), &None));
     assert_eq!(found.harnesses.len(), 1, "{found:?}");
     assert_eq!(found.harnesses[0].placement.state, P::Pending);
-    // Nothing about other Machines: there are none.
+    // Nothing about a backup or other Machines: there are none.
     assert_eq!(commands(&found), ["sk1ll repair-ids", "sk1ll sync"]);
 
     // An opt-in or absent preset is explained when asked for by name.
@@ -123,71 +117,74 @@ fn what_keeps_sync_from_planning_leaves_the_placement_unknown_and_says_why() {
     unknown(&["sk1ll pull"], "stopped half-way");
     std::fs::remove_file(journal).unwrap();
 
-    joined(&m, &cfg, None, false, PullRecord::default());
-    let found = unknown(&["-"], "no Assignment");
-    assert_eq!(found.assignment, A::Awaiting);
-    let setting = &found.harnesses[0].setting;
-    assert_eq!((setting.source, setting.enabled), (SettingSource::Unknown, None));
-
-    joined(&m, &cfg, Some(Assignment::default()), true, PullRecord::default());
-    assert_eq!(unknown(&["-"], "removed from the fleet").assignment, A::Stale);
+    // Taken from elsewhere and not confirmed yet: sync places nothing.
+    m.repo.git(&["config", "sk1ll.reviewHarnesses", "true"]);
+    let found = explain(&m, &cfg, "pdf", Some("agent")).unwrap();
+    assert_eq!(commands(&found)[0], "sk1ll harnesses confirm", "{found:?}");
 }
 
 #[test]
-fn a_joined_machine_adds_where_the_item_stands_in_the_fleet() {
+fn a_backed_up_machine_adds_where_the_item_stands_against_what_came_in() {
     let (m, cfg) = fixture();
     let _home = m.home.enter();
     m.repo.skill(Skill::new("pdf").id("pdf-id"));
     let baseline = m.repo.commit_all("items");
-    m.repo.git(&["update-ref", "refs/remotes/origin/main", &baseline]);
-    let on = || Some(Assignment { harnesses: BTreeMap::new(), new_harnesses_default: true });
+    m.repo.git(&["remote", "add", "origin", "/nowhere"]);
+    let backup_at = |commit: &str| drop(m.repo.git(&["update-ref", "refs/remotes/origin/main", commit]));
+    let commit = |parent: &str| m.repo.git(&["commit-tree", "HEAD^{tree}", "-p", parent, "-m", "next"]);
+    let on = Assignment::default();
+    let next = commit(&baseline);
     let blocked = |item: &str| PullRecord {
-        pull: PullState::Blocked { baseline: "next".into(), items: vec![ItemRef::Skill(item.into())] },
+        pull: PullState::Blocked {
+            source: Some(Source::Backup),
+            baseline: next.clone(),
+            items: vec![ItemRef::Skill(item.into())],
+        },
         ..PullRecord::default()
     };
-    let behind = PullRecord { server_baseline: Some("next".into()), ..PullRecord::default() };
     let sync = "sk1ll sync";
-    for (record, expected) in [
-        (PullRecord::default(), vec![sync]),
-        (behind, vec!["sk1ll pull", sync]),
-        (blocked("pdf"), vec!["sk1ll pull --keep skill:pdf", sync]),
-        (blocked("other"), vec!["-", sync]),
+    for (tip, record, expected) in [
+        (&baseline, PullRecord::default(), vec![sync]),
+        (&next, PullRecord::default(), vec!["sk1ll pull", sync]),
+        (&next, blocked("pdf"), vec!["sk1ll pull --keep skill:pdf", sync]),
+        (&next, blocked("other"), vec!["-", sync]),
     ] {
-        joined(&m, &cfg, on(), false, record);
-        let found = explain(&m, &cfg, "pdf", None).unwrap();
-        // Not connected, so the Assignment may have changed since.
-        assert_eq!(found.assignment, A::Stale);
-        assert_eq!(commands(&found), expected);
+        backup_at(tip);
+        machine_state(&m, &cfg, &on, record);
+        assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), expected);
     }
+    backup_at(&baseline);
 
-    // What other Machines don't have yet matters only where the item is on.
+    // What the backup lacks matters only where the item is on.
     let mut off = Assignment::default();
     off.harnesses.insert("agent".into(), HarnessAssignment::uniform(true));
     off.set_skill("agent", &"pdf-id".parse_id(), false);
     m.repo.skill(Skill::new("pdf").id("pdf-id").body("Changed."));
-    joined(&m, &cfg, on(), false, PullRecord::default());
+    machine_state(&m, &cfg, &on, PullRecord::default());
     assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), [sync, "sk1ll commit skill:pdf"]);
-    joined(&m, &cfg, Some(off.clone()), false, PullRecord::default());
+    machine_state(&m, &cfg, &off, PullRecord::default());
     assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), [""; 0]);
-    m.repo.commit_all("change");
-    joined(&m, &cfg, on(), false, PullRecord::default());
+    let ours = m.repo.commit_all("change");
+    machine_state(&m, &cfg, &on, PullRecord::default());
     assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), [sync, "sk1ll push"]);
-    let commit = m.repo.git(&["rev-parse", "HEAD"]).trim().to_string();
-    let refusal = PushRefusal { commit, reason: "no filter drivers".into() };
-    joined(&m, &cfg, on(), false, PullRecord { push_refused: Some(refusal), ..PullRecord::default() });
+    let refusal = PushRefusal { commit: ours, reason: "no filter drivers".into() };
+    machine_state(&m, &cfg, &on, PullRecord { push_refused: Some(refusal), ..PullRecord::default() });
     let found = explain(&m, &cfg, "pdf", None).unwrap();
     assert_eq!(commands(&found), [sync, "sk1ll push"]);
     let message = &found.harnesses[0].issues[1].message;
-    assert!(message.contains("the Server refused the push: no filter drivers"), "{message}");
-    joined(&m, &cfg, on(), false, PullRecord::default());
+    assert!(message.contains("no filter drivers"), "{message}");
+    // Both sides moved on.
+    backup_at(&next);
+    machine_state(&m, &cfg, &on, PullRecord::default());
+    let found = explain(&m, &cfg, "pdf", None).unwrap();
+    assert!(commands(&found).contains(&"sk1ll resolve"), "{found:?}");
+    backup_at(&baseline);
 
     // Deleted here, still in the Baseline.
     m.repo.git(&["rm", "-r", "--quiet", "personal/pdf"]);
     assert_eq!(commands(&explain(&m, &cfg, "pdf", None).unwrap()), ["sk1ll restore skill:pdf"]);
     m.repo.git(&["commit", "--quiet", "-m", "delete"]);
-    let found = explain(&m, &cfg, "pdf", None).unwrap();
-    assert_eq!(found.id, Some("pdf-id".parse_id()));
-    assert_eq!(commands(&found), ["sk1ll push"]);
+    assert_eq!(explain(&m, &cfg, "pdf", None).unwrap_err().status, Some(404));
 }
 
 trait ParseId {

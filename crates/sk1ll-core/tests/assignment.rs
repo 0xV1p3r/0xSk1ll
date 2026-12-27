@@ -1,5 +1,5 @@
 //! `Assignment::apply`: the one transition every Assignment write goes
-//! through, on the server, in the machine-local file and in harness seeding.
+//! through.
 
 use sk1ll_core::assignment::{Applied, ExistingItems, InvalidToggle, Materialized, Toggle, ToggleKind};
 use sk1ll_core::{Assignment, HarnessAssignment, ItemId};
@@ -14,20 +14,25 @@ fn toggle<'a>(harness: &'a str, kind: ToggleKind, item_id: Option<&'a ItemId>, v
     Toggle { harness, kind, item_id, value }
 }
 
-/// A standalone and a Fleet Assignment, each with one harness `h` whose
-/// skill `a` is explicitly on and rule `r` explicitly off.
+/// An Assignment where a harness without an entry has everything off.
+fn all_off() -> Assignment {
+    Assignment { new_harnesses_default: false, ..Assignment::default() }
+}
+
+/// An Assignment whose new harnesses start on, and one whose start off, each
+/// with one harness `h` whose skill `a` is explicitly on and rule `r` explicitly off.
 fn both() -> [(&'static str, Assignment); 2] {
     let with_entry = |mut a: Assignment| {
         a.set_skill("h", &id("a"), true);
         a.set_rule("h", &id("r"), false);
         a
     };
-    [("standalone", with_entry(Assignment::default())), ("fleet", with_entry(Assignment::fleet()))]
+    [("on", with_entry(Assignment::default())), ("off", with_entry(all_off()))]
 }
 
 #[test]
 fn a_harness_without_an_entry_has_the_new_harnesses_default() {
-    for (name, a, enabled) in [("standalone", Assignment::default(), true), ("fleet", Assignment::fleet(), false)] {
+    for (name, a, enabled) in [("on", Assignment::default(), true), ("off", all_off(), false)] {
         assert_eq!(a.value("new", NewSkillsDefault, None), Some(enabled), "{name}");
         assert_eq!(a.value("new", NewRulesDefault, None), Some(enabled), "{name}");
         assert_eq!(a.value("new", Skill, Some(&id("a"))), None, "{name}: no explicit toggle");
@@ -51,14 +56,14 @@ fn the_first_change_to_a_harness_without_an_entry_starts_from_what_it_had() {
     type Case<'a> = (&'a str, Assignment, Toggle<'a>, Option<Applied>, Option<HarnessAssignment>);
     let cases: Vec<Case> = vec![
         (
-            "fleet: turning an item on",
-            Assignment::fleet(),
+            "off: turning an item on",
+            all_off(),
             toggle("new", Skill, Some(&x), Some(true)),
             Some(Applied { earlier: None, materialized: vec![] }),
             Some(entry(false, &[("x", true)])),
         ),
         (
-            "standalone: turning an item off",
+            "on: turning an item off",
             Assignment::default(),
             toggle("new", Skill, Some(&x), Some(false)),
             Some(Applied { earlier: None, materialized: vec![] }),
@@ -66,41 +71,35 @@ fn the_first_change_to_a_harness_without_an_entry_starts_from_what_it_had() {
         ),
         (
             "an explicit toggle equal to the default is still one",
-            Assignment::fleet(),
+            all_off(),
             toggle("new", Skill, Some(&x), Some(false)),
             Some(Applied { earlier: None, materialized: vec![] }),
             Some(entry(false, &[("x", false)])),
         ),
+        ("clearing a toggle it lacks changes nothing", all_off(), toggle("new", Skill, Some(&x), None), None, None),
         (
-            "clearing a toggle it lacks changes nothing",
-            Assignment::fleet(),
-            toggle("new", Skill, Some(&x), None),
-            None,
-            None,
-        ),
-        (
-            "fleet: a default it already has changes nothing",
-            Assignment::fleet(),
+            "off: a default it already has changes nothing",
+            all_off(),
             toggle("new", NewSkillsDefault, None, Some(false)),
             None,
             None,
         ),
         (
-            "standalone: a default it already has changes nothing",
+            "on: a default it already has changes nothing",
             Assignment::default(),
             toggle("new", NewSkillsDefault, None, Some(true)),
             None,
             None,
         ),
         (
-            "fleet: flipping a default materializes the inherited off",
-            Assignment::fleet(),
+            "off: flipping a default materializes the inherited off",
+            all_off(),
             toggle("new", NewSkillsDefault, None, Some(true)),
             Some(Applied { earlier: Some(false), materialized: materialized(false) }),
             Some(HarnessAssignment { new_skills_default: true, ..entry(false, &[("x", false), ("y", false)]) }),
         ),
         (
-            "standalone: flipping a default materializes the inherited on",
+            "on: flipping a default materializes the inherited on",
             Assignment::default(),
             toggle("new", NewSkillsDefault, None, Some(false)),
             Some(Applied { earlier: Some(true), materialized: materialized(true) }),
@@ -172,11 +171,11 @@ fn a_changed_default_gives_existing_items_without_a_toggle_their_current_value()
     ];
     let toggles = |t: &[(&str, bool)]| t.iter().map(|(s, v)| (id(s), *v)).collect();
     for (name, change, existing, applied, (skills, rules)) in cases {
-        // The standalone `h` has every default on; give the Fleet one the same.
-        let [(_, mut standalone), (_, mut fleet)] = both();
-        fleet.harnesses.get_mut("h").unwrap().new_skills_default = true;
-        fleet.harnesses.get_mut("h").unwrap().new_rules_default = true;
-        for (which, a) in [("standalone", &mut standalone), ("fleet", &mut fleet)] {
+        // The first `h` has every default on; give the other one the same.
+        let [(_, mut on), (_, mut off)] = both();
+        off.harnesses.get_mut("h").unwrap().new_skills_default = true;
+        off.harnesses.get_mut("h").unwrap().new_rules_default = true;
+        for (which, a) in [("on", &mut on), ("off", &mut off)] {
             assert_eq!(a.apply(change, &existing).unwrap(), applied, "{name} ({which})");
             let h = &a.harnesses["h"];
             assert_eq!(h.skills, toggles(skills), "{name} ({which})");
@@ -278,8 +277,7 @@ fn a_change_of_the_wrong_shape_is_refused() {
 
 #[test]
 fn registering_a_harness_gives_it_the_entry_it_had_without_one() {
-    for (which, mut a, enabled) in [("standalone", Assignment::default(), true), ("fleet", Assignment::fleet(), false)]
-    {
+    for (which, mut a, enabled) in [("on", Assignment::default(), true), ("off", all_off(), false)] {
         assert!(a.add_harness("h"), "{which}");
         assert_eq!(a.harnesses.get("h"), Some(&HarnessAssignment::uniform(enabled)), "{which}");
         a.set_skill("h", &id("x"), !enabled);

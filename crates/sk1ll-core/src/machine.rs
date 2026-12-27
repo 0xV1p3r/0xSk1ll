@@ -477,6 +477,16 @@ pub struct MachineConfig {
     pub harnesses: BTreeMap<String, HarnessEntry>,
     #[serde(default)]
     pub notifications: Notifications,
+    #[serde(default)]
+    pub backup: Backup,
+}
+
+/// The Git backup, on this Machine.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Backup {
+    /// Push commits on their own, without `sk1ll push`.
+    pub automatic: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -717,14 +727,23 @@ impl ConfigEdit {
 impl MachineConfig {
     /// Changes the desktop notification preference, preserving the rest of the file.
     pub fn set_notifications(path: &Path, enabled: bool) -> Result<()> {
+        Self::set_flag(path, "notifications", "enabled", enabled)
+    }
+
+    /// Turns automatic backup on or off, preserving the rest of the file.
+    pub fn set_automatic_backup(path: &Path, automatic: bool) -> Result<()> {
+        Self::set_flag(path, "backup", "automatic", automatic)
+    }
+
+    fn set_flag(path: &Path, table: &str, key: &str, value: bool) -> Result<()> {
         let snapshot = Snapshot::take(path)?;
         let text = snapshot.text()?;
         Self::parse(&text, path)?;
         let mut config = ConfigDoc::parse(&text, path)?;
-        if !config.doc.contains_key("notifications") {
-            config.doc["notifications"] = toml_edit::Item::Table(toml_edit::Table::new());
+        if !config.doc.contains_key(table) {
+            config.doc[table] = toml_edit::Item::Table(toml_edit::Table::new());
         }
-        config.doc["notifications"]["enabled"] = toml_edit::value(enabled);
+        config.doc[table][key] = toml_edit::value(value);
         snapshot.replace(&config.doc.to_string())
     }
 

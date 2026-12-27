@@ -13,14 +13,11 @@ impl Daemon {
     /// The current plan; `force` plans as if overwriting. For engine
     /// operations: interrupted imports are put back first.
     pub(super) fn plan(&self, force: bool) -> Result<(Repo, Vec<Action>)> {
-        let Some(snap) = self.applied() else {
-            return Err(Error::Conflict(
-                "waiting for the server's assignment; the harnesses are left alone until it arrives".into(),
-            ));
-        };
+        let snap = self.applied();
         Self::recover_imports(self.repo_root())?;
         let repo = Repo::open(self.repo_root())?;
         Self::require_sync_ready(&repo)?;
+        self.require_reviewed_harnesses()?;
         let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
         let actions = sync::plan(&repo, &harnesses, &snap.assignment, PlanOptions { force })?;
         Ok((repo, actions))
@@ -37,11 +34,6 @@ impl Daemon {
     }
 
     pub(crate) fn preview_sync(&self, force: bool) -> Result<SyncResult> {
-        if self.view().revoked {
-            return Err(Error::Conflict(
-                "this machine was removed from the fleet; the daemon no longer manages it".into(),
-            ));
-        }
         let repo = Repo::open(self.repo_root())?;
         Self::require_sync_ready(&repo)?;
         let (harnesses, assignment) = self.preview_inputs()?;
@@ -53,6 +45,19 @@ impl Daemon {
     pub(super) fn require_sync_ready(repo: &Repo) -> Result<()> {
         if repo.pull_pending()? {
             return Err(Error::Conflict("pull pending. Finish `sk1ll pull` before syncing harnesses".into()));
+        }
+        Ok(())
+    }
+
+    /// Content that came from elsewhere is placed only once the user said
+    /// which Harnesses take it. A preview may show what that would do.
+    fn require_reviewed_harnesses(&self) -> Result<()> {
+        if plumbing::needs_harness_review(self.repo_root())? {
+            return Err(Error::Conflict(
+                "this repo came from elsewhere, and nothing goes into your harnesses before you confirm them: look at \
+                 `sk1ll harnesses`, then run `sk1ll harnesses confirm`"
+                    .into(),
+            ));
         }
         Ok(())
     }
@@ -123,15 +128,12 @@ impl Daemon {
     /// `POST /sync`: re-syncs now; `force` also overwrites what a forced plan
     /// may overwrite (hand edits inside managed blocks).
     pub(crate) fn sync(&self, eng: &mut Engine, force: bool, fingerprint: Option<&str>) -> Result<SyncResult> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         Self::require_sync_ready(&Repo::open_git_only(self.repo_root())?)?;
+        self.require_reviewed_harnesses()?;
         self.refresh_assignment()?;
-        let Some(snapshot) = self.applied() else {
-            return Err(Error::Conflict(
-                "waiting for the server's assignment; the harnesses are left alone until it arrives".into(),
-            ));
-        };
+        let snapshot = self.applied();
         let reviewed = if let Some(fingerprint) = fingerprint {
             let root = self.repo_root();
             let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict(format!("{} is not locked", root.display())))?;

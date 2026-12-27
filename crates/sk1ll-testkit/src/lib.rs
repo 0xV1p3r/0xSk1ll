@@ -18,10 +18,9 @@
 //!   Assignment, HOME), and the `sk1ll` command line for them.
 //! - [`child`]: the running test again in a child process, for crashes that
 //!   end the process ([`sk1ll_core::failpoints::Action::Exit`]).
-//! - `server` (feature `server`): a real sk1ll-server that can be stopped and
-//!   restarted on the same port.
-//! - `daemon` (feature `daemon`): a `sk1ll-daemon` process per Machine.
-//! - `eventually` (with either feature): polls until a condition holds.
+//! - `daemon` (feature `daemon`): a `sk1ll-daemon` process per Machine, and
+//!   the pretend SSH that connects them.
+//! - `eventually` (with that feature): polls until a condition holds.
 #![cfg(feature = "failpoints")]
 
 pub mod child;
@@ -32,8 +31,6 @@ mod repo;
 
 #[cfg(feature = "daemon")]
 pub mod daemon;
-#[cfg(feature = "server")]
-pub mod server;
 
 pub use home::Home;
 pub use machine::{Harness, Machine, MachineToml, presets_off};
@@ -66,7 +63,7 @@ pub fn outcome(out: std::process::Output) -> Result<String, String> {
 
 /// Polls `f` every 100 ms until it returns `Some`, for up to 30 seconds; a
 /// timeout names the condition by where `eventually` was called.
-#[cfg(feature = "server")]
+#[cfg(feature = "daemon")]
 #[track_caller]
 pub fn eventually<T, F, Fut>(mut f: F) -> impl Future<Output = T>
 where

@@ -34,8 +34,8 @@ export function RowTags({ tags, filter }: { tags: string[]; filter: (tag: string
 }
 
 /** An item's tags in its dialog. `editable`: it is still there to edit. */
-export function TagEditor({ entry, item, known, editable, standalone, disconnected, changed, filter }: {
-  entry: ContentEntry; item: string; known: string[]; editable: boolean; standalone: boolean; disconnected?: string; changed: () => void; filter: (tag: string) => void;
+export function TagEditor({ entry, item, known, editable, linked, disconnected, changed, filter }: {
+  entry: ContentEntry; item: string; known: string[]; editable: boolean; linked: boolean; disconnected?: string; changed: () => void; filter: (tag: string) => void;
 }) {
   // The Daemon's answer to an edit counts until the list is read again.
   const [edited, setEdited] = useState<{ from: string[]; tags: string[] }>();
@@ -78,7 +78,7 @@ export function TagEditor({ entry, item, known, editable, standalone, disconnect
       {suggestions.length > 0 && <div role="group" aria-label="Suggested tags" className="flex flex-wrap items-center gap-1.5">
         {suggestions.map(tag => <Button key={tag} type="button" variant="outline" size="xs" className="max-w-48" aria-label={`Add tag ${tag}`} disabled={!!disconnected} aria-disabled={blocked} onClick={() => edit([tag], [])}><span className="truncate">{tag}</span></Button>)}</div>}
       {disconnected && <p className="text-warning-foreground">{disconnected}</p>}
-      <p id="new-tag-help" className="text-muted-foreground">Tags are saved to <code className="font-mono">tags.toml</code> in this Machine's Draft.{standalone ? ' Commit saves them to the local repository.' : ' Other Machines get them after you Commit.'}</p>
+      <p id="new-tag-help" className="text-muted-foreground">Tags are saved to <code className="font-mono">tags.toml</code> in this Machine's Draft.{linked ? ' Linked Machines get them after you Commit.' : ' Commit makes them part of the Baseline.'}</p>
     </form>}
     <span role="status" className="sr-only">{done}</span>
     <ErrorNotice error={mutation.error} title="Could not change the tags" />

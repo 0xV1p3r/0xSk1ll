@@ -122,7 +122,7 @@ fn assignment_store_retries_on_a_newer_hand_edit_and_keeps_the_record_in_step() 
         let _home = m.home.enter();
         let initial = Assignment::default();
         initial.save(&cfg.assignment).unwrap();
-        let record = cfg.standalone_assignment_path();
+        let record = cfg.assignment_revision_path();
         runtime(m.home.dirs()).block_on(async {
             let first = writer(&cfg);
             let base = first.client().status().await.unwrap().assignment_revision;
@@ -158,7 +158,7 @@ fn assignment_store_retries_on_a_newer_hand_edit_and_keeps_the_record_in_step() 
             assert!(!saved.harness("other").new_skills_default, "{operation}");
             let applied = c.status().await.unwrap().assignment_revision;
             assert_eq!(applied, base + if operation == "toggle" { 2 } else { 1 }, "{operation}");
-            let snapshot = state::load_snapshot(&record, None).unwrap().unwrap();
+            let snapshot = state::load_snapshot(&record).unwrap().unwrap();
             assert_eq!((snapshot.revision, snapshot.assignment), (applied, saved), "{operation}");
         });
     }
@@ -206,7 +206,7 @@ fn take_out_only_disables_a_harness_after_a_complete_scan_and_preserves_concurre
                 let err = c.take_out_harness(&req).await.unwrap_err();
                 assert_eq!(err.status, Some(409));
                 assert!(placed(&m, "pdf").exists());
-                assert!(c.assignment("test").await.unwrap().assignment.harness("agent").new_skills_default);
+                assert!(c.assignment().await.unwrap().assignment.harness("agent").new_skills_default);
                 return;
             }
             if scenario == "first scan" {
@@ -240,7 +240,7 @@ fn take_out_only_disables_a_harness_after_a_complete_scan_and_preserves_concurre
             let applied = scenario == "clean";
             assert_eq!(result.applied, applied, "{scenario}: {result:?}");
             assert_eq!(result.errors.is_empty(), applied, "{scenario}: {result:?}");
-            assert!(!c.assignment("test").await.unwrap().assignment.harness("agent").new_skills_default);
+            assert!(!c.assignment().await.unwrap().assignment.harness("agent").new_skills_default);
             if scenario == "first scan" {
                 assert!(result.errors.iter().any(|e| e.contains("Could not list old placements")), "{result:?}");
                 assert_eq!(read(&cfg.machine_config), before);
@@ -383,283 +383,6 @@ fn a_crash_before_the_assignment_swap_keeps_the_previous_revision() {
     });
 }
 
-#[test]
-fn interrupted_join_activation_keeps_credentials_and_toggles_from_the_same_registration() {
-    use sk1ll_daemon::DaemonState;
-    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
-    use sk1ll_proto::AssignmentSnapshot;
-    use sk1ll_testkit::server::Server;
-
-    if let Some(root) = child::dir() {
-        let config = Config::from_env().unwrap();
-        let point = match std::env::var("SK1LL_PC1_JOIN_POINT").unwrap().as_str() {
-            "before rejoin persist" => Point::DaemonBeforeRejoinPersist,
-            "after rejoin snapshot" => Point::DaemonJoinAfterSnapshot,
-            "before standalone credentials" => Point::DaemonJoinBeforeCredentials,
-            other => panic!("unknown activation scenario {other}"),
-        };
-        let req: JoinApiRequest = serde_json::from_str(&read(&root.join("request.json"))).unwrap();
-        let path = if point == Point::DaemonBeforeRejoinPersist { &config.machine_config } else { &config.state };
-        child_runtime(&config).block_on(async {
-            let engine = writer(&config);
-            let _crash = exit_at(point, path);
-            let result = engine.client().join(&req).await;
-            panic!("join reached no failpoint: {result:?}");
-        });
-        unreachable!();
-    }
-
-    // Each interrupted activation gets a fresh slot and code at the server.
-    let home = sk1ll_testkit::Home::new();
-    let run = runtime(home.dirs());
-    run.block_on(async {
-        let server = Server::start().await;
-        for (index, scenario) in
-            ["before rejoin persist", "after rejoin snapshot", "before standalone credentials"].into_iter().enumerate()
-        {
-            let (m, cfg) = fixture();
-            let root = m.root();
-            let repo = m.repo.root();
-            std::fs::remove_dir_all(repo).unwrap();
-            let joined = scenario != "before standalone credentials";
-            let old = DaemonState {
-                revoked: true,
-                ..DaemonState::new("old".into(), server.url(), "old-token".into(), repo.into())
-            };
-            let snap = AssignmentSnapshot { revision: 37, ..Default::default() };
-            if joined {
-                old.save(&cfg.state).unwrap();
-                state::save_snapshot(&cfg.snapshot_path(), &snap, Some(&old.registration_key())).unwrap();
-            }
-            let req = JoinApiRequest {
-                server_url: server.url(),
-                code: server.join_code().await,
-                admin_token: None,
-                machine_id: Some(format!("next-{index}")),
-                copy_from: None,
-                repo: None,
-            };
-            write(&root.join("request.json"), &serde_json::to_string(&req).unwrap());
-            let output = replay_child(
-                "races::interrupted_join_activation_keeps_credentials_and_toggles_from_the_same_registration",
-                &m,
-                &cfg,
-            )
-            .env("SK1LL_PC1_JOIN_POINT", scenario)
-            .output()
-            .unwrap();
-            assert_eq!(output.status.code(), Some(child::CRASHED), "{scenario}: {}", sk1ll_testkit::text(&output));
-            assert_eq!(DaemonState::load(&cfg.state).unwrap(), joined.then_some(old.clone()));
-            if joined {
-                let found = state::load_snapshot(&cfg.snapshot_path(), Some(&old.registration_key())).unwrap();
-                assert_eq!(found, (index == 0).then_some(snap.clone()), "{scenario}");
-            } else {
-                assert!(cfg.snapshot_path().is_file(), "credentials are the final activation file");
-                assert!(
-                    std::fs::read_dir(cfg.state.parent().unwrap()).unwrap().any(|file| {
-                        file.unwrap().file_name().to_string_lossy().starts_with("daemon-pending-join-")
-                    })
-                );
-            }
-            let _home = m.home.enter();
-            let engine = writer(&cfg);
-            let restarted = engine.client().status().await.unwrap();
-            assert_eq!(restarted.mode, if joined { DaemonMode::Joined } else { DaemonMode::Standalone });
-            if joined {
-                assert!(restarted.revoked);
-                assert_eq!(restarted.assignment_revision, if index == 0 { snap.revision } else { 0 });
-            }
-        }
-    });
-}
-
-#[test]
-fn a_rename_answer_held_past_a_rejoin_leaves_the_next_registration_intact() {
-    use sk1ll_daemon::local_api::{HarnessRenameRequest, JoinApiRequest};
-    use sk1ll_daemon::{DaemonState, JoinOptions, join};
-    use sk1ll_testkit::server::{ADMIN, Server};
-
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let repo = m.repo.root();
-    std::fs::remove_dir_all(repo).unwrap();
-    runtime(m.home.dirs()).block_on(async {
-        let server = Server::start().await;
-        let code = server.join_code().await;
-        let (server_url, machine_id) = (server.url(), Some("test".into()));
-        let opts = JoinOptions { server_url, code, admin_token: None, machine_id, copy_from: None, repo: repo.into() };
-        join(&cfg, opts).await.unwrap();
-        let engine = writer(&cfg);
-        let c = engine.client();
-        // Connected first: a session that connects for the rename would replay it and finish it itself.
-        c.set_harness_assignment("other", false).await.unwrap();
-        let (answered, held) = tokio::sync::oneshot::channel();
-        let (release, gate) = mpsc::channel::<()>();
-        let _hold = failpoints::once_shared(Point::DaemonRenameAnswered, &cfg.machine_config, move |_| {
-            answered.send(()).unwrap();
-            // Until released, or the test fails and drops the sender.
-            let _ = gate.recv();
-        });
-        // The renamed revision's push, too, arrives only once the registration was replaced.
-        let (release_push, push_gate) = mpsc::channel::<()>();
-        let _hold_push = failpoints::once_shared(Point::DaemonServerMessage, &cfg.machine_config, move |_| {
-            let _ = push_gate.recv();
-        });
-        // The join below restarts the daemon in place: crash instead of replacing the test process.
-        let (restarting, restarted) = tokio::sync::oneshot::channel();
-        let restarting = std::sync::Mutex::new(Some(restarting));
-        let state_file = cfg.state.clone();
-        let _no_exec = failpoints::install_shared(move |point, path| {
-            if point != Point::DaemonRestart || path != state_file {
-                return Action::Continue;
-            }
-            if let Some(restarting) = restarting.lock().unwrap().take() {
-                let _ = restarting.send(());
-            }
-            Action::Crash
-        });
-        let renaming = tokio::spawn({
-            let c = c.clone();
-            let req = HarnessRenameRequest { from: "agent".into(), to: "renamed".into(), replace: false };
-            async move { c.call::<ep::RenameHarness>((), &req).await }
-        });
-        tokio::time::timeout(Duration::from_secs(30), held).await.unwrap().unwrap();
-        // With the answer held: removed from the Fleet, then joined again.
-        let removed = server.http().delete(format!("{}/api/machines/test", server.url())).bearer_auth(ADMIN);
-        removed.send().await.unwrap().error_for_status().unwrap();
-        sk1ll_testkit::eventually(|| async { c.status().await.unwrap().revoked.then_some(()) }).await;
-        let code = server.join_code().await;
-        let (server_url, machine_id) = (server.url(), Some("next".into()));
-        let req = JoinApiRequest { server_url, code, admin_token: None, machine_id, copy_from: None, repo: None };
-        let joined = c.join(&req).await.unwrap();
-        let next = DaemonState::load(&cfg.state).unwrap().unwrap();
-        assert_eq!(next.machine_id, "next");
-        let stored = || state::load_snapshot(&cfg.snapshot_path(), Some(&next.registration_key())).unwrap();
-        let snapshot = stored().unwrap();
-        assert_eq!(snapshot.revision, joined.revision);
-
-        release.send(()).unwrap();
-        release_push.send(()).unwrap();
-        let renamed = renaming.await.unwrap();
-        assert_eq!(DaemonState::load(&cfg.state).unwrap().as_ref(), Some(&next));
-        assert_eq!(stored().as_ref(), Some(&snapshot), "{renamed:?}");
-        assert_eq!(renamed.unwrap_err().status, Some(409));
-        tokio::time::timeout(Duration::from_secs(30), restarted).await.unwrap().unwrap();
-        drop(engine);
-        // The old engine's tasks let go of the machine lock as they wind down.
-        let next_engine = || async { sk1ll_daemon::local::Engine::for_tests(cfg.clone(), true, Duration::ZERO).ok() };
-        let status = sk1ll_testkit::eventually(next_engine).await.client().status().await.unwrap();
-        assert_eq!((status.machine_id.as_str(), status.revoked), ("next", false));
-        assert_eq!(status.assignment_revision, snapshot.revision);
-    });
-}
-
-#[test]
-fn a_credentials_collision_restores_the_original_and_saves_edits_to_the_replacement() {
-    use sk1ll_daemon::local_api::{DaemonMode, JoinApiRequest};
-    use sk1ll_testkit::server::Server;
-
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let repo = m.repo.root();
-    std::fs::remove_dir_all(repo).unwrap();
-    runtime(m.home.dirs()).block_on(async {
-        let server = Server::start().await;
-        let engine = writer(&cfg);
-        let c = engine.client();
-        c.init().await.unwrap();
-        let mut local = Assignment::default();
-        local.set_harness("agent", false);
-        local.save(&cfg.assignment).unwrap();
-        let assignment = read(&cfg.assignment);
-        write(&cfg.snapshot_path(), "the original snapshot");
-        let head = m.repo.head();
-        let root = m.root().to_path_buf();
-        let live = repo.to_path_buf();
-        let area = |root: &std::path::Path| {
-            std::fs::read_dir(root)
-                .unwrap()
-                .map(|e| e.unwrap().path())
-                .find(|path| path.file_name().unwrap().to_string_lossy().starts_with("sk1ll-before-join-"))
-                .unwrap()
-        };
-        let _collision = failpoints::once_shared(Point::DaemonJoinBeforeCredentials, &cfg.state, move |state| {
-            let previous = area(&root).join("repo");
-            assert!(sk1ll_core::EngineLock::try_acquire(&live).unwrap().is_none());
-            assert!(sk1ll_core::EngineLock::try_acquire(&previous).unwrap().is_none());
-            write(&live.join("notes"), "saved during activation");
-            write(&state.join("notes"), "private obstruction");
-        });
-        let request = JoinApiRequest {
-            server_url: server.url(),
-            code: server.join_code().await,
-            admin_token: None,
-            machine_id: Some("test".into()),
-            copy_from: None,
-            repo: None,
-        };
-        let error = c.join(&request).await.unwrap_err();
-        assert!(error.message.contains("Pending credentials"), "{error}");
-        assert_eq!(read(&cfg.state.join("notes")), "private obstruction");
-        assert_eq!(read(&cfg.assignment), assignment);
-        assert_eq!(read(&cfg.snapshot_path()), "the original snapshot");
-        assert_eq!(m.repo.head(), head);
-        assert!(!repo.join("notes").exists());
-        assert_eq!(read(&area(m.root()).join("unactivated-repo/notes")), "saved during activation");
-        assert!(sk1ll_core::EngineLock::try_acquire(repo).unwrap().is_none());
-        assert_eq!(c.status().await.unwrap().mode, DaemonMode::Standalone);
-    });
-}
-
-/// A joined Machine seeding a Harness it adds changes `machine.toml` only
-/// once it has installed the Server's copy itself: otherwise the sync after
-/// the change would plan with the Assignment from before it. The error says
-/// that the Server kept the copy.
-#[test]
-fn a_joined_add_waits_until_its_copy_is_installed() {
-    use sk1ll_daemon::{JoinOptions, join};
-    use sk1ll_testkit::server::{ADMIN, Server};
-
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let repo = m.repo.root();
-    std::fs::remove_dir_all(repo).unwrap();
-    runtime(m.home.dirs()).block_on(async {
-        let server = Server::start().await;
-        let code = server.join_code().await;
-        let (server_url, machine_id) = (server.url(), Some("test".into()));
-        let opts = JoinOptions { server_url, code, admin_token: None, machine_id, copy_from: None, repo: repo.into() };
-        join(&cfg, opts).await.unwrap();
-        let engine = writer(&cfg);
-        let c = engine.client();
-        c.set_harness_assignment("agent", true).await.unwrap();
-        let before = std::fs::read_to_string(&cfg.machine_config).unwrap();
-        let instance = sk1ll_core::machine::preset_instance("claude", Some("~/.claude_2")).unwrap();
-        let mut req = HarnessChangeRequest {
-            change: HarnessChange::Set { name: "claude_2".into(), harness: instance },
-            fingerprint: None,
-            copy_assignment_from: Some("agent".into()),
-        };
-        req.fingerprint = Some(c.preview_harness(&req).await.unwrap().fingerprint);
-        let snapshot = cfg.snapshot_path();
-        let _unsaved = failpoints::install_shared(move |point, path| match point == Point::DaemonSnapshotSave {
-            true if path == snapshot => Action::Fail(std::io::ErrorKind::PermissionDenied),
-            _ => Action::Continue,
-        });
-        let error = c.apply_harness(&req).await.unwrap_err();
-        assert!(
-            error.message.contains("claude_2 now has agent's Assignment, but machine.toml was not changed"),
-            "{error}"
-        );
-        assert!(error.message.contains("this Machine couldn't install that revision"), "{error}");
-        assert_eq!(std::fs::read_to_string(&cfg.machine_config).unwrap(), before);
-        assert!(!m.home.path().join(".claude_2").exists(), "nothing synced into it");
-        let stored = server.http().get(format!("{}/api/machines/test/assignment", server.url())).bearer_auth(ADMIN);
-        let stored: sk1ll_proto::AssignmentSnapshot = stored.send().await.unwrap().json().await.unwrap();
-        assert_eq!(stored.assignment.harness("claude_2"), stored.assignment.harness("agent"), "the Server kept it");
-    });
-}
-
 /// An edit saved between the check of what was reviewed and git reading the
 /// files is not committed: the commit is refused, and the edit stays Draft.
 #[test]
@@ -727,96 +450,4 @@ fn a_restore_keeps_an_edit_saved_after_its_review_was_checked() {
         c.call::<ep::AdoptDisplaced>(id, &()).await.unwrap();
         assert_eq!(read(&path), "late edit\n");
     });
-}
-
-/// A rejoin that can't store its credentials changes nothing: the daemon
-/// isn't halted, the registration it can't use leaves the Fleet, and a new
-/// code joins.
-#[test]
-fn a_rejoin_that_cannot_store_its_credentials_can_be_repeated() {
-    use sk1ll_daemon::DaemonState;
-    use sk1ll_daemon::local_api::JoinApiRequest;
-    use sk1ll_testkit::server::{ADMIN, Server};
-
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let repo = m.repo.root();
-    std::fs::remove_dir_all(repo).unwrap();
-    runtime(m.home.dirs()).block_on(async {
-        let server = Server::start().await;
-        let old = DaemonState {
-            revoked: true,
-            ..DaemonState::new("old".into(), server.url(), "old-token".into(), repo.into())
-        };
-        old.save(&cfg.state).unwrap();
-        // The join that works restarts the daemon in place: not the test process.
-        let state = cfg.state.clone();
-        let _no_exec = failpoints::install_shared(move |point, path| {
-            if point == Point::DaemonRestart && path == state { Action::Crash } else { Action::Continue }
-        });
-        let engine = writer(&cfg);
-        let c = engine.client();
-        let request = || async {
-            JoinApiRequest {
-                server_url: server.url(),
-                code: server.join_code().await,
-                admin_token: None,
-                machine_id: Some("next".into()),
-                copy_from: None,
-                repo: None,
-            }
-        };
-        let state = cfg.state.clone();
-        let full = failpoints::install_shared(move |point, path| {
-            if point == Point::DaemonJoinAfterSnapshot && path == state {
-                Action::Fail(std::io::ErrorKind::StorageFull)
-            } else {
-                Action::Continue
-            }
-        });
-        let error = c.join(&request().await).await.unwrap_err();
-        drop(full);
-        assert!(error.message.contains("join again with a new one"), "{error}");
-        assert_eq!(DaemonState::load(&cfg.state).unwrap(), Some(old));
-        assert!(c.status().await.unwrap().revoked, "as it was, not halted");
-        let fleet = server.http().get(format!("{}/api/fleet", server.url())).bearer_auth(ADMIN);
-        let fleet = fleet.send().await.unwrap().error_for_status().unwrap().text().await.unwrap();
-        assert!(!fleet.contains("\"next\""), "{fleet}");
-
-        c.join(&request().await).await.unwrap();
-        assert_eq!(DaemonState::load(&cfg.state).unwrap().unwrap().machine_id, "next");
-    });
-}
-
-/// A command whose git credentials were read before a join ended stops
-/// instead of working with them; run again, it has the new ones.
-#[test]
-fn a_command_started_during_a_join_stops_and_works_when_repeated() {
-    use sk1ll_daemon::DaemonState;
-    use sk1ll_daemon::local::Engine;
-
-    if child::dir().is_some() {
-        let config = Config::from_env().unwrap();
-        // SAFETY: only this test runs in the child, and it has started no thread.
-        unsafe { sk1ll_daemon::prepare_process(&config).unwrap() };
-        let _runtime = tokio::runtime::Runtime::new().unwrap();
-        let _entered = _runtime.enter();
-        if std::env::var_os("SK1LL_TEST_JOINED_BEFORE").is_none() {
-            let repo = config.repo.clone().unwrap();
-            DaemonState::new("test".into(), "http://127.0.0.1:1".into(), "token".into(), repo)
-                .save(&config.state)
-                .unwrap();
-            let error = Engine::start(config).err().expect("refused").to_string();
-            assert!(error.contains("run the command again"), "{error}");
-        } else {
-            Engine::start(config).unwrap();
-        }
-        return;
-    }
-    let (m, cfg) = fixture();
-    let name = "races::a_command_started_during_a_join_stops_and_works_when_repeated";
-    let first = replay_child(name, &m, &cfg).output().unwrap();
-    assert!(first.status.success(), "{}", sk1ll_testkit::text(&first));
-    let again = replay_child(name, &m, &cfg).env("SK1LL_TEST_JOINED_BEFORE", "1").output().unwrap();
-    assert!(again.status.success(), "{}", sk1ll_testkit::text(&again));
 }

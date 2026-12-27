@@ -8,18 +8,24 @@ use sk1ll_core::{Assignment, MachineConfig};
 /// How often a full reconcile runs by default (see [`Config::full_reconcile_every`]).
 pub const FULL_RECONCILE_EVERY: Duration = Duration::from_secs(600);
 
+const PEER_SOCKET: &str = "peer.sock";
+
+fn var(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
+}
+
 /// Daemon settings: where its files live and how often it does things.
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Standalone repo override (SK1LL_REPO); otherwise locate the nearest repo or ~/.local/share/sk1ll/repo.
+    /// Repo override (SK1LL_REPO); otherwise locate the nearest repo or ~/.local/share/sk1ll/repo.
     pub repo: Option<PathBuf>,
-    /// Machine id, server URL, token and repo path (`SK1LL_DAEMON_STATE`,
-    /// default `~/.config/sk1ll/daemon.json`). Mode 0600.
+    /// What the daemon remembers about the Baseline across restarts
+    /// (`SK1LL_DAEMON_STATE`, default `~/.config/sk1ll/daemon-state.json`).
+    /// Mode 0600. Other files of the daemon's are kept beside it.
     pub state: PathBuf,
     /// Harness config (`SK1LL_MACHINE_CONFIG`, default `~/.config/sk1ll/machine.toml`).
     pub machine_config: PathBuf,
-    /// Assignment cache (`SK1LL_ASSIGNMENT`, default `~/.local/state/sk1ll/assignment.json`).
-    /// Authoritative in standalone; a mirror of the server snapshot when joined.
+    /// This Machine's Assignment (`SK1LL_ASSIGNMENT`, default `~/.local/state/sk1ll/assignment.json`).
     pub assignment: PathBuf,
     /// `assignment` was chosen (`SK1LL_ASSIGNMENT`, `--assignment`), so a
     /// file at sk1ll 0.3.0's default is not this Machine's
@@ -36,41 +42,42 @@ pub struct Config {
     pub cache_dir: PathBuf,
     /// Local API socket (`SK1LL_DAEMON_SOCKET`, default
     /// `$XDG_RUNTIME_DIR/sk1ll/daemon.sock`, else `run/daemon.sock` in the
-    /// config dir). Its directory must be ours and mode 0700.
+    /// config dir). Its directory must be ours and mode 0700. Where the
+    /// daemon listens; to reach a running one, see [`Config::running_socket`].
     pub socket: PathBuf,
-    /// Fallback pull while connected (`SK1LL_PULL_INTERVAL`, default `5m`).
-    pub pull_every: Duration,
+    /// `socket` was chosen (`SK1LL_DAEMON_SOCKET`, `--daemon-socket`).
+    pub socket_chosen: bool,
     /// Quiet time before reacting to file changes (`SK1LL_DEBOUNCE`, default `300ms`).
     pub debounce: Duration,
     /// Longest a stream of file changes can postpone a sync
     /// (`SK1LL_DEBOUNCE_MAX`, default `2s`, at least `debounce`).
     pub debounce_max: Duration,
-    /// Local re-sync of the harnesses, whether or not the server is reachable
+    /// Re-sync of the harnesses
     /// (`SK1LL_RECONCILE_INTERVAL`, default `60s`).
     pub reconcile_every: Duration,
+    /// How long automatic backup waits after a push that failed, three times
+    /// as long after each further one (`SK1LL_BACKUP_RETRY`, default `10s`).
+    pub backup_retry: Duration,
+    /// How long a linked Machine that can't be reached is left alone, twice
+    /// as long after each further try up to 20 times (`SK1LL_PEER_RETRY`, default `3s`).
+    pub peer_retry: Duration,
+    /// The SSH client (`SK1LL_SSH`, default `ssh`).
+    pub ssh: PathBuf,
+    /// The Tailscale client (`SK1LL_TAILSCALE`, default `tailscale`), asked
+    /// for destinations to suggest.
+    pub tailscale: PathBuf,
     /// A reconcile that plans and rehashes everything, whatever the input
     /// fingerprint and the hash cache say, at most this long after the last
     /// one (`SK1LL_FULL_RECONCILE_INTERVAL`, default `10m`): what metadata
     /// misses is noticed by then, give or take one `reconcile_every`.
     pub full_reconcile_every: Duration,
-    /// After the server has rejected the token this long, `/status` says the
-    /// machine was probably removed (`SK1LL_AUTH_WARN_AFTER`, default `24h`).
-    /// It is never revoked automatically.
-    pub auth_warn_after: Duration,
-    /// How often the daemon pings the server; three unanswered pings end the
-    /// connection (`SK1LL_PING_INTERVAL`, default `30s`).
-    pub ping_every: Duration,
-    /// First reconnect delay; doubles up to `reconnect_max` (jittered).
-    pub reconnect_min: Duration,
-    /// `SK1LL_RECONNECT_MAX`, default `60s`.
-    pub reconnect_max: Duration,
 }
 
 impl Config {
     /// Defaults from the platform's config, cache and runtime directories.
     pub fn new() -> anyhow::Result<Self> {
         Ok(Self::with_paths(
-            config_dir()?.join("daemon.json"),
+            config_dir()?.join("daemon-state.json"),
             MachineConfig::default_path()?,
             Assignment::default_path()?,
             sk1ll_core::paths::state_dir()?,
@@ -96,22 +103,21 @@ impl Config {
             state_dir,
             cache_dir,
             socket,
-            pull_every: Duration::from_secs(300),
+            socket_chosen: false,
             debounce: Duration::from_millis(300),
             debounce_max: Duration::from_secs(2),
             reconcile_every: Duration::from_secs(60),
             full_reconcile_every: FULL_RECONCILE_EVERY,
-            auth_warn_after: Duration::from_secs(24 * 3600),
-            ping_every: Duration::from_secs(30),
-            reconnect_min: Duration::from_millis(500),
-            reconnect_max: Duration::from_secs(60),
+            backup_retry: Duration::from_secs(10),
+            peer_retry: Duration::from_secs(3),
+            ssh: "ssh".into(),
+            tailscale: "tailscale".into(),
         }
     }
 
-    /// [`Config::new`] adjusted by `SK1LL_*` environment variables.
-    pub fn from_env() -> anyhow::Result<Self> {
+    /// [`Config::new`] with the paths `SK1LL_*` environment variables choose.
+    pub(crate) fn paths_from_env() -> anyhow::Result<Self> {
         let mut cfg = Self::new()?;
-        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
         if let Some(v) = var("SK1LL_REPO") {
             cfg.repo = Some(v.into());
         }
@@ -133,22 +139,32 @@ impl Config {
         }
         if let Some(v) = var("SK1LL_DAEMON_SOCKET") {
             cfg.socket = v.into();
+            cfg.socket_chosen = true;
         }
+        Ok(cfg)
+    }
+
+    /// [`Config::new`] adjusted by `SK1LL_*` environment variables.
+    pub fn from_env() -> anyhow::Result<Self> {
+        let mut cfg = Self::paths_from_env()?;
         let dur = |k: &str, d: &mut Duration| -> anyhow::Result<()> {
             if let Some(v) = var(k) {
                 *d = parse_duration(&v).with_context(|| format!("{k}: `{v}`"))?;
             }
             Ok(())
         };
-        dur("SK1LL_PULL_INTERVAL", &mut cfg.pull_every)?;
         dur("SK1LL_DEBOUNCE", &mut cfg.debounce)?;
         dur("SK1LL_DEBOUNCE_MAX", &mut cfg.debounce_max)?;
         dur("SK1LL_RECONCILE_INTERVAL", &mut cfg.reconcile_every)?;
         dur("SK1LL_FULL_RECONCILE_INTERVAL", &mut cfg.full_reconcile_every)?;
-        dur("SK1LL_AUTH_WARN_AFTER", &mut cfg.auth_warn_after)?;
-        dur("SK1LL_PING_INTERVAL", &mut cfg.ping_every)?;
-        dur("SK1LL_RECONNECT_MAX", &mut cfg.reconnect_max)?;
-        cfg.reconnect_min = cfg.reconnect_min.min(cfg.reconnect_max);
+        dur("SK1LL_BACKUP_RETRY", &mut cfg.backup_retry)?;
+        dur("SK1LL_PEER_RETRY", &mut cfg.peer_retry)?;
+        if let Some(v) = var("SK1LL_SSH") {
+            cfg.ssh = v.into();
+        }
+        if let Some(v) = var("SK1LL_TAILSCALE") {
+            cfg.tailscale = v.into();
+        }
         cfg.debounce_max = cfg.debounce_max.max(cfg.debounce);
         Ok(cfg)
     }
@@ -160,15 +176,50 @@ impl Config {
         (!self.assignment_chosen && self.assignment == default).then(|| self.cache_dir.join(ASSIGNMENT_FILE))
     }
 
-    /// The assignment snapshot the daemon applies (revision and content in
-    /// one file), next to the state file.
-    pub fn snapshot_path(&self) -> PathBuf {
-        self.state.with_file_name("daemon-assignment.json")
+    /// The Assignment's revision, next to the state file.
+    pub fn assignment_revision_path(&self) -> PathBuf {
+        self.state.with_file_name("assignment-revision.json")
     }
 
-    /// A standalone Machine's Assignment revision, next to the state file.
-    pub fn standalone_assignment_path(&self) -> PathBuf {
-        self.state.with_file_name("standalone-assignment.json")
+    /// This Machine's identity towards others, next to the state file.
+    pub fn identity_path(&self) -> PathBuf {
+        self.state.with_file_name("machine-identity.json")
+    }
+
+    /// The Machines linked to this one, next to the state file.
+    pub fn peers_path(&self) -> PathBuf {
+        self.state.with_file_name("peers.json")
+    }
+
+    /// Where a linked Machine's sessions come in, next to the local API's socket.
+    pub fn peer_socket(&self) -> PathBuf {
+        self.socket.with_file_name(PEER_SOCKET)
+    }
+
+    /// Where the running daemon notes [`Config::socket`], next to the state file.
+    pub fn socket_note_path(&self) -> PathBuf {
+        self.state.with_file_name("daemon-socket")
+    }
+
+    /// The socket this Machine's running daemon listens on. A daemon started
+    /// by systemd and a command run over SSH can have different defaults:
+    /// only some logins get an `XDG_RUNTIME_DIR`. So the one the daemon
+    /// noted counts, if a daemon answers there, unless one was chosen.
+    pub fn running_socket(&self) -> PathBuf {
+        use std::os::unix::ffi::OsStringExt;
+        if self.socket_chosen {
+            return self.socket.clone();
+        }
+        std::fs::read(self.socket_note_path())
+            .ok()
+            .map(|noted| PathBuf::from(std::ffi::OsString::from_vec(noted)))
+            .filter(|noted| std::os::unix::net::UnixStream::connect(noted).is_ok())
+            .unwrap_or_else(|| self.socket.clone())
+    }
+
+    /// [`Config::peer_socket`] of the running daemon.
+    pub fn running_peer_socket(&self) -> PathBuf {
+        self.running_socket().with_file_name(PEER_SOCKET)
     }
 
     /// The notifications already shown, next to the state file.
@@ -187,10 +238,11 @@ impl Config {
             self.state.clone(),
             self.machine_config.clone(),
             self.assignment.clone(),
-            self.snapshot_path(),
-            self.standalone_assignment_path(),
-            crate::state::standalone_record_path(&self.state),
+            self.assignment_revision_path(),
             self.notifications_path(),
+            self.identity_path(),
+            self.peers_path(),
+            self.socket_note_path(),
         ]
     }
 
@@ -231,7 +283,7 @@ pub fn parse_duration(s: &str) -> anyhow::Result<Duration> {
     Ok(d)
 }
 
-/// Selects the same standalone repo for the CLI and daemon. An explicit path
+/// Selects the same repo for the CLI and daemon. An explicit path
 /// wins, then SK1LL_REPO, then the nearest skills repo or ~/.local/share/sk1ll/repo.
 pub fn locate_repo(explicit: Option<&std::path::Path>, git_only: bool) -> anyhow::Result<PathBuf> {
     let env = std::env::var_os("SK1LL_REPO").filter(|v| !v.is_empty()).map(PathBuf::from);

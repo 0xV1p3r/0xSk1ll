@@ -221,7 +221,7 @@ pub fn focus<R: Runtime>(app: &AppHandle<R>, args: &[String]) {
 }
 
 /// The D-Bus name that finds the running app. One app per Daemon socket, not per login
-/// session: the apps of two dev Fleets, or of another `XDG_RUNTIME_DIR`, run side by side.
+/// session: the apps of the two dev Machines, or of another `XDG_RUNTIME_DIR`, run side by side.
 pub fn instance_id(identifier: &str, socket: &Path) -> String {
     let hash = Sha256::digest(socket.as_os_str().as_encoded_bytes());
     let key: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();

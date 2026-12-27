@@ -6,10 +6,10 @@ use std::{fs, path::Path};
 
 use common::{command, command_at_defaults, failure, item_id, path, run, with_harnesses, with_pdf};
 
-/// A machine-local `assign` echoes each toggle as a fleet one does and says
+/// `assign` echoes each toggle and says
 /// when it changed nothing; new defaults leave existing items as they are.
 #[test]
-fn standalone_assign_echoes_toggles_and_defaults_preserve_existing_items() {
+fn assign_echoes_toggles_and_defaults_preserve_existing_items() {
     let repo = with_pdf();
     repo.repo.write("instructions/git.md", "Git.");
     let default = run(&repo, &["assign", "h", "--default-rules", "off"]).unwrap();
@@ -23,7 +23,7 @@ fn standalone_assign_echoes_toggles_and_defaults_preserve_existing_items() {
     assert!(!a.harness("h").new_skills_default && !a.harness("h").new_rules_default);
 
     let off = run(&repo, &["assign", "h", "skill", "pdf", "off"]).unwrap();
-    assert!(off.starts_with("h: skill pdf off\nlocal assignment of test is now revision "), "{off}");
+    assert!(off.starts_with("h: skill pdf off\nassignment of test is now revision "), "{off}");
     let again = run(&repo, &["assign", "h", "skill", "pdf", "off"]).unwrap();
     assert!(again.contains("h: skill pdf off (already)") && again.contains("unchanged at revision"), "{again}");
     run(&repo, &["assign", "h", "skill", "pdf", "off", "--default-skills", "on"]).unwrap();
@@ -568,7 +568,7 @@ fn adopt_updates_a_renamed_skill_instead_of_recreating_the_old_name() {
 }
 
 /// `commit` without items says how to name them or commit them all, and
-/// `--all` commits every draft item. Without an `origin` there is nowhere
+/// `--all` commits every draft item. Without a backup there is nowhere
 /// to push to, and it says nothing of it.
 #[test]
 fn commit_names_its_items_or_takes_them_all() {
@@ -579,7 +579,7 @@ fn commit_names_its_items_or_takes_them_all() {
     assert!(run(&repo, &["commit", "pdf", "--all"]).is_err());
     let out = run(&repo, &["commit", "--all"]).unwrap();
     assert!(out.starts_with("committed ") && out.contains("skill:pdf") && out.contains("rule:git"), "{out}");
-    assert!(!out.contains("push") && !out.contains("fleet"), "{out}");
+    assert!(!out.contains("push") && !out.contains("backup"), "{out}");
     assert_eq!(run(&repo, &["draft"]).unwrap(), "no draft: on the baseline\n");
     assert!(run(&repo, &["commit", "--all"]).unwrap().contains("no draft to commit"));
 }
@@ -705,16 +705,9 @@ fn harness_rename_moves_toggles_and_a_recreated_item_starts_from_the_default() {
 }
 
 #[test]
-fn rename_requires_readable_membership_and_protects_destination_assignment() {
+fn rename_protects_an_assignment_left_under_the_new_name() {
     let fixture = with_harnesses();
     let config = std::fs::read(fixture.machine_toml()).unwrap();
-    write(&fixture.daemon_state(), "{broken");
-    let failed = failure(command(&fixture, &["harnesses", "rename", "a", "new-a"]).output().unwrap());
-    assert!(failed.contains("parsing") && failed.contains("daemon.json"), "{failed}");
-    assert_eq!(std::fs::read(fixture.machine_toml()).unwrap(), config);
-    assert!(!fixture.assignment().exists());
-
-    std::fs::remove_file(fixture.daemon_state()).unwrap();
     let mut assignment = sk1ll_core::Assignment::default();
     assignment.set_harness("a", true);
     assignment.set_harness("new-a", false);
@@ -995,7 +988,8 @@ fn argument_errors_and_help_have_stable_exit_codes() {
         (&["update", "--dry-run"][..], "<NAME>"),
         (&["update", "pdf", "--dry-run", "--force"], "cannot be used with"),
         (&["list", "--json", "--unmanaged"], "cannot be used with"),
-        (&["fleet", "invite", "--scope", "admin"], "invalid value"),
+        (&["backup", "auto", "maybe"], "invalid value"),
+        (&["assign", "h", "--from", "laptop"], "--copy-from"),
     ] {
         let output = command(&machine, args).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{}", text(&output));
@@ -1009,9 +1003,8 @@ fn argument_errors_and_help_have_stable_exit_codes() {
     assert!(help.contains("<ID>") && help.contains("sk1ll recover list"), "{help}");
     assert!(run(&machine, &["recover", "--help"]).unwrap().contains("Delete an entry"));
     let script = run(&machine, &["completions", "bash"]).unwrap();
-    assert!(script.contains("prune-orphans"));
-    for name in ["invite", "remove", "orphans", "log", "undo"] {
-        assert!(script.contains(&format!("__fleet__subcmd__{name}")), "{name} missing from Bash completions");
+    for name in ["add", "accept", "remove", "allow"] {
+        assert!(script.contains(&format!("__peer__subcmd__{name}")), "{name} missing from Bash completions");
     }
 }
 

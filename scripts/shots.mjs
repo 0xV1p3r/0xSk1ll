@@ -23,10 +23,32 @@ const states = {
     { at: "[role=dialog] button", text: "Add tag", click: true }, { at: "#new-tag", type: "w" }] },
   "library-line": { scenario: "default", steps: [
     { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "SKILL.md:12", click: true }] },
+  "assignment": { scenario: "default", steps: [{ at: "nav button", text: "Assignment", click: true }] },
+  "machines": { scenario: "request", steps: [{ at: "nav button", text: "Machines", click: true }] },
+  "machines-problems": { scenario: "unlinked", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Check the connection to homelab at dev@homelab"]', click: true }] },
+  "machines-destinations": { scenario: "default", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of laptop"]', click: true }] },
+  "machines-over": { scenario: "unlinked", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of tablet"]', click: true }] },
+  "connect": { scenario: "alone", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
+    { at: "#peer-destination", type: "me@desktop" }, { at: "[role=dialog] button", text: "Find Machine", click: true }] },
+  "connect-trust": { scenario: "alone", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
+    { at: 'button[aria-label="Use nas"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true }] },
+  "connect-key": { scenario: "alone", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
+    { at: 'button[aria-label="Use attic"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true },
+    { at: "[role=dialog] button", text: "Set up a dedicated key", click: true }, { at: "[role=dialog] button", text: "Add it by hand" }] },
+  "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review both sides", click: true }] },
+  "settings": { scenario: "default", steps: [{ at: "nav button", text: "Settings", click: true }] },
+  "draft": { scenario: "default", steps: [{ at: "nav button", text: "Draft", click: true }] },
+  "clone": { scenario: "first-run", steps: [
+    { at: "input[value=clone]", click: true }, { at: "button", text: "Continue", click: true }] },
 };
 const scenarios = args.length ? args : [
-  "default", "empty", "self", "awaiting", "auth", "revoked", "unreachable",
-  "standalone", "standalone-first-run", "standalone-origin", ...Object.keys(states),
+  "default", "empty", "alone", "backup", "first-run", "review", "request", "diverged", "unreachable", ...Object.keys(states),
 ];
 const chrome = process.env.CHROME_PATH ?? "google-chrome";
 mkdirSync(out, { recursive: true });
@@ -100,7 +122,7 @@ async function shoot(url, pref, file, steps = []) {
           const { exceptionDetails } = await send("Runtime.evaluate", { expression: `(${(({ at, text, click, pick }) => {
             const target = [...document.querySelectorAll(at)].find((el) => !text || el.textContent.includes(text));
             if (!target) throw new Error(`nothing matches ${at} ${text ?? ""}`);
-            if (click) target.click(); else target.focus();
+            target.scrollIntoView({ block: "nearest" }); if (click) target.click(); else target.focus();
             if (pick !== undefined) { target.value = pick; target.dispatchEvent(new Event("change", { bubbles: true })); }
           }).toString()})(${JSON.stringify(step)})` });
           if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text);

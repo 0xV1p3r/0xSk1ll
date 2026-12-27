@@ -3,7 +3,7 @@ use anyhow::{Result, bail};
 use sk1ll_core::ItemRef;
 use sk1ll_daemon::local_api::{EditTags, endpoints as ep};
 
-use crate::fleet::Session;
+use crate::session::Session;
 use crate::{answer, terminal_text};
 
 #[derive(clap::Args)]

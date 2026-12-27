@@ -4,7 +4,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('resolves a Harness conflict from the Library banner and discards recovered content only after confirming', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/library' });
+  const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   expect((await screen.findByText('code-review', { selector: 'code' })).parentElement?.textContent).toBe('Conflict in code-review');
   // The unchanged recovered copy needs no one, so the badge counts only the Harness conflict.
@@ -63,7 +63,7 @@ it('resolves a Harness conflict from the Library banner and discards recovered c
 });
 
 it('asks for another look when the diff changes under an open dialog, which another resolved conflict leaves open', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.conflicts.unshift({ ...daemon.conflicts[0], name: 'deploy', items: ['skill:deploy'] });
   } });
   await heading('Conflicts');
@@ -83,7 +83,7 @@ it('asks for another look when the diff changes under an open dialog, which anot
 });
 
 it('keeps diffs closed when four or more entries need review, loading each on demand', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.conflicts.push(...['pdf', 'deploy'].map(name => ({ ...daemon.conflicts[0], name, items: [`skill:${name}`], detected_at: null })));
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'scratch' });
   } });
@@ -99,7 +99,7 @@ it('keeps diffs closed when four or more entries need review, loading each on de
 });
 
 it('marks recovered content changed or unchanged and offers Adopt only where it can go', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'linked', reason: null, changed: true, adoptable: false, state: 'changed' });
   } });
   await heading('Conflicts');
@@ -121,7 +121,7 @@ it('marks recovered content changed or unchanged and offers Adopt only where it 
 });
 
 it('discards all the recovered content that was listed, and nothing that arrived since', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'mine', reason: null, changed: true, state: 'changed' });
   } });
   await heading('Conflicts');
@@ -140,7 +140,7 @@ it('discards all the recovered content that was listed, and nothing that arrived
 });
 
 it('labels an edit the user overwrote apart from content that needs them, and keeps it adoptable', async () => {
-  const { daemon, user } = launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-3', name: 'AGENTS.md', reason: null, changed: true, overwritten: true, state: 'overwritten' });
   } });
   await heading('Conflicts');
@@ -153,7 +153,7 @@ it('labels an edit the user overwrote apart from content that needs them, and ke
 });
 
 it('reads changed recovered content from a Daemon older than its state', async () => {
-  launch('fleet', { hash: '#/conflicts', setup: daemon => {
+  launch('linked', { hash: '#/conflicts', setup: daemon => {
     daemon.recovered.push({ ...daemon.recovered[0], id: 'd-4', name: 'legacy', reason: null, changed: true, overwritten: undefined, state: undefined });
   } });
   await heading('Conflicts');

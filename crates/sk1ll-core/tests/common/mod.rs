@@ -1,5 +1,5 @@
 //! Fixtures shared by core's integration tests: an isolated scratch
-//! directory ([`Scratch`]), two clones of one origin ([`Fleet`]), and what a
+//! directory ([`Scratch`]), two clones of one origin ([`Clones`]), and what a
 //! pull could disturb ([`snapshot`]).
 #![allow(dead_code, unused_imports)]
 
@@ -64,7 +64,7 @@ pub fn commit_all(dir: &Path, message: &str) {
 /// `pdf` (`SKILL.md`, `ref.md`), import `web`, rules `git` and `style`, an
 /// empty manifest and lockfile. Core's git and state are isolated to the
 /// fixture's HOME on this thread while it lives.
-pub struct Fleet {
+pub struct Clones {
     pub tmp: tempfile::TempDir,
     pub origin: PathBuf,
     pub a: PathBuf,
@@ -76,7 +76,7 @@ pub struct Fleet {
 pub const SEED_PDF: &str = "---\nname: pdf\n---\nPDFs.\n";
 pub const SEED_GIT: &str = "Use Conventional Commits.\n";
 
-impl Fleet {
+impl Clones {
     pub fn new() -> Self {
         let home = Home::new();
         let entered: Box<dyn std::fmt::Debug> = Box::new(home.enter());
@@ -139,7 +139,7 @@ impl Fleet {
     }
 }
 
-/// See [`Fleet::copy_b`].
+/// See [`Clones::copy_b`].
 pub struct Copy {
     _dir: tempfile::TempDir,
     pub b: PathBuf,

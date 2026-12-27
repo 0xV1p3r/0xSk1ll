@@ -1,16 +1,14 @@
-import type { Assignment, StatusView, CachedAssignmentSnapshot as AssignmentSnapshot, HarnessAssignment, ItemId, ItemRef, ItemView, MachineReport, MachineRow, MachineStatus, PullResult, PushResult, ToggleChange } from './types';
+import type { Assignment, StatusView, CachedAssignmentSnapshot, HarnessAssignment, ItemId, ItemRef, ItemView, MachineReport, MachineStatus, PullResult, PushResult, ToggleChange } from './types';
 
-export const needsAttention = (machine: MachineRow) => ['offline', 'blocked', 'conflict'].includes(machine.status);
-export const statusOrder: MachineStatus[] = ['offline', 'blocked', 'conflict', 'behind', 'drafting', 'in_sync'];
 export const statusLabels: Record<MachineStatus, string> = {
-  offline: 'Offline', blocked: 'Blocked', conflict: 'Conflict', behind: 'Behind', drafting: 'Drafting', in_sync: 'In sync',
+  blocked: 'Blocked', diverged: 'Diverged', conflict: 'Conflict', behind: 'Behind', drafting: 'Drafting', in_sync: 'In sync',
 };
-// Badge tones; keep in step with the status bar colours in Fleet.
-export const statusTone: Record<MachineStatus, 'secondary' | 'destructive' | 'warning' | 'info' | 'success' | 'drafting'> = {
-  offline: 'secondary', blocked: 'destructive', conflict: 'warning', behind: 'info', drafting: 'drafting', in_sync: 'success',
+export const statusTone: Record<MachineStatus, 'destructive' | 'warning' | 'info' | 'success' | 'drafting'> = {
+  blocked: 'destructive', diverged: 'warning', conflict: 'warning', behind: 'info', drafting: 'drafting', in_sync: 'success',
 };
 export const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 export function pullToast(result: PullResult) {
+  if (result.state === 'diverged') return { title: 'Nothing was pulled', description: 'The backup and this Machine each have commits the other lacks. Review both and integrate them.' };
   if (result.state !== 'blocked') return { title: result.state === 'up_to_date' ? 'Baseline is up to date' : 'Pull complete' };
   const description = result.items.length ? `The new Baseline also changes ${itemNames(result.items)} in this Machine's Draft.`
     : result.pending ? 'An interrupted pull still needs to finish.' : "The new Baseline clashes with this Machine's Draft.";
@@ -20,12 +18,10 @@ export function pullToast(result: PullResult) {
 export const pushToast = (result: PushResult) => ({ title: result.pushed ? 'Push complete' : 'Nothing to push' });
 // Shared vocabulary so every screen names the same things the same way.
 export const terms = { explicit: 'Explicit', inherited: 'Inherited', inheritedLong: 'Inherited from the Harness default', search: 'Search Skills and Rules' } as const;
-export function headline(offline: boolean, report: MachineReport | null, baseline: string | null): MachineStatus {
-  if (offline) return 'offline';
-  if (report?.blocked) return 'blocked';
-  if (report?.conflicts.length) return 'conflict';
-  if (report?.behind || (baseline !== null && report?.baseline !== baseline)) return 'behind';
-  return report?.drafts.length ? 'drafting' : 'in_sync';
+// The most severe status a report has, as the Daemon's `headline`.
+export function headline(report: MachineReport): MachineStatus {
+  return report.blocked || report.pull_pending ? 'blocked' : report.diverged ? 'diverged' : report.conflicts.length ? 'conflict' : report.behind ? 'behind'
+    : report.drafts.length ? 'drafting' : 'in_sync';
 }
 // A Harness's entry, or what it has without one (as the Daemon's `Assignment::harness`).
 export function harnessOf(assignment: Assignment, harness: string): HarnessAssignment {
@@ -40,13 +36,6 @@ export function splitItem(item: ItemRef): { kind: string; name: string } {
 }
 // Item IDs as people read them: `skill:pdf` → `pdf`. Commands keep the full ID.
 export const itemNames = (items: ItemRef[]) => items.map(item => splitItem(item).name).join(', ');
-// Mirrors the Daemon's warning: plain HTTP sends the Machine token in clear text, except to this computer.
-export function insecureHttp(server: string): boolean {
-  let url: URL;
-  try { url = new URL(server.trim()); } catch { return false; }
-  const host = url.hostname.replace(/^\[|\]$/g, '');
-  return url.protocol === 'http:' && !(host.toLowerCase() === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host));
-}
 export function cellState(assignment: Assignment, harness: string, item: ItemRef, id: ItemId | null | undefined) {
   const h = harnessOf(assignment, harness);
   const { kind } = splitItem(item);
@@ -57,7 +46,7 @@ export function cellState(assignment: Assignment, harness: string, item: ItemRef
 export function applyToggle(assignment: Assignment, change: ToggleChange): Assignment {
   const next = structuredClone(assignment);
   const h = next.harnesses[change.harness] ??= uniformHarness(next.new_harnesses_default);
-  // Default changes are rendered only after the Server materializes existing items.
+  // Default changes are rendered only after the Daemon materializes existing items.
   if ((change.kind === 'skill' || change.kind === 'rule') && change.item_id !== undefined) {
     const map = change.kind === 'skill' ? h.skills : h.rules;
     if (change.enabled === null) delete map[change.item_id];
@@ -70,29 +59,15 @@ export const time = (seconds: number | null) => seconds === null ? 'Never' : new
 
 // Machine ids are data: `constructor` or `__proto__` must not read or write the object's prototype.
 export const own = <T,>(record: Record<string, T>, key: string): T | undefined => Object.hasOwn(record, key) ? record[key] : undefined;
-// Standalone has no registration.
-export const registrationOf = (machine: Pick<MachineRow, 'registration'>) => machine.registration ?? null;
-// A snapshot with when its request was sent and answered, on one counter shared by every load and write.
-export type StampedSnapshot = AssignmentSnapshot & { sent?: number; received?: number };
-let clock = 0;
-export async function stamped<T extends AssignmentSnapshot>(request: () => Promise<T>): Promise<T & { sent: number; received: number }> {
-  const sent = ++clock, value = await request();
-  return { ...value, sent, received: ++clock };
-}
-// A cached snapshot stays only when its request overlapped the incoming one and it saw a later revision; a request
-// sent after the cached one was answered is fresher whatever its revision (a re-registered Machine starts over).
-const keeps = (cached: StampedSnapshot, incoming: StampedSnapshot) => cached.revision > incoming.revision
-  && !(incoming.sent !== undefined && cached.received !== undefined && incoming.sent > cached.received);
-export function mergeAssignments<S extends StampedSnapshot>(current: Record<string, S>, incoming: Record<string, S>): Record<string, S> {
-  const next = new Map(Object.entries(incoming));
-  for (const [machine, snapshot] of Object.entries(current)) {
-    const fresh = next.get(machine);
-    if (!fresh || keeps(snapshot, fresh)) next.set(machine, snapshot);
-  }
-  return Object.fromEntries(next);
+// Every Machine's Assignment as shown, by the Machine's key (see `Member`). A reply that crossed a write is older: the higher revision stays.
+export function mergeAssignments<S extends CachedAssignmentSnapshot>(current: Record<string, S>, incoming: Record<string, S>): Record<string, S> {
+  return Object.fromEntries(Object.entries(incoming).map(([machine, snapshot]) => {
+    const cached = own(current, machine);
+    return [machine, cached && cached.revision > snapshot.revision ? cached : snapshot];
+  }));
 }
 export function itemStateLabel(item: Pick<ItemView, 'in_baseline' | 'unpushed'>): string | undefined {
-  return item.unpushed ? 'Unpushed' : !item.in_baseline ? 'Draft only' : undefined;
+  return item.unpushed ? 'Not backed up' : !item.in_baseline ? 'Draft only' : undefined;
 }
 const searchable = (text: string) => text.toLowerCase().replace(/[\s_-]+/g, ' ').trim();
 const matchTier = (text: string, query: string) => text === query ? 4 : text.startsWith(query) ? 3
@@ -142,24 +117,8 @@ export function releaseOrder(a: string | null | undefined, b: string | null | un
 }
 // The release part of a version, without the Daemon's `(commit)`.
 export const releaseOf = (value: string | null | undefined) => /^\S+/.exec(value?.trim() ?? '')?.[0] ?? '';
-export type VersionNotice =
-  | { kind: 'server-incompatible' | 'app-incompatible'; server: string | null }
-  | { kind: 'incompatible' }
-  | { kind: 'server-older'; server: string; machine: string }
-  | { kind: 'daemon-older'; daemon: string; app: string };
-// What the header warns about versions: a Server this Machine can't talk to (and which side is older),
-// a compatible but older Server, and a Daemon older than this app (an update not yet restarted into).
-export function versionNotices(status: Pick<StatusView, 'connection' | 'version' | 'protocol' | 'server'>, app: string): VersionNotice[] {
-  const notices: VersionNotice[] = [];
+// Set when the Daemon is older than this app: an update it wasn't restarted into yet.
+export function olderDaemon(status: Pick<StatusView, 'version'>, app: string): string | null {
   const daemon = releaseOf(status.version);
-  const server = status.server?.version ?? null;
-  const theirs = status.server?.protocol ?? null;
-  if (status.connection === 'incompatible') {
-    if (theirs === null || status.protocol === undefined) notices.push({ kind: 'incompatible' });
-    else notices.push({ kind: theirs < status.protocol ? 'server-incompatible' : 'app-incompatible', server });
-  } else if (server && (releaseOrder(server, daemon) ?? 0) < 0) {
-    notices.push({ kind: 'server-older', server, machine: daemon });
-  }
-  if ((releaseOrder(daemon, app) ?? 0) < 0) notices.push({ kind: 'daemon-older', daemon, app });
-  return notices;
+  return (releaseOrder(daemon, app) ?? 0) < 0 ? daemon : null;
 }

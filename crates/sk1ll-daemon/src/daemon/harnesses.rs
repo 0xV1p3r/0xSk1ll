@@ -17,12 +17,19 @@ use crate::local_api::{
 
 impl Daemon {
     /// A reader: no engine mutex.
+    /// First-run setup: there is no repo yet, or it came from elsewhere and
+    /// the user has yet to confirm its Harnesses, so nothing is placed.
+    fn in_setup(&self) -> bool {
+        let root = self.repo_root();
+        !root.join(".git").exists() || sk1ll_core::git::plumbing::needs_harness_review(root).unwrap_or(false)
+    }
+
     /// Every harness first-run setup can switch on or off.
     /// During first-run setup, opt-in presets found here read as on: setup
     /// takes them up when it ends (see [`MachineConfig::setup_choices`]).
     /// Writes nothing.
     pub(crate) fn setup_harnesses(&self) -> Result<Vec<HarnessChoice>> {
-        if self.is_standalone() && !self.repo_root().join(".git").exists() {
+        if self.in_setup() {
             return Ok(MachineConfig::setup_choices(&self.cfg.machine_config, self.repo_root())?);
         }
         Ok(MachineConfig::load(&self.cfg.machine_config)?.choices())
@@ -30,9 +37,9 @@ impl Daemon {
 
     /// Only before setup ends, when sync hasn't placed anything yet. Later,
     /// [`Daemon::apply_harness`] shows and handles what a change leaves
-    /// behind. Takes the engine so it can't race Init or a join.
+    /// behind. Takes the engine so it can't race Init.
     pub(crate) fn set_setup_harness(&self, _eng: &mut Engine, name: &str, enabled: bool) -> Result<Vec<HarnessChoice>> {
-        if !self.is_standalone() || self.repo_root().join(".git").exists() {
+        if !self.in_setup() {
             return Err(Error::Conflict(format!(
                 "harnesses can be chosen here only during first-run setup; use POST /harnesses/apply \
                  (Settings or `sk1ll harnesses`), or edit {}",
@@ -63,14 +70,14 @@ impl Daemon {
         _eng: &mut Engine,
         req: AdoptCandidatesRequest,
     ) -> Result<Vec<AdoptedCandidate>> {
-        if !self.is_standalone() || self.repo_root().join(".git").exists() {
+        if !self.in_setup() {
             return Err(Error::Conflict(format!(
                 "config directories are added here only during first-run setup; use POST /harnesses/apply \
                  (Settings or `sk1ll harnesses enable`), or edit {}",
                 self.cfg.machine_config.display()
             )));
         }
-        if RenameIntent::exists(&self.cfg.state_dir, &self.cfg.machine_config)? {
+        if RenameIntent::load(&self.cfg.state_dir, &self.cfg.machine_config)?.is_some() {
             return Err(Error::Conflict(
                 "finish the pending Harness rename first: no config directory was added while it would change \
                  machine.toml under it"
@@ -173,15 +180,12 @@ impl Daemon {
     /// [`HarnessChangeRequest::copy_assignment_from`]).
     pub(crate) fn preview_harness(&self, change: &HarnessChange, copy_from: Option<&str>) -> Result<HarnessPreview> {
         let repo = Repo::open(self.repo_root())?;
-        let snapshot = self.applied();
-        let mut assignment = snapshot.as_ref().map(|s| s.assignment.clone());
+        let mut assignment = self.applied().assignment.clone();
         if let Some(from) = copy_from {
             self.check_copy(change, from)?;
-            if let Some(a) = &mut assignment {
-                a.copy_harness(from, change.name());
-            }
+            assignment.copy_harness(from, change.name());
         }
-        let plan = harness_change::plan(&repo, &self.cfg.machine_config, change, assignment.as_ref())?;
+        let plan = harness_change::plan(&repo, &self.cfg.machine_config, change, &assignment)?;
         Ok(HarnessPreview {
             fingerprint: plan.fingerprint,
             path: self.cfg.machine_config.clone(),
@@ -191,15 +195,13 @@ impl Daemon {
             placed: plan.placed.iter().map(placement_view).collect(),
             warnings: plan.warnings,
             sync: plan.sync.iter().map(placement_view).collect(),
-            awaiting_assignment: snapshot.is_none(),
         })
     }
 
     /// Changes `machine.toml` and syncs; what sk1ll placed where the change
-    /// stops syncing stays. A joined machine reports its new set of
-    /// harnesses to the server with the next status.
+    /// stops syncing stays.
     pub(crate) fn apply_harness(&self, eng: &mut Engine, req: HarnessChangeRequest) -> Result<HarnessApplied> {
-        self.ensure_managed()?;
+        self.require_repo()?;
         self.lock_repo(eng)?;
         let repo = Repo::open(self.repo_root())?;
         let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict("the repo is not locked".into()))?;
@@ -263,7 +265,7 @@ impl Daemon {
             .ok_or_else(|| Error::BadRequest("this client is older than the daemon; update it".into()))?;
         let (change, copy_from) = (req.change.clone(), from.clone());
         self.blocking(move |d, _| {
-            d.ensure_managed()?;
+            d.require_repo()?;
             let preview = d.preview_harness(&change, Some(&copy_from))?;
             if preview.fingerprint != expected {
                 return Err(sk1ll_core::Error::Changed(
@@ -280,23 +282,7 @@ impl Daemon {
                 format!("copying {from}'s Assignment to {to} failed, so machine.toml was not changed: {why}")
             })
         })?;
-        let (revision, install_errors) = (copied.revision, copied.errors.clone());
-        let applied = self
-            .blocking(move |d, eng| {
-                // The sync after the change must plan with the copy: a joined Machine that couldn't store
-                // the Server's confirmation would plan with the Assignment from before it.
-                if d.applied().is_none_or(|have| have.revision < revision) {
-                    let why = match install_errors.is_empty() {
-                        true => String::new(),
-                        false => format!(": {}", install_errors.join("; ")),
-                    };
-                    return Err(Error::Unavailable(format!(
-                        "it was saved as revision {revision}, but this Machine couldn't install that revision{why}"
-                    )));
-                }
-                d.apply_harness(eng, req)
-            })
-            .await;
+        let applied = self.blocking(move |d, eng| d.apply_harness(eng, req)).await;
         let mut applied = applied.map_err(|e| {
             e.reworded(|why| {
                 format!("{to} now has {from}'s Assignment, but machine.toml was not changed: {why}. Preview again")
@@ -341,7 +327,7 @@ impl Daemon {
         // Checked first, so a stale preview turns nothing off.
         let before = self
             .blocking(move |d, _| {
-                d.ensure_managed()?;
+                d.require_repo()?;
                 let preview = d.preview_harness(&change, None)?;
                 if preview.fingerprint != expected {
                     return Err(sk1ll_core::Error::Changed(
@@ -352,7 +338,7 @@ impl Daemon {
                 Ok(managed(&preview.placed))
             })
             .await?;
-        let write = sk1ll_proto::AssignmentWrite::Harness { harness: name.clone(), enabled: false };
+        let write = crate::store::AssignmentWrite::Harness { harness: name.clone(), enabled: false };
         let mut errors = self.write_assignment(write).await?.errors;
         // From here on the Assignment is changed: every outcome says so.
         self.blocking(move |d, eng| {
@@ -424,7 +410,7 @@ impl Daemon {
             sk1ll_core::failpoint!(DaemonBeforeTakeOutWrite, &d.cfg.machine_config);
             // The write's own plan scans again, and refuses what this one would.
             let written = (|| -> Result<()> {
-                d.ensure_managed()?;
+                d.require_repo()?;
                 d.lock_repo(eng)?;
                 let repo = Repo::open(d.repo_root())?;
                 let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict("the repo is not locked".into()))?;
