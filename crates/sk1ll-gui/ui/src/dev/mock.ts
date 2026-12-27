@@ -81,15 +81,17 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     review_harnesses: scenario === 'review', last_error: null, assignment_revision: 42, report: local, draft_commit_complete: false,
   };
   const peerView = (name: string, more: Partial<T.PeerView>): T.PeerView => ({ id: `peer-${name}`, name, link: 'connected',
-    destinations: [{ destination: `dev@${name}`, in_use: !more.link || more.link === 'connected', problem: more.problem }],
+    destinations: [{ destination: `dev@${name}`, in_use: !more.link || more.link === 'connected', own_key: false, problem: more.problem }],
     last_contact: now - 4, may_manage: false, manageable: true, sync: 'same', ...more });
+  let keyInstalled = false;
+  const hostKey: T.HostKey = { host: 'nas.tail1234.ts.net (100.64.0.9)', kind: 'ED25519', fingerprint: 'SHA256:uNiVztksCsDhcc0u9e8BrRJLT3vYtYKlQcV2zZ8bT5Q', known_as: [] };
   const noRoute = (host: string): T.PeerProblem => ({ step: 'reach', message: `ssh: connect to host ${host} port 22: No route to host`, lasting: false });
   const tailscaleCheck: T.PeerProblem = { step: 'login', lasting: true, message: `Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action "accept" for this Machine in the tailnet's SSH policy instead of "check"` };
   const peers: T.PeersView = { machine: { id: 'peer-workstation', name: 'workstation' },
     requests: scenario === 'request' ? [{ id: 'request-tablet', machine: { id: 'peer-tablet', name: 'tablet' }, code: '482 913', at: now - 20, brings_repo: false }] : [],
     peers: alone ? [] : [
       peerView('laptop', { may_manage: true, destinations: [
-        { destination: 'dev@laptop.lan', in_use: false, problem: noRoute('laptop.lan') }, { destination: 'dev@laptop.tail1234.ts.net', in_use: true }], sync: diverged ? 'diverged' : 'behind',
+        { destination: 'dev@laptop.lan', in_use: false, own_key: false, problem: noRoute('laptop.lan') }, { destination: 'dev@laptop.tail1234.ts.net', in_use: true, own_key: false }], sync: diverged ? 'diverged' : 'behind',
         report: report({ baseline: '1b2c3d4e5f60', harnesses: reported('claude') }) }),
       peerView('build-box', { destinations: [], manageable: false, last_contact: now - 12,
         report: report({ blocked: true, clashes: ['skill:deploy'], drafts: ['skill:deploy'] }) }),
@@ -98,7 +100,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       // What only a user can settle: a login Tailscale SSH holds up, and two links that are over.
       ...scenario === 'unlinked' ? [
         peerView('homelab', { link: 'offline', last_contact: now - 90000, problem: noRoute('homelab.lan'), sync: 'unknown', destinations: [
-          { destination: 'dev@homelab.lan', in_use: false, problem: noRoute('homelab.lan') }, { destination: 'dev@homelab', in_use: false, problem: tailscaleCheck }] }),
+          { destination: 'dev@homelab.lan', in_use: false, own_key: false, problem: noRoute('homelab.lan') }, { destination: 'dev@homelab', in_use: false, own_key: false, problem: tailscaleCheck }] }),
         peerView('tablet', { link: 'declined', last_contact: undefined, manageable: false, sync: 'unknown' }),
         peerView('old-laptop', { link: 'removed', last_contact: now - 260000, manageable: false, sync: 'unknown' }),
       ] : [],
@@ -492,18 +494,29 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         return delay({ state: 'updated', from, to: local.baseline } satisfies T.PullResult, 500);
       }
       case 'peers': return delay(peers, 60);
-      case 'probe_peer': return delay((a.destination === 'dev@homelab' ? { problem: tailscaleCheck } : { found }) satisfies T.PeerCheck, 500);
+      case 'probe_peer': return delay((a.destination === 'dev@homelab' ? { problem: tailscaleCheck, offers_key: false } : a.destination === 'nas.tail1234.ts.net' ? { problem: { step: 'host', message: 'Host key verification failed.', lasting: true }, host_key: hostKey, offers_key: false }
+        : a.destination === 'attic.tail1234.ts.net' && !keyInstalled ? { problem: { step: 'login', message: "SSH can't log in without asking. dev@attic: Permission denied (publickey,password).", lasting: true }, offers_key: true } : { found, offers_key: !keyInstalled }) satisfies T.PeerCheck, 500);
+      case 'trust_host': return delay({ found, offers_key: !keyInstalled } satisfies T.PeerCheck, 500);
+      case 'set_up_key': {
+        const { destination, answers } = a.request as T.SetUpKeyRequest;
+        const asked = ["Enter passphrase for key '/home/dev/.ssh/id_ed25519': ", `${destination}'s password: `];
+        if (!answers.some(answer => answer.answer === 'secret')) return delay({ asked, problem: 'Permission denied (publickey,password).',
+          line: `command="sh -c 'exec sk1ll peer serve'",restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIB sk1ll@workstation` } satisfies T.KeySetup, 500);
+        keyInstalled = true;
+        for (const to of peers.peers.flatMap(peer => peer.destinations)) if (to.destination === destination) to.own_key = true;
+        return delay({ asked: [], checked: { found, offers_key: false } } satisfies T.KeySetup, 500);
+      }
       case 'add_peer': {
         const { destination, machine } = a.request as T.AddPeerRequest;
         const linked = peers.peers.find(peer => peer.id === machine);
-        if (linked && found.linked) { linked.destinations.push({ destination, in_use: false }); return delay(peers); }
+        if (linked && found.linked) { linked.destinations.push({ destination, in_use: false, own_key: false }); return delay(peers); }
         peers.peers = peers.peers.filter(peer => peer.id !== machine);
-        peers.peers.push({ id: machine, name: found.machine.name, destinations: [{ destination, in_use: false }], link: 'waiting', code: '482 913', may_manage: false, manageable: false, sync: 'unknown' });
+        peers.peers.push({ id: machine, name: found.machine.name, destinations: [{ destination, in_use: false, own_key: false }], link: 'waiting', code: '482 913', may_manage: false, manageable: false, sync: 'unknown' });
         return delay(peers);
       }
       case 'set_peer_destinations': {
         const peer = peers.peers.find(peer => peer.id === a.id)!, known = peer.destinations;
-        peer.destinations = (a.destinations as string[]).map(destination => known.find(to => to.destination === destination) ?? { destination, in_use: false });
+        peer.destinations = (a.destinations as string[]).map(destination => known.find(to => to.destination === destination) ?? { destination, in_use: false, own_key: false });
         return delay(peers);
       }
       case 'tailnet': return delay(tailnet, 60);

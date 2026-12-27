@@ -304,6 +304,7 @@ fn machines_golden() -> Value {
         destinations: vec![PeerDestination {
             destination: "dev@laptop".into(),
             in_use: false,
+            own_key: true,
             problem: Some(problem(CheckStep::Reach)),
         }],
         link,
@@ -331,6 +332,23 @@ fn machines_golden() -> Value {
     let _every = |t: TailnetState| match t {
         T::Missing | T::Down | T::Up => (),
     };
+    let checked = || PeerCheck {
+        problem: Some(problem(CheckStep::Login)),
+        host_key: Some(HostKey {
+            host: "laptop (192.0.2.7)".into(),
+            kind: "ED25519".into(),
+            fingerprint: "SHA256:0f1e".into(),
+            known_as: vec!["laptop.lan".into()],
+        }),
+        offers_key: true,
+        found: Some(FoundMachine {
+            machine: laptop(),
+            version: "0.5.0".into(),
+            brings_repo: false,
+            takes_repo: true,
+            linked: false,
+        }),
+    };
     let on_tailnet = |peer| TailnetMachine {
         name: "laptop".into(),
         destination: "laptop.tail1234.ts.net".into(),
@@ -350,11 +368,19 @@ fn machines_golden() -> Value {
         }),
         "link_state": by_tag("link", links.map(|link| known(link, P::Same))),
         "peer_sync": by_tag("sync", syncs.map(|sync| known(LinkState::Connected, sync))),
-        "peer_check": sample(PeerCheck {
-            problem: Some(problem(CheckStep::Login)),
-            found: Some(FoundMachine { machine: laptop(), version: "0.5.0".into(), brings_repo: false, takes_repo: true, linked: false }),
+        "peer_check": sample(checked()),
+        "key_setup": sample(KeySetup {
+            checked: Some(checked()),
+            asked: vec!["dev@laptop's password: ".into()],
+            problem: Some("Permission denied (password).".into()),
+            line: Some("command=\"...\",restrict ssh-ed25519 AAAA sk1ll@workstation".into()),
+        }),
+        "set_up_key_request": sample(SetUpKeyRequest {
+            destination: "dev@laptop".into(),
+            answers: vec![KeyAnswer { question: "dev@laptop's password: ".into(), answer: "secret".into() }],
         }),
         "check_step": by_tag("step", CheckStep::ALL.map(problem)),
+        "trust_host_request": sample(TrustHostRequest { destination: "dev@laptop".into(), fingerprint: "SHA256:0f1e".into() }),
         "add_peer_request": sample(AddPeerRequest { destination: "dev@laptop".into(), machine: "m-laptop".into() }),
     })
 }

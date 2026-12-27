@@ -224,6 +224,8 @@ pub struct PeerDestination {
     pub destination: String,
     /// The current connection goes there.
     pub in_use: bool,
+    /// It is logged in to with the dedicated key.
+    pub own_key: bool,
     /// Why the last try there failed, also while another one is in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<PeerProblem>,
@@ -322,12 +324,80 @@ pub struct ProbePeerRequest {
     pub destination: String,
 }
 
+/// The key of a host that isn't in `known_hosts`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostKey {
+    /// The host as SSH names it: the one asked for, or one on the way there.
+    pub host: String,
+    /// Such as `ED25519`.
+    pub kind: String,
+    /// `SHA256:...`
+    pub fingerprint: String,
+    /// Other hosts in `known_hosts` with this very key.
+    pub known_as: Vec<String>,
+}
+
+/// `POST /peers/trust`: the user compared the fingerprint and trusts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrustHostRequest {
+    pub destination: String,
+    /// The [`HostKey::fingerprint`] they saw: no other key is trusted.
+    pub fingerprint: String,
+}
+
+/// `POST /peers/key`: installs the dedicated key at a destination, with the
+/// user's own login. First without answers, which may be enough; then with
+/// those to what SSH asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetUpKeyRequest {
+    pub destination: String,
+    #[serde(default)]
+    pub answers: Vec<KeyAnswer>,
+}
+
+/// A password, passphrase or code. Used for one login and kept nowhere.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyAnswer {
+    /// As in [`KeySetup::asked`].
+    pub question: String,
+    pub answer: String,
+}
+
+impl std::fmt::Debug for KeyAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KeyAnswer").field("question", &self.question).finish_non_exhaustive()
+    }
+}
+
+/// How far installing the dedicated key got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeySetup {
+    /// It is in use, and the connection was checked with it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<PeerCheck>,
+    /// What SSH asked, in its words. One answer can be enough: it asks for
+    /// the passphrase of each key it could use, then for a password.
+    pub asked: Vec<String>,
+    /// Why it couldn't log in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// What a user can add to `~/.ssh/authorized_keys` there by hand.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<String>,
+}
+
 /// How far a connection to an SSH destination got.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerCheck {
     /// Where it stopped; `None`: everything works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<PeerProblem>,
+    /// It stopped at a host SSH has never seen: trusting this key goes on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_key: Option<HostKey>,
+    /// The dedicated key isn't used there, and could be: it is what is
+    /// missing to log in, or would replace the login that works.
+    pub offers_key: bool,
     /// Who answers, if everything works.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub found: Option<FoundMachine>,
@@ -443,7 +513,7 @@ pub struct DivergenceQuery {
 /// `POST /divergence/resolve`: the [`MergePreview`] as the user settled it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolveRequest {
-    /// The preview's tips: refused if this Machine's moved since.
+    /// The preview's tips: refused if either moved since.
     pub ours: String,
     pub theirs: String,
     /// Each overlap by its path.

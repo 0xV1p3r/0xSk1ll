@@ -12,21 +12,15 @@ import { ThemeSelector } from '@/components/theme-selector';
 import wordmarkDark from '@branding/wordmark-dark.svg';
 import wordmarkLight from '@branding/wordmark-light.svg';
 import { cn } from '@/lib/utils';
-import { api, errorMessage } from './api';
+import { api } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { ConnectMachine, MachinesDocs, PeerRequests } from './Machines';
 import { plural } from './model';
-import { Details, ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
+import { CopyCommand, Details, ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
 import type { AdoptedCandidate, ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, PeersView, ServiceManager, StatusView } from './types';
 
 export function Wordmark() {
   return <div className="mb-3 w-44"><img src={wordmarkLight} alt="0xSk1ll" className="block h-auto w-full dark:hidden" /><img src={wordmarkDark} alt="0xSk1ll" className="hidden h-auto w-full dark:block" /></div>;
-}
-export function CopyCommand({ command }: { command: string }) {
-  const [copied, setCopied] = useState(false);
-  const [error, setError] = useState('');
-  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 2000); return () => clearTimeout(timer); }, [copied]);
-  return <div><div className="flex items-center gap-2"><pre className="min-w-0 flex-1 overflow-auto rounded-md border bg-muted px-3 py-2 font-mono text-xs">{command}</pre><Button variant="outline" size="sm" aria-label={`Copy ${command}`} onClick={() => { void (async () => { try { await navigator.clipboard.writeText(command); setCopied(true); setError(''); } catch (e) { setError(errorMessage(e)); } })(); }}>{copied ? 'Copied' : 'Copy'}</Button></div><span role="status" className="sr-only">{copied ? 'Command copied' : ''}</span><ErrorNotice error={error} /></div>;
 }
 // Every pre-app screen: one centred card with the wordmark.
 function Frame({ title, description, step, children, wide = false, focusTitle = !!step, theme = true }: { title: string; description: ReactNode; step?: string; children: ReactNode; wide?: boolean; focusTitle?: boolean; theme?: boolean }) {

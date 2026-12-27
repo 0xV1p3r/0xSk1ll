@@ -192,6 +192,10 @@ endpoints! {
     /// or what stands in the way. Changes nothing; a link to that
     /// destination is tried again at once if all is well.
     ProbePeer: POST "/peers/probe", (), ProbePeerRequest => PeerCheck;
+    /// Has SSH remember a host's key, then checks the connection again.
+    TrustHost: POST "/peers/trust", (), TrustHostRequest => PeerCheck;
+    /// 409 if SSH there makes no use of a key.
+    SetUpKey: POST "/peers/key", (), SetUpKeyRequest => KeySetup;
     AddPeer: POST "/peers", (), AddPeerRequest => PeersView;
     AnswerPeer: POST "/peers/{id}/answer", &'a str, AnswerPeerRequest => PeersView;
     RemovePeer: DELETE "/peers/{id}", &'a str, () => PeersView;

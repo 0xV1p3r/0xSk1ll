@@ -50,6 +50,8 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::ConfirmHarnesses, confirm_harnesses)
         .at(ep::Peers, peers)
         .at(ep::ProbePeer, probe_peer)
+        .at(ep::TrustHost, trust_host)
+        .at(ep::SetUpKey, set_up_key)
         .at(ep::AddPeer, add_peer)
         .at(ep::AnswerPeer, answer_peer)
         .at(ep::RemovePeer, remove_peer)
@@ -255,6 +257,20 @@ async fn probe_peer(
     Json(req): Json<crate::local_api::ProbePeerRequest>,
 ) -> Result<Json<crate::local_api::PeerCheck>> {
     Ok(Json(d.probe_peer(req.destination.trim()).await?))
+}
+
+async fn trust_host(
+    State(d): St,
+    Json(req): Json<crate::local_api::TrustHostRequest>,
+) -> Result<Json<crate::local_api::PeerCheck>> {
+    Ok(Json(d.trust_host(req.destination.trim(), &req.fingerprint).await?))
+}
+
+async fn set_up_key(
+    State(d): St,
+    Json(req): Json<crate::local_api::SetUpKeyRequest>,
+) -> Result<Json<crate::local_api::KeySetup>> {
+    Ok(Json(d.set_up_key(req).await?))
 }
 
 async fn add_peer(State(d): St, Json(req): Json<crate::local_api::AddPeerRequest>) -> Result<Json<PeersView>> {

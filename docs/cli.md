@@ -150,6 +150,7 @@ A `block` instructions file doesn't record which rules it holds, so for a rule t
 | `peer [list]` | List linked Machines and those that ask to be |
 | `peer add <ssh destination>`, `peer accept\|decline <machine>` | Link two Machines: ask on one, agree on the other. See [Connect two Machines](machines.md#connect-two-machines) |
 | `peer check <machine or ssh destination>` | Connect and show which step fails. See [When it doesn't connect](machines.md#when-it-doesnt-connect) |
+| `peer key <ssh destination>` | Set up a key there that can only be used by sk1ll. See [A dedicated key](machines.md#a-dedicated-key) |
 | `peer reach <machine> <ssh destination>...` | Set where to reach a linked Machine, the preferred first; `--none` if only it connects here. See [Several ways to one Machine](machines.md#several-ways-to-one-machine) |
 | `peer tailnet` | List the Machines on your tailnet that can be linked |
 | `peer remove <machine>` | End a link |

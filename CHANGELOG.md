@@ -5,7 +5,7 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
 break compatibility.
 
-## [Unreleased]
+## [0.5.1] - 2026-12-27
 
 ### Upgrading
 
@@ -26,6 +26,11 @@ break compatibility.
   and a preferred one takes over again when it is back.
 - `sk1ll peer tailnet`, `sk1ll setup` and **Connect a Machine** in the app list the
   Machines on your tailnet, if Tailscale runs here.
+- Trust a host SSH has never seen from within the app or `sk1ll peer add`, by its
+  fingerprint. Hosts in `known_hosts` aren't asked about.
+- Set up a dedicated SSH key for a link, in the app or with `sk1ll peer key`. It is
+  installed with your own login, for which you can type a password or passphrase
+  once, and it can't be used for anything but sk1ll.
 - `sk1ll peer check` and **Check connection** in the app show which step of a
   connection fails, from the network to the skills repo, and name Tailscale SSH's
   refusals.
@@ -677,6 +682,7 @@ daemon and fleets; the CLI also builds elsewhere in standalone mode.
 - `--version` on every binary, `/healthz` and the app's Diagnostics name the
   release and the commit it was built from.
 
+[0.5.1]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.2.0...v0.3.0

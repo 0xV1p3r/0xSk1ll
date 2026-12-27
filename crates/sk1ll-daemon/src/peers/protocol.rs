@@ -1,7 +1,10 @@
 //! What two daemons say to each other, over any byte stream: one JSON value
 //! per line, a [`Message::Bundle`]'s bytes following its line. The side that
 //! connected says [`Hello`] first and gets an [`Answer`]; once that is
-//! [`Verdict::Connected`], both send [`Message`]s as they like.
+//! [`Verdict::Connected`], both send [`Message`]s as they like. Before that,
+//! each proves that it knows the link's key ([`proof`]) without sending it:
+//! an address may lead to another Machine by now. Only one that asks to be
+//! linked sends the key, which is new to the other side.
 //!
 //! There is no message to run something, to read a file or to list anything:
 //! a peer can only offer and ask for commits of the shared branch, say how
@@ -46,9 +49,45 @@ pub(crate) struct Hello {
     /// share one. Empty: it has no repo yet.
     pub(crate) roots: Vec<String>,
     pub(crate) purpose: Purpose,
-    /// The link's key; empty in a probe, and in an answer.
+    /// Random, for the other side's [`proof`]; empty in a probe, and in an answer.
+    #[serde(default)]
+    pub(crate) nonce: String,
+}
+
+/// Follows [`Verdict::Prove`].
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Claim {
+    #[serde(default)]
+    pub(crate) proof: String,
+    /// In a request to be linked, unless the other side has the key already.
     #[serde(default)]
     pub(crate) key: String,
+}
+
+/// The side of a connection a [`proof`] is from.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) enum Side {
+    Dials,
+    Answers,
+}
+
+/// Shows that `side` knows the link's `key`, in this connection only.
+/// `dials` and `answers`: each side's identity and nonce.
+pub(crate) fn proof(key: &str, side: Side, dials: (&str, &str), answers: (&str, &str)) -> String {
+    // JSON keeps the parts apart.
+    sk1ll_core::hash::hash_str(&serde_json::json!(["sk1ll link", side, dials, answers, key]).to_string())
+}
+
+impl Hello {
+    /// Whether who it says it is can be kept and shown: a valid identity,
+    /// and a name of ordinary length without control characters.
+    pub(crate) fn is_proper(&self) -> bool {
+        sk1ll_core::git::exchange::peer_ref(&self.machine.id).is_ok() && is_name(&self.machine.name)
+    }
+}
+
+pub(crate) fn is_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 255 && !name.contains(char::is_control)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,6 +104,13 @@ pub(crate) struct Answer {
 pub(crate) enum Verdict {
     /// Answers a probe.
     Here,
+    /// Asks for a [`Claim`]. `proof`: this side's, if it has a link with
+    /// that Machine.
+    Prove {
+        nonce: String,
+        #[serde(default)]
+        proof: String,
+    },
     /// The user there has yet to agree; another answer follows.
     Waiting,
     Connected,

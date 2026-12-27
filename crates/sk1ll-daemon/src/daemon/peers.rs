@@ -7,11 +7,11 @@ use sk1ll_core::git::exchange;
 use sk1ll_proto::AssignmentUpdate;
 
 use crate::local_api::{
-    AddPeerRequest, AssignmentChanges, CheckStep, CopyAssignmentRequest, FoundMachine, MachineName, PeerCheck,
-    PeerRequestView, PeerSync, PeerView, PeersView, TailnetView,
+    AddPeerRequest, AssignmentChanges, CheckStep, CopyAssignmentRequest, FoundMachine, KeySetup, MachineName,
+    PeerCheck, PeerRequestView, PeerSync, PeerView, PeersView, SetUpKeyRequest, TailnetView,
 };
 use crate::peers::protocol::Outcome;
-use crate::peers::{self, Command, Link, Stage, link, tailnet};
+use crate::peers::{self, Command, Link, Stage, hostkey, key, link, ssh, tailnet};
 
 /// How long another Machine has to answer a change of its Assignment.
 const REPLY: Duration = Duration::from_secs(30);
@@ -49,13 +49,14 @@ impl Daemon {
             },
             _ => PeerSync::Unknown,
         };
+        let own_key = key::destinations(&self.cfg);
         let peers = self
             .peers
             .links()
             .into_iter()
             .map(|link| {
                 let (state, problem) = self.peers.link_state(&link);
-                let destinations = self.peers.destinations(&link);
+                let destinations = self.peers.destinations(&link, &own_key);
                 let (report, assignment, manageable) = match link.state {
                     Some(state) => (Some(state.report), Some(state.assignment), state.may_manage),
                     None => (None, None, false),
@@ -107,7 +108,18 @@ impl Daemon {
     pub(crate) async fn probe_peer(self: &Arc<Self>, destination: &str) -> Result<PeerCheck> {
         self.require_writer()?;
         link::check_destination(destination)?;
-        let hello = match link::probe(self, destination).await {
+        let mut probed = link::probe(self, destination).await;
+        let refused = probed.as_ref().is_err_and(link::needs_key);
+        let mut offers_key = false;
+        if (probed.is_ok() || refused) && key::options(&self.cfg, destination).is_empty() {
+            offers_key = !key::recognized(&self.cfg, destination).await;
+            if refused && !offers_key {
+                probed = link::probe(self, destination).await;
+            }
+        }
+        // It was installed there, and was removed since.
+        offers_key |= probed.as_ref().is_err_and(link::needs_key);
+        let hello = match probed {
             Ok(hello) => hello,
             Err(mut problem) => {
                 if problem.step == CheckStep::Reach
@@ -115,7 +127,11 @@ impl Daemon {
                 {
                     problem.message = format!("{why}. {}", problem.message);
                 }
-                return Ok(PeerCheck { problem: Some(problem), found: None });
+                let host_key = match problem.step {
+                    CheckStep::Host => hostkey::unknown(&self.cfg, destination).await,
+                    _ => None,
+                };
+                return Ok(PeerCheck { problem: Some(problem), host_key, offers_key, found: None });
             }
         };
         let links = self.peers.links();
@@ -137,7 +153,54 @@ impl Daemon {
             brings_repo: !has_repo && !hello.roots.is_empty(),
             takes_repo: has_repo && hello.roots.is_empty(),
         };
-        Ok(PeerCheck { problem: None, found: Some(found) })
+        Ok(PeerCheck { problem: None, host_key: None, offers_key, found: Some(found) })
+    }
+
+    /// Installs the dedicated key at a destination and checks the connection
+    /// with it, or says what SSH asks first.
+    pub(crate) async fn set_up_key(self: &Arc<Self>, req: SetUpKeyRequest) -> Result<KeySetup> {
+        self.require_writer()?;
+        let destination = req.destination.trim();
+        link::check_destination(destination)?;
+        if req.answers.len() > ssh::MAX_ANSWERS {
+            return Err(Error::BadRequest(format!("{} answers at most", ssh::MAX_ANSWERS)));
+        }
+        // Neither can be in an environment, and SSH reads one line.
+        let bad = |text: &str| text.contains(['\0', '\n', '\r']);
+        if req.answers.iter().any(|a| a.question.contains('\0') || bad(&a.answer)) {
+            return Err(Error::BadRequest("an answer is one line".into()));
+        }
+        if req.answers.iter().any(|a| a.answer.len() > ssh::MAX_ANSWER) {
+            return Err(Error::BadRequest(format!("an answer has {} bytes at most", ssh::MAX_ANSWER)));
+        }
+        match key::set_up(&self.cfg, &self.machine_id, destination, &req.answers).await? {
+            key::Setup::Done => {
+                let checked = Some(self.probe_peer(destination).await?);
+                self.event(Event::Peers);
+                Ok(KeySetup { checked, asked: Vec::new(), problem: None, line: None })
+            }
+            key::Setup::Stopped { line, asked, problem } => {
+                let problem = Some(crate::auth::redact(&problem)).filter(|problem| !problem.is_empty());
+                Ok(KeySetup { checked: None, asked, problem, line: Some(line) })
+            }
+            key::Setup::Pointless(why) => Err(Error::Conflict(why)),
+        }
+    }
+
+    /// Trusts the host key the user saw at `destination`, and goes on with
+    /// the check. If another key answers by now, the check shows that one.
+    pub(crate) async fn trust_host(self: &Arc<Self>, destination: &str, fingerprint: &str) -> Result<PeerCheck> {
+        self.require_writer()?;
+        link::check_destination(destination)?;
+        if !hostkey::is_fingerprint(fingerprint) {
+            return Err(Error::BadRequest(format!("`{fingerprint}` is no fingerprint of a host key")));
+        }
+        let said = hostkey::trust(&self.cfg, destination, fingerprint).await?;
+        let checked = self.probe_peer(destination).await?;
+        if checked.host_key.as_ref().is_some_and(|key| key.fingerprint == fingerprint) {
+            return Err(Error::Internal(anyhow::anyhow!("SSH didn't keep the host key: {said}")));
+        }
+        Ok(checked)
     }
 
     /// Links the Machine the user confirmed, from this side. It is asked,

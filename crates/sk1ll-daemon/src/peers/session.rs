@@ -17,7 +17,7 @@ use sk1ll_core::draft::Relation;
 use sk1ll_core::git::{exchange, plumbing};
 use tempfile::TempPath;
 use tokio::io::{AsyncBufRead, AsyncWrite};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
 use super::protocol::{self, MAX_BUNDLE, Message, Outcome, PeerState};
 use super::{Command, Link};
@@ -39,9 +39,13 @@ const COALESCE: Duration = Duration::from_millis(50);
 /// after two Machines went apart, the newest of them both have is among them.
 const RECENT: usize = 256;
 
+/// How many bundles may wait to be sent. A Machine asks for the next one only
+/// once it has the last, whose file may not be gone here yet.
+const BUNDLES: usize = 2;
+
 enum Outgoing {
     Message(Message),
-    Bundle { tip: String, file: TempPath },
+    Bundle { tip: String, file: TempPath, _slot: OwnedSemaphorePermit },
 }
 
 enum Incoming {
@@ -62,10 +66,11 @@ struct Session {
     seen: Option<String>,
     requests: u64,
     waiting: HashMap<u64, oneshot::Sender<Outcome>>,
+    bundles: Arc<Semaphore>,
 }
 
-/// How long what was said last has to arrive before a better connection
-/// takes over.
+/// How long an answer that is still missing, and then what was said last, has
+/// to arrive before a better connection takes over.
 const PARTING: Duration = Duration::from_secs(30);
 
 /// Runs the session of link `id` until either side ends it: `Ok` if this one
@@ -96,18 +101,22 @@ where
         seen: None,
         requests: 0,
         waiting: HashMap::new(),
+        bundles: Arc::new(Semaphore::new(BUNDLES)),
     };
     d.event(Event::Peers);
     let mut view = d.subscribe_view();
     let mut links = d.peers.changes();
     // The first tick is at once. Later ones catch what no change announced.
     let mut tick = tokio::time::interval(d.cfg.reconcile_every);
-    let mut leaving = false;
+    let mut leaving: Option<tokio::time::Instant> = None;
     loop {
-        if leaving && session.wanted.is_none() && session.waiting.is_empty() {
+        if leaving.is_some() && session.wanted.is_none() && session.waiting.is_empty() {
             break;
         }
         tokio::select! {
+            // An answer still missing is reported as unknown. A transfer may take long.
+            () = tokio::time::sleep_until(leaving.unwrap_or_else(tokio::time::Instant::now)),
+                if leaving.is_some() && !session.waiting.is_empty() => session.waiting.clear(),
             _ = tick.tick() => session.say().await?,
             changed = view.changed() => {
                 changed?;
@@ -126,7 +135,7 @@ where
                     session.waiting.insert(request, reply);
                     session.send(Message::Set { request, changes: *changes });
                 }
-                Some(Command::HandOver) => leaving = true,
+                Some(Command::HandOver) => leaving = Some(tokio::time::Instant::now() + PARTING),
                 Some(Command::Close) | None => return Ok(()),
             },
             incoming = incoming.recv() => match incoming {
@@ -155,7 +164,7 @@ async fn write_all<W: AsyncWrite + Unpin>(
             Err(_) => protocol::write(&mut to, &Message::Ping).await?,
             Ok(None) => return Ok(()),
             Ok(Some(Outgoing::Message(message))) => protocol::write(&mut to, &message).await?,
-            Ok(Some(Outgoing::Bundle { tip, file })) => {
+            Ok(Some(Outgoing::Bundle { tip, file, _slot })) => {
                 let mut bytes = tokio::fs::File::open(&file).await?;
                 let size = bytes.metadata().await?.len();
                 protocol::write(&mut to, &Message::Bundle { tip, size }).await?;
@@ -185,6 +194,19 @@ async fn read_all<R: AsyncBufRead + Unpin>(mut from: R, into: mpsc::Sender<Incom
             return Ok(());
         }
     }
+}
+
+/// After `link`'s ref was written: takes it back if the link was removed
+/// meanwhile. Removing one forgets its ref after the link itself, so one of
+/// the two sees the other.
+fn still_linked(d: &Daemon, link: &Link) -> Result<(), Error> {
+    if d.peers.link(&link.id).is_some_and(|now| now.key == link.key) {
+        return Ok(());
+    }
+    if d.require_repo().is_ok() {
+        exchange::forget_peer(d.repo_root(), &link.id)?;
+    }
+    Err(Error::Conflict("the link was removed".into()))
 }
 
 impl Session {
@@ -217,6 +239,9 @@ impl Session {
     async fn take(&mut self, incoming: Incoming) -> anyhow::Result<()> {
         match incoming {
             Incoming::Message(Message::State(state)) => {
+                if !protocol::is_name(&state.machine.name) {
+                    bail!("the other Machine has no proper name");
+                }
                 let tip = state.report.baseline.clone();
                 self.d.peers.update(&self.id, |link| {
                     link.name = state.machine.name.clone();
@@ -291,8 +316,13 @@ impl Session {
                 Ok(())
             }
             None => {
-                let id = self.id.clone();
-                self.d.exchange(move |d| Ok(exchange::note_peer_tip(d.repo_root(), &id, &tip)?)).await?;
+                let link = self.link()?;
+                self.d
+                    .exchange(move |d| {
+                        exchange::note_peer_tip(d.repo_root(), &link.id, &tip)?;
+                        still_linked(d, &link)
+                    })
+                    .await?;
                 self.arrived().await
             }
         }
@@ -301,6 +331,9 @@ impl Session {
     /// Sends the history of `tip` if this Machine's branch holds it: nothing
     /// else can be asked for.
     async fn offer(&mut self, tip: String, have: Vec<String>) -> anyhow::Result<()> {
+        let Ok(slot) = self.bundles.clone().try_acquire_owned() else {
+            bail!("the other Machine asks for more history than it takes");
+        };
         let commit = tip.clone();
         let made = self
             .d
@@ -325,7 +358,7 @@ impl Session {
         match made {
             Some(file) => {
                 tracing::info!("sending {tip} to {}", self.link()?.name);
-                let _ = self.out.send(Outgoing::Bundle { tip, file });
+                let _ = self.out.send(Outgoing::Bundle { tip, file, _slot: slot });
             }
             None => self.send(Message::Gone { tip }),
         }
@@ -338,19 +371,21 @@ impl Session {
             bail!("the other Machine sent history nobody asked for");
         }
         self.wanted = None;
-        let (id, name) = (self.id.clone(), self.link()?.name);
+        let link = self.link()?;
+        let name = link.name.clone();
         let commit = tip.clone();
         let seeded = self
             .d
             .exchange(move |d| {
                 let root = d.repo_root();
                 if d.require_repo().is_ok() {
-                    exchange::take_bundle(root, &id, &commit, &file)?;
-                    return Ok(false);
+                    exchange::take_bundle(root, &link.id, &commit, &file)?;
+                    return still_linked(d, &link).map(|()| false);
                 }
                 d.require_no_repo()?;
-                plumbing::seed(root, &id, &commit, &file)?;
-                Ok(true)
+                still_linked(d, &link)?;
+                plumbing::seed(root, &link.id, &commit, &file)?;
+                still_linked(d, &link).map(|()| true)
             })
             .await?;
         tracing::info!("received {tip} from {name}");

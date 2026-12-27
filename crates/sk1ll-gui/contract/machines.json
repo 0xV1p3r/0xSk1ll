@@ -61,6 +61,39 @@
       "step": "repo"
     }
   },
+  "key_setup": {
+    "asked": [
+      "dev@laptop's password: "
+    ],
+    "checked": {
+      "found": {
+        "brings_repo": false,
+        "linked": false,
+        "machine": {
+          "id": "m-laptop",
+          "name": "laptop"
+        },
+        "takes_repo": true,
+        "version": "0.5.0"
+      },
+      "host_key": {
+        "fingerprint": "SHA256:0f1e",
+        "host": "laptop (192.0.2.7)",
+        "kind": "ED25519",
+        "known_as": [
+          "laptop.lan"
+        ]
+      },
+      "offers_key": true,
+      "problem": {
+        "lasting": true,
+        "message": "ssh: connect to host laptop: No route to host",
+        "step": "login"
+      }
+    },
+    "line": "command=\"...\",restrict ssh-ed25519 AAAA sk1ll@workstation",
+    "problem": "Permission denied (password)."
+  },
   "link_state": {
     "connected": {
       "assignment": {
@@ -84,6 +117,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -171,6 +205,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -258,6 +293,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -345,6 +381,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -432,6 +469,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -509,6 +547,15 @@
       "takes_repo": true,
       "version": "0.5.0"
     },
+    "host_key": {
+      "fingerprint": "SHA256:0f1e",
+      "host": "laptop (192.0.2.7)",
+      "kind": "ED25519",
+      "known_as": [
+        "laptop.lan"
+      ]
+    },
+    "offers_key": true,
     "problem": {
       "lasting": true,
       "message": "ssh: connect to host laptop: No route to host",
@@ -538,6 +585,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -625,6 +673,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -712,6 +761,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -799,6 +849,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -886,6 +937,7 @@
         {
           "destination": "dev@laptop",
           "in_use": false,
+          "own_key": true,
           "problem": {
             "lasting": false,
             "message": "ssh: connect to host laptop: No route to host",
@@ -980,6 +1032,7 @@
           {
             "destination": "dev@laptop",
             "in_use": false,
+            "own_key": true,
             "problem": {
               "lasting": false,
               "message": "ssh: connect to host laptop: No route to host",
@@ -1068,6 +1121,15 @@
       }
     ]
   },
+  "set_up_key_request": {
+    "answers": [
+      {
+        "answer": "secret",
+        "question": "dev@laptop's password: "
+      }
+    ],
+    "destination": "dev@laptop"
+  },
   "tailnet_view": {
     "down": {
       "machines": [
@@ -1149,5 +1211,9 @@
       "kind": "skill",
       "name": "deploy"
     }
+  },
+  "trust_host_request": {
+    "destination": "dev@laptop",
+    "fingerprint": "SHA256:0f1e"
   }
 }

@@ -46,6 +46,11 @@ pub fn is_commit_id(id: &str) -> bool {
     matches!(id.len(), 40 | 64) && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// The option that makes `git init` take commits with ids like `tip`.
+pub(super) fn object_format(tip: &str) -> &'static str {
+    if tip.len() == 64 { "--object-format=sha256" } else { "--object-format=sha1" }
+}
+
 /// Whether the commit `id` is here.
 pub fn has_commit(root: &Path, id: &str) -> Result<bool> {
     Ok(is_commit_id(id) && plumbing::rev(root, id)?.is_some())
@@ -68,8 +73,7 @@ pub fn create_bundle(root: &Path, tip: &str, have: &[String], file: &Path) -> Re
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", &objects)
     };
-    let format = format!("--object-format={}", if tip.len() == 64 { "sha256" } else { "sha1" });
-    isolated().args(["init", "--quiet", "--bare", "--template=", &format]).run()?;
+    isolated().args(["init", "--quiet", "--bare", "--template=", object_format(tip)]).run()?;
     isolated().args(["update-ref", OFFER, tip]).run()?;
     let mut args = vec!["bundle".to_string(), "create".into(), "--quiet".into()];
     let mut bundle = isolated().args(args.drain(..)).arg(file).arg(OFFER);

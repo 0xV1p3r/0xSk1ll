@@ -341,7 +341,8 @@ pub fn seed(dir: &Path, id: &str, tip: &str, file: &Path) -> Result<()> {
     require_vacant(dir)?;
     let stage = clone_stage(dir)?;
     let target = stage.path().join("repo");
-    run_env(stage.path(), &["init", "--quiet", "-b", REPO_BRANCH, &target.to_string_lossy()], &[])?;
+    let format = super::exchange::object_format(tip);
+    run_env(stage.path(), &["init", "--quiet", format, "-b", REPO_BRANCH, &target.to_string_lossy()], &[])?;
     super::exchange::take_bundle(&target, id, tip, file)?;
     run(&target, &["update-ref", &format!("refs/heads/{REPO_BRANCH}"), tip])?;
     check_out_clone(&target)?;

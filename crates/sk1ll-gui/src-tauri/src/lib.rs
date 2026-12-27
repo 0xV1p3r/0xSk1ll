@@ -79,6 +79,8 @@ pub fn register_commands<R: tauri::Runtime>(builder: tauri::Builder<R>) -> tauri
         commands::confirm_harnesses,
         commands::peers,
         commands::probe_peer,
+        commands::trust_host,
+        commands::set_up_key,
         commands::add_peer,
         commands::set_peer_destinations,
         commands::tailnet,

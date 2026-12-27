@@ -7,8 +7,9 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddPeerRequest, AnswerPeerRequest, CheckStep, FoundMachine, LetPeerManage, LinkState, MachineStatus, PeerProblem,
-    PeerRequestView, PeerSync, PeerView, PeersView, ProbePeerRequest, SetPeerDestinations, TailnetState,
+    AddPeerRequest, AnswerPeerRequest, CheckStep, FoundMachine, KeyAnswer, LetPeerManage, LinkState, MachineStatus,
+    PeerCheck, PeerProblem, PeerRequestView, PeerSync, PeerView, PeersView, ProbePeerRequest, SetPeerDestinations,
+    SetUpKeyRequest, TailnetState, TrustHostRequest,
 };
 
 use crate::session::{Session, shell_arg, since};
@@ -51,6 +52,11 @@ pub(crate) enum PeerCmd {
         #[arg(long, conflicts_with = "destinations")]
         none: bool,
     },
+    /// Set up a key dedicated to sk1ll at an SSH destination, which can do nothing else there
+    #[command(after_help = "Example:\n  sk1ll peer key me@laptop\n\nLogs in once the way you do, asking for your \
+                            password or passphrase if SSH needs it, and adds the key to ~/.ssh/authorized_keys there, \
+                            restricted to `sk1ll peer serve`. What you type is used once and not kept.")]
+    Key { destination: String },
     /// List the Machines on your tailnet that can be linked, with the destination of each
     Tailnet,
     /// Agree to a Machine that asks to be linked
@@ -132,6 +138,11 @@ pub(crate) fn run(s: &Session, command: Option<PeerCmd>) -> Result<()> {
                 ),
             }
         }
+        Some(PeerCmd::Key { destination }) => {
+            s.require_daemon()?;
+            set_up_key(s, destination.trim())?;
+            println!("sk1ll now logs in there with its dedicated key, which can do nothing else");
+        }
         Some(PeerCmd::Tailnet) => {
             s.require_daemon()?;
             let view = peers()?;
@@ -202,7 +213,30 @@ fn answer(request: &PeerRequestView, accept: bool) -> AnswerPeerRequest {
 /// failed, or always if `verbose`.
 fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> {
     let probe = ProbePeerRequest { destination: destination.into() };
-    let checked = s.block(s.client.call::<ep::ProbePeer>((), &probe))?;
+    let mut checked = s.block(s.client.call::<ep::ProbePeer>((), &probe))?;
+    // Once for each host on the way there. `--yes` is no answer to this.
+    while let Some(key) = checked.host_key.as_ref().filter(|_| std::io::stdin().is_terminal()) {
+        println!("SSH has never connected to {}", terminal_text(&key.host));
+        println!("  its {} key: {}", terminal_text(&key.kind), terminal_text(&key.fingerprint));
+        if key.known_as.is_empty() {
+            println!("  compare it there: ssh-keygen -lf /etc/ssh/ssh_host_{}_key.pub", key.kind.to_ascii_lowercase());
+        } else {
+            let names: Vec<_> = key.known_as.iter().map(|name| terminal_text(name)).collect();
+            println!("  you trust the same key already for {}", names.join(", "));
+        }
+        if !confirm("trust this host?")? {
+            bail!("not connected: the host isn't trusted");
+        }
+        let trust = TrustHostRequest { destination: destination.into(), fingerprint: key.fingerprint.clone() };
+        checked = s.block(s.client.call::<ep::TrustHost>((), &trust))?;
+    }
+    let refused = checked.problem.as_ref().is_some_and(|problem| problem.step == CheckStep::Login);
+    if refused && checked.offers_key && std::io::stdin().is_terminal() {
+        println!("SSH can't log in to {} without asking you", terminal_text(destination));
+        if confirm("add a key there that can only be used by sk1ll?")? {
+            checked = set_up_key(s, destination)?;
+        }
+    }
     if verbose || checked.problem.is_some() {
         println!("connecting to {}:", terminal_text(destination));
         for step in CheckStep::ALL {
@@ -219,6 +253,81 @@ fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> 
         (None, Some(found)) => Ok(found),
         (None, None) => bail!("the daemon didn't say who answers there"),
     }
+}
+
+/// Installs the dedicated key at `destination`, passing on what SSH asks.
+fn set_up_key(s: &Session, destination: &str) -> Result<PeerCheck> {
+    let mut answers: Vec<KeyAnswer> = Vec::new();
+    loop {
+        let request = SetUpKeyRequest { destination: destination.into(), answers: answers.clone() };
+        let setup = s.block(s.client.call::<ep::SetUpKey>((), &request))?;
+        if let Some(checked) = setup.checked {
+            return Ok(checked);
+        }
+        let problem = setup.problem.as_deref().map(terminal_lines).unwrap_or_default();
+        let by_hand = setup.line.map(|line| {
+            format!(
+                "\nto add the key by hand, put this line into ~/.ssh/authorized_keys there, then run `sk1ll peer check \
+                 {}`:\n{}",
+                terminal_text(destination),
+                terminal_text(&line)
+            )
+        });
+        let by_hand = by_hand.unwrap_or_default();
+        // Asked again for what was answered: it was wrong.
+        let wrong = answers.iter().any(|answer| setup.asked.contains(&answer.question));
+        let news = setup.asked.iter().any(|question| !answers.iter().any(|answer| answer.question == *question));
+        if setup.asked.is_empty() || (wrong && !news) || !std::io::stdin().is_terminal() {
+            bail!("the key wasn't added. {problem}{by_hand}");
+        }
+        if answers.is_empty() {
+            println!("SSH asks for these to log in once; leave out what you don't use:");
+        }
+        let mut given = Vec::new();
+        for question in setup.asked.into_iter().filter(|q| !answers.iter().any(|a| a.question == *q)) {
+            let answer = read_secret(&format!("  {} ", terminal_text(question.trim())))?;
+            if !answer.is_empty() {
+                given.push(KeyAnswer { question, answer });
+            }
+        }
+        if given.is_empty() {
+            bail!("the key wasn't added{by_hand}");
+        }
+        answers.extend(given);
+    }
+}
+
+/// Reads a line from the terminal without showing it.
+fn read_secret(prompt: &str) -> Result<String> {
+    use std::io::{BufRead, Write};
+    /// Shows typing again, however this ends.
+    struct Shown(libc::termios);
+    impl Drop for Shown {
+        fn drop(&mut self) {
+            unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.0) };
+        }
+    }
+    print!("{prompt}");
+    std::io::stdout().flush()?;
+    // SAFETY: plain libc calls on stdin with a termios that tcgetattr filled in.
+    let shown = unsafe {
+        let mut now: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(libc::STDIN_FILENO, &mut now) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let mut hidden = now;
+        hidden.c_lflag &= !libc::ECHO;
+        if libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &hidden) != 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Shown(now)
+    };
+    let mut line = String::new();
+    let read = std::io::stdin().lock().read_line(&mut line);
+    drop(shown);
+    println!();
+    read?;
+    Ok(line.trim_end_matches(['\r', '\n']).to_string())
 }
 
 /// [`terminal_text`] of what SSH said, which can be several lines.

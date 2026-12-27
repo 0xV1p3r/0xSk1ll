@@ -14,6 +14,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
 import { toast } from './toast';
+import { errorMessage } from './api';
 import { useMutation } from './hooks';
 import { matrixCheckbox } from './assignments';
 import { ago, statusLabels, statusTone, time } from './model';
@@ -218,4 +219,10 @@ export function Confirm({ label, title, description, body, action, onDone, disab
           onClick={() => void mutation.run(action, () => { setOpen(false); onDone(); })}>
           <Pending pending={mutation.pending}>{confirmLabel}</Pending></Button>
       </DialogFooter></DialogContent></Dialog>;
+}
+export function CopyCommand({ command }: { command: string }) {
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { if (!copied) return; const timer = setTimeout(() => setCopied(false), 2000); return () => clearTimeout(timer); }, [copied]);
+  return <div><div className="flex items-center gap-2"><pre className="min-w-0 flex-1 overflow-auto rounded-md border bg-muted px-3 py-2 font-mono text-xs">{command}</pre><Button variant="outline" size="sm" aria-label={`Copy ${command}`} onClick={() => { void (async () => { try { await navigator.clipboard.writeText(command); setCopied(true); setError(''); } catch (e) { setError(errorMessage(e)); } })(); }}>{copied ? 'Copied' : 'Copy'}</Button></div><span role="status" className="sr-only">{copied ? 'Command copied' : ''}</span><ErrorNotice error={error} /></div>;
 }

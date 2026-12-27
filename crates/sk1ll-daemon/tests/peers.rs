@@ -10,9 +10,9 @@ use std::time::Duration;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AddPeerRequest, AnswerPeerRequest, BackupChange, BackupState, CheckStep, CloneRequest, CopyAssignmentRequest,
-    DivergenceQuery, FoundMachine, HarnessOf, LetPeerManage, LinkState, PeerCheck, PeerProblem, PeerRequestView,
-    PeerSync, PeerView, ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest, SetPeerDestinations, Settlement,
-    Source, TailnetState,
+    DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage, LinkState, PeerCheck, PeerProblem,
+    PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest,
+    SetPeerDestinations, SetUpKeyRequest, Settlement, Source, TailnetState, TrustHostRequest,
 };
 use sk1ll_proto::{AssignmentChanges, Expected, ItemRef, MachineStatus, ToggleChange, ToggleKind};
 use sk1ll_testkit::daemon::{DaemonMachine, HARNESS, skill_id};
@@ -258,6 +258,22 @@ async fn simultaneous_offline_commits_wait_for_one_user_to_settle_them() {
     }
     eventually(|| async { b.harness_skill("only-a") }).await;
     eventually(|| async { a.harness_skill("only-b") }).await;
+    // One the other side has moved past since the preview is refused.
+    a.cut("beta");
+    a.write_repo("personal/only-a/SKILL.md", "a2\n");
+    a.commit_all().await;
+    b.write_repo("personal/only-b/SKILL.md", "b2\n");
+    b.commit_all().await;
+    a.reaches("beta", &b);
+    let split = eventually(|| async { a.status().await.divergences.into_iter().next() }).await;
+    let query = DivergenceQuery { source: split.source };
+    let stale = a.client.call::<ep::Divergence>(&query, &()).await.unwrap();
+    b.write_repo("personal/only-b/SKILL.md", "b3\n");
+    let newer = b.commit_all().await.sha;
+    eventually(|| async { a.status().await.divergences.iter().any(|d| d.commit == newer).then_some(()) }).await;
+    let stale = ResolveRequest { ours: stale.ours, theirs: stale.theirs, settled: Default::default(), message: None };
+    let error = a.client.call::<ep::ResolveDivergence>((), &stale).await.unwrap_err();
+    assert!(error.status == Some(409) && error.message.contains("other side has moved on"), "{error}");
     // The same resolution again is one of a tip that moved on.
     assert_eq!(a.client.call::<ep::ResolveDivergence>((), &resolve).await.unwrap_err().status, Some(409));
 }
@@ -438,6 +454,32 @@ async fn only_the_machine_that_was_linked_is_let_in() {
     let other = problem(&a, "beta", "another Machine answers").await;
     assert_eq!((other.step, other.lasting), (CheckStep::Machine, true));
     assert_eq!(peer(&a, "beta").await.unwrap().link, LinkState::Offline);
+    // Not even one that claims to be beta is told the link's key.
+    let (heard, id) = (a.home.path().join("heard"), peer(&a, "beta").await.unwrap().id);
+    let prove = serde_json::json!({ "sk1ll_peer": 1, "verdict": { "verdict": "prove", "nonce": "n", "proof": "?" },
+        "hello": hello(&id, "beta", "connect") });
+    a.cut("beta");
+    a.answers("beta", &format!("read -r line; echo \"$line\" >>'{0}'\necho '{prove}'\ncat >>'{0}'", heard.display()));
+    found(&a, "beta").await;
+    eventually(|| async { sk1ll_testkit::read(&heard).contains("\"connect\"").then_some(()) }).await;
+    let links: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(a.home.config_dir().join("peers.json")).unwrap()).unwrap();
+    assert!(!sk1ll_testkit::read(&heard).contains(links[0]["key"].as_str().unwrap()));
+    becomes(&a, "beta", LinkState::Removed).await;
+    // It said the link is over. Beta, which still has it, isn't let in with
+    // what it knows: that takes a new agreement.
+    let mut b = b;
+    b.stop();
+    let mut raw = Raw::to(&a).await;
+    let old = links[0]["key"].as_str().unwrap();
+    assert_eq!(raw.greet(hello(&id, "beta", "connect"), old).await["verdict"]["reason"], "not_linked");
+    b.start().await;
+    a.cut("beta");
+    link(&a, &b).await;
+    // Someone else again, and back.
+    a.cut("beta");
+    a.reaches("beta", &c);
+    problem(&a, "beta", "another Machine answers").await;
     a.cut("beta");
     a.reaches("beta", &b);
     // It takes a user, so it isn't tried again soon by itself, but at once
@@ -499,18 +541,15 @@ async fn a_declined_request_is_not_made_again_by_itself() {
     assert_eq!(answer(&b, &request, true).await, Err(Some(404)), "it is answered");
 
     // One whose connection broke before it heard hears it when it is back.
-    let key = "a key of its own".into();
-    let pair = hello("00112233445566778899aabbccddeeff", "tablet", "pair", &key);
+    let pair = hello("00112233445566778899aabbccddeeff", "tablet", "pair");
     let mut raw = Raw::to(&b).await;
-    raw.say(pair.clone()).await;
-    assert_eq!(raw.hear().await.unwrap()["verdict"]["verdict"], "waiting");
+    assert_eq!(raw.greet(pair.clone(), "a key of its own").await["verdict"]["verdict"], "waiting");
     let tablet = b.client.call::<ep::Peers>((), &()).await.unwrap().requests.remove(0);
     drop(raw);
     // It may be gone before the answer, which is then no answer at all.
     if answer(&b, &tablet, false).await.is_ok() {
         let mut raw = Raw::to(&b).await;
-        raw.say(pair).await;
-        assert_eq!(raw.hear().await.unwrap()["verdict"]["reason"], "declined");
+        assert_eq!(raw.greet(pair, "a key of its own").await["verdict"]["reason"], "declined");
     }
 
     let again = ask(&a, "beta").await;
@@ -541,18 +580,16 @@ async fn an_answer_is_for_the_request_the_user_saw() {
 
     // The same request over a new connection is the one that was seen, also
     // after the old connection is found to be dead.
-    let pair = hello("00112233445566778899aabbccddeeff", "tablet", "pair", &"k".into());
+    let pair = hello("00112233445566778899aabbccddeeff", "tablet", "pair");
     let mut old = Raw::to(&b).await;
-    old.say(pair.clone()).await;
-    old.hear().await.unwrap();
+    old.greet(pair.clone(), "k").await;
     let tablet = async || {
         let view = b.client.call::<ep::Peers>((), &()).await.unwrap();
         view.requests.into_iter().find(|r| r.machine.name == "tablet")
     };
     let seen = tablet().await.unwrap();
     let mut new = Raw::to(&b).await;
-    new.say(pair).await;
-    new.hear().await.unwrap();
+    new.greet(pair, "k").await;
     drop(old);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(tablet().await.map(|r| r.id), Some(seen.id));
@@ -588,8 +625,7 @@ async fn every_digit_of_a_code_tells_keys_apart() {
     let mut codes = Vec::new();
     for key in 0..16 {
         let mut raw = Raw::to(&b).await;
-        raw.say(hello("00112233445566778899aabbccddeeff", "tablet", "pair", &format!("key {key}").into())).await;
-        raw.hear().await.unwrap();
+        raw.greet(hello("00112233445566778899aabbccddeeff", "tablet", "pair"), &format!("key {key}")).await;
         codes.push(b.client.call::<ep::Peers>((), &()).await.unwrap().requests.remove(0).code);
     }
     for digit in [0, 1, 2, 4, 5, 6] {
@@ -610,7 +646,7 @@ async fn a_failed_connection_says_which_step_failed() {
     let cases = [
         ("ssh: connect to host x port 22: Connection timed out", "exit 255", S::Reach, "timed out"),
         ("ssh: Could not resolve hostname x: Name or service not known", "exit 255", S::Reach, "resolve"),
-        ("Host key verification failed.", "exit 255", S::Host, "check its fingerprint"),
+        ("Host key verification failed.", "exit 255", S::Host, "known_hosts"),
         ("me@x: Permission denied (publickey).", "exit 255", S::Login, "without a passphrase"),
         // Tailscale SSH: it holds the connection for `check`, and refuses in a banner.
         (
@@ -819,6 +855,17 @@ impl Raw {
         (read.unwrap_or(0) > 0).then(|| serde_json::from_str(&line).unwrap())
     }
 
+    /// Says `hello`, then the link's key; returns what it is answered.
+    async fn greet(&mut self, hello: serde_json::Value, key: &str) -> serde_json::Value {
+        self.say(hello).await;
+        let answer = self.hear().await.unwrap();
+        if answer["verdict"]["verdict"] != "prove" {
+            return answer;
+        }
+        self.say(serde_json::json!({ "key": key })).await;
+        self.hear().await.unwrap()
+    }
+
     async fn hear_type(&mut self, kind: &str) -> serde_json::Value {
         loop {
             let message = self.hear().await.unwrap_or_else(|| panic!("hung up before a {kind}"));
@@ -835,20 +882,20 @@ impl Raw {
         };
         let links = read("peers.json");
         let link = links.as_array().unwrap().iter().find(|link| link["name"] == m.id.as_str()).unwrap();
-        let hello = hello(read("machine-identity.json")["id"].as_str().unwrap(), &peer.id, "connect", &link["key"]);
+        let hello = hello(read("machine-identity.json")["id"].as_str().unwrap(), &peer.id, "connect");
+        let key = link["key"].as_str().unwrap();
         // Refused until `m` notices that the session `peer` had has ended.
         eventually(|| async {
             let mut raw = Self::to(m).await;
-            raw.say(hello.clone()).await;
-            (raw.hear().await.unwrap()["verdict"]["verdict"] == "connected").then_some(raw)
+            (raw.greet(hello.clone(), key).await["verdict"]["verdict"] == "connected").then_some(raw)
         })
         .await
     }
 }
 
-fn hello(id: &str, name: &str, purpose: &str, key: &serde_json::Value) -> serde_json::Value {
+fn hello(id: &str, name: &str, purpose: &str) -> serde_json::Value {
     serde_json::json!({ "sk1ll_peer": 1, "version": "test", "machine": { "id": id, "name": name },
-        "roots": [], "purpose": purpose, "key": key })
+        "roots": [], "purpose": purpose, "nonce": "n" })
 }
 
 /// What a peer can ask for ends at the shared branch: no other object, no
@@ -857,16 +904,17 @@ fn hello(id: &str, name: &str, purpose: &str, key: &serde_json::Value) -> serde_
 async fn a_peer_gets_nothing_but_the_shared_history() {
     let (a, mut b) = two().await;
     let stranger = "00112233445566778899aabbccddeeff";
-    let mut future = hello(stranger, "x", "connect", &"k".into());
+    let mut future = hello(stranger, "x", "connect");
     future["sk1ll_peer"] = 99.into();
     for (hello, reason) in [
         (future, "incompatible"),
-        (hello(stranger, "x", "connect", &"guess".into()), "not_linked"),
-        (hello("../../etc", "x", "pair", &"k".into()), "not_linked"),
+        (hello(stranger, "x", "connect"), "not_linked"),
+        (hello("../../etc", "x", "pair"), "not_linked"),
+        // It would be shown in a terminal before anybody agreed.
+        (hello(stranger, "x\u{1b}[2J", "pair"), "not_linked"),
     ] {
         let mut raw = Raw::to(&a).await;
-        raw.say(hello).await;
-        assert_eq!(raw.hear().await.unwrap()["verdict"]["reason"], reason);
+        assert_eq!(raw.greet(hello, "k").await["verdict"]["reason"], reason);
         assert_eq!(raw.hear().await, None);
     }
     // One that knows a link's Machine, but not its key.
@@ -874,9 +922,16 @@ async fn a_peer_gets_nothing_but_the_shared_history() {
     a.cut("beta");
     b.stop();
     let mut raw = Raw::to(&a).await;
-    raw.say(hello(&b_id, "beta", "connect", &"guess".into())).await;
-    assert_eq!(raw.hear().await.unwrap()["verdict"]["reason"], "not_linked");
+    assert_eq!(raw.greet(hello(&b_id, "beta", "connect"), "guess").await["verdict"]["reason"], "not_linked");
 
+    // More than a connection nobody reads takes in, also compressed.
+    let mut n = 1u64;
+    let mut next = || {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        format!("{n:016x}\n")
+    };
+    a.write_repo("personal/x/data.txt", &(0..200_000).map(|_| next()).collect::<String>());
+    a.commit_all().await;
     a.write_repo("personal/x/SKILL.md", "a private draft\n");
     git(&a.repo(), &["branch", "private"]);
     let tree = git(&a.repo(), &["rev-parse", "HEAD^{tree}"]);
@@ -891,6 +946,11 @@ async fn a_peer_gets_nothing_but_the_shared_history() {
     }
     raw.say(serde_json::json!({ "type": "want", "tip": a.head(), "have": [] })).await;
     assert_eq!(raw.hear_type("bundle").await["tip"], a.head());
+    // Asking again and again without taking anything fills no disk.
+    for _ in 0..8 {
+        raw.say(serde_json::json!({ "type": "want", "tip": a.head(), "have": [] })).await;
+    }
+    eventually(|| async { a.log().contains("asks for more history than it takes").then_some(()) }).await;
     drop(raw);
     // Anything else ends the session.
     let mut raw = eventually(|| async {
@@ -1014,6 +1074,46 @@ async fn a_change_whose_answer_never_came_is_reported_as_unknown_and_not_repeate
     assert!(more.is_err(), "the change was sent again");
 }
 
+/// A commit no Machine here can use, as it writes files through a filter
+/// driver, stops this one only until a later commit takes that back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_later_commit_gets_a_machine_past_one_it_cannot_use() {
+    let (a, b) = two().await;
+    let before = b.head();
+    // Not through the daemon, which refuses to make such a commit.
+    let commit = |files: &[(&str, &str)]| {
+        for (file, text) in files {
+            a.write_repo(file, text);
+        }
+        git(&a.repo(), &["add", "-A"]);
+        git(&a.repo(), &["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "by hand"]);
+        a.head()
+    };
+    let bad = commit(&[(".gitattributes", "*.md filter=lfs\n"), ("personal/x/SKILL.md", "x v2\n")]);
+    a.client.sync(&Default::default()).await.unwrap();
+    let stopped = eventually(|| async { b.status().await.stopped }).await;
+    assert_eq!((stopped.commit, b.head()), (bad, before));
+    let good = commit(&[(".gitattributes", "# none\n"), ("personal/x/SKILL.md", "x v3\n")]);
+    a.client.sync(&Default::default()).await.unwrap();
+    applied(&b, &good).await;
+    assert_eq!(b.status().await.stopped, None);
+}
+
+/// A repo with SHA-256 commit ids reaches a Machine without one as it is.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_empty_machine_gets_a_sha256_repo() {
+    let mut a = machine("alpha").with_env("GIT_DEFAULT_HASH", "sha256");
+    a.start().await;
+    a.client.init().await.unwrap();
+    a.write_repo("personal/x/SKILL.md", "x v1\n");
+    let first = a.commit_all().await.sha;
+    assert_eq!(first.len(), 64);
+    let mut b = machine("beta");
+    b.start().await;
+    link(&a, &b).await;
+    applied(&b, &first).await;
+}
+
 // ---------------------------------------------------------------------------
 // The Git backup
 
@@ -1114,8 +1214,22 @@ async fn automatic_backup_catches_up_and_never_rewrites() {
 // ---------------------------------------------------------------------------
 // The real SSH
 
+/// What the client's key may do at an [`Sshd`].
+#[derive(Clone, Copy, PartialEq)]
+enum Login {
+    /// The one command and nothing else.
+    Forced,
+    /// What the client asks for, as native Tailscale SSH lets it: in a shell
+    /// with little but `HOME` and a short `PATH`, so with no
+    /// `XDG_RUNTIME_DIR`, and with sk1ll in `~/.local/bin`.
+    Bare,
+    /// The same, as an ordinary account whose `~/.ssh/authorized_keys` says
+    /// which keys may log in.
+    Account,
+}
+
 /// A disposable SSH server on this host: its own host key, config and
-/// `authorized_keys`, which forces `peer-serve` for the one key it knows.
+/// `authorized_keys`.
 struct Sshd {
     child: std::process::Child,
     dir: tempfile::TempDir,
@@ -1146,12 +1260,20 @@ fn executable(path: &Path, body: &str) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+/// The regular files under `dir`.
+fn files(dir: &Path) -> Vec<std::path::PathBuf> {
+    let entries = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap());
+    entries
+        .flat_map(|entry| match entry.file_type().unwrap() {
+            kind if kind.is_dir() => files(&entry.path()),
+            kind if kind.is_file() => vec![entry.path()],
+            _ => Vec::new(),
+        })
+        .collect()
+}
+
 impl Sshd {
-    /// `forced`: the client's key runs the one command and nothing else.
-    /// Otherwise it runs what the client asks for, as native Tailscale SSH
-    /// does: in a shell with little but `HOME` and a short `PATH`, so with
-    /// no `XDG_RUNTIME_DIR`, and with sk1ll in `~/.local/bin`.
-    fn start(serves: &DaemonMachine, forced: bool) -> Self {
+    fn start(serves: &DaemonMachine, login: Login) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let at = |name: &str| dir.path().join(name);
         for key in ["host", "client"] {
@@ -1169,16 +1291,18 @@ impl Sshd {
             .filter_map(|(key, value)| Some(format!("{}='{}'", key.to_str()?, value?.to_str()?)))
             .collect();
         let mut runs = format!("env {} '{}' peer-serve", env.join(" "), env!("CARGO_BIN_EXE_sk1ll-daemon"));
-        if !forced {
+        let home = serves.home.path();
+        if login != Login::Forced {
             // Never the account's own shell and HOME: that one is the developer's.
-            let home = serves.home.path();
             let sk1ll = home.join(".local/bin/sk1ll");
             let body = "[ \"$*\" = \"peer serve\" ] || exit 2";
             executable(&sk1ll, &format!("{body}\nexec '{}' peer-serve", env!("CARGO_BIN_EXE_sk1ll-daemon")));
             // Nor its programs: a sk1ll may be installed there.
             let bin = home.join("bin");
             std::fs::create_dir(&bin).unwrap();
-            std::os::unix::fs::symlink("/bin/sh", bin.join("sh")).unwrap();
+            for program in ["sh", "mkdir", "grep", "tail", "cat"] {
+                std::os::unix::fs::symlink(Path::new("/bin").join(program), bin.join(program)).unwrap();
+            }
             let shell = format!(
                 "exec env -i HOME='{}' PATH='{}' /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"",
                 home.display(),
@@ -1189,15 +1313,28 @@ impl Sshd {
         }
         let key = sk1ll_testkit::read(&at("client.pub"));
         sk1ll_testkit::write(&at("authorized_keys"), &format!("command=\"{runs}\",restrict {key}"));
+        let mut authorized = at("authorized_keys");
+        let mut account = String::new();
+        if login == Login::Account {
+            authorized = home.join(".ssh/authorized_keys");
+            // As an editor may leave it: without a newline at the end.
+            sk1ll_testkit::write(&authorized, key.trim_end());
+            account = format!("PermitUserRC no\nSetEnv HOME={} PATH={}\n", home.display(), home.join("bin").display());
+        }
         let config = format!(
             "ListenAddress 127.0.0.1:{port}\nHostKey {}\nAuthorizedKeysFile {}\nPidFile none\nStrictModes no\n\
-             UsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n",
+             UsePAM no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n{account}",
             at("host").display(),
-            at("authorized_keys").display()
+            authorized.display()
         );
         sk1ll_testkit::write(&at("sshd_config"), &config);
         let log = std::fs::File::create(at("sshd.log")).unwrap();
+        // Refused logins are part of the tests. An older sshd doesn't shut
+        // anyone out for them, and doesn't know the option.
+        let lenient = ["-o", "PerSourcePenalties=no"];
+        let knows = std::process::Command::new(SSHD).args(lenient).arg("-tf").arg(at("sshd_config")).output().unwrap();
         let child = std::process::Command::new(SSHD)
+            .args(if knows.status.success() { &lenient[..] } else { &[] })
             .args(["-D", "-e", "-f"])
             .arg(at("sshd_config"))
             .stderr(log)
@@ -1209,7 +1346,7 @@ impl Sshd {
     /// The SSH client for `m`: the real one, with this server's own config.
     fn client(&self, m: &DaemonMachine) -> std::path::PathBuf {
         let config = format!(
-            "Host laptop\n  HostName 127.0.0.1\n  Port {}\n  IdentityFile {}\n  IdentitiesOnly yes\n  \
+            "Host again\n  HostKeyAlias again\nHost third\n  HostKeyAlias third\nHost laptop again third\n  HostName 127.0.0.1\n  Port {}\n  IdentityFile {}\n  IdentitiesOnly yes\n  IdentityAgent none\n  \
              UserKnownHostsFile {}\n  GlobalKnownHostsFile none\n",
             self.port,
             self.dir.path().join("client").display(),
@@ -1240,7 +1377,7 @@ async fn over_ssh() {
     }
     let mut b = machine("laptop");
     b.start().await;
-    let sshd = Sshd::start(&b, true);
+    let sshd = Sshd::start(&b, Login::Forced);
     let mut a = machine("desktop");
     let ssh = sshd.client(&a);
     a = a.with_env("SK1LL_SSH", ssh.to_str().unwrap());
@@ -1277,6 +1414,55 @@ async fn over_ssh() {
     connected(&a, &b).await;
 }
 
+/// A host SSH has never seen is trusted from here, without a terminal: by
+/// the fingerprint the user saw, never by a mere yes. SSH keeps the key, so
+/// it is asked about once. A key that changed is not offered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_host_is_trusted_by_the_fingerprint_that_was_shown() {
+    if !has_sshd() {
+        return;
+    }
+    let mut b = machine("laptop");
+    b.start().await;
+    let sshd = Sshd::start(&b, Login::Forced);
+    let mut a = machine("desktop");
+    let ssh = sshd.client(&a);
+    a = a.with_env("SK1LL_SSH", ssh.to_str().unwrap());
+    a.start().await;
+    eventually(|| async { std::net::TcpStream::connect(("127.0.0.1", sshd.port)).ok() }).await;
+    let listed = std::process::Command::new("ssh-keygen").arg("-lf").arg(sshd.dir.path().join("host.pub")).output();
+    let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
+    let real = listed.split_whitespace().nth(1).unwrap();
+    let trust = async |destination: &str, fingerprint: &str| {
+        let trust = TrustHostRequest { destination: destination.into(), fingerprint: fingerprint.into() };
+        a.client.call::<ep::TrustHost>((), &trust).await
+    };
+
+    let checked = check(&a, "laptop").await;
+    let key = checked.host_key.unwrap();
+    assert_eq!((key.fingerprint.as_str(), key.kind.as_str(), &key.known_as[..]), (real, "ED25519", &[][..]));
+    assert!(key.host.contains("127.0.0.1"), "{key:?}");
+    assert!(!sshd.known_hosts().exists(), "looking trusts nothing");
+    let other = format!("SHA256:{}", "A".repeat(43));
+    let checked = trust("laptop", &other).await.unwrap();
+    assert_eq!(checked.host_key.unwrap().fingerprint, real, "the key there is asked about, not trusted");
+    assert_eq!(trust("laptop", "yes").await.unwrap_err().status, Some(400));
+    assert!(!sshd.known_hosts().exists());
+
+    let checked = trust("laptop", real).await.unwrap();
+    assert_eq!((checked.problem, checked.found.unwrap().machine.name), (None, "laptop".into()));
+    let checked = check(&a, "laptop").await;
+    assert_eq!((checked.problem, checked.host_key), (None, None), "it is known now");
+    // Under another name it is asked about again, as the same host.
+    let again = check(&a, "again").await.host_key.unwrap();
+    assert_eq!(again.fingerprint, real);
+    assert!(again.known_as.iter().any(|name| name.contains("127.0.0.1")), "{again:?}");
+
+    sshd.know(&sshd.dir.path().join("client.pub"));
+    let changed = check(&a, "laptop").await;
+    assert_eq!((changed.problem.unwrap().step, changed.host_key), (CheckStep::Host, None));
+}
+
 /// As on a tailnet with native Tailscale SSH: no `authorized_keys` command,
 /// but the one sk1ll asks for, in an environment that says neither where
 /// sk1ll is nor where its daemon listens. A daemon that isn't there, or is
@@ -1287,7 +1473,7 @@ async fn over_ssh_without_a_forced_command_or_an_environment() {
         return;
     }
     let mut b = machine("laptop");
-    let sshd = Sshd::start(&b, false);
+    let sshd = Sshd::start(&b, Login::Bare);
     sshd.know(&sshd.dir.path().join("host.pub"));
     let (mut a, first) = {
         let mut a = machine("desktop");
@@ -1319,4 +1505,111 @@ async fn over_ssh_without_a_forced_command_or_an_environment() {
 
     std::fs::remove_file(b.home.path().join(".local/bin/sk1ll")).unwrap();
     assert_eq!(stopped(&a, "laptop").await.step, CheckStep::Program);
+}
+
+/// A login that needs a passphrase puts the daemon's own key in place, once.
+/// From then on that key links the Machines, at each of their addresses, and
+/// opens nothing else. What the user typed is nowhere afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dedicated_key_is_installed_with_the_users_own_login() {
+    const SECRET: &str = "open sesame 7f3a";
+    if !has_sshd() {
+        return;
+    }
+    let mut b = machine("laptop");
+    b.start().await;
+    let sshd = Sshd::start(&b, Login::Account);
+    let at = |name: &str| sshd.dir.path().join(name);
+    let host = sk1ll_testkit::read(&at("host.pub"));
+    sk1ll_testkit::write(&sshd.known_hosts(), &format!("[127.0.0.1]:{} {host}again {host}", sshd.port));
+    let mut a = machine("desktop");
+    let ssh = sshd.client(&a);
+    a = a.with_env("SK1LL_SSH", ssh.to_str().unwrap());
+    a.start().await;
+    a.client.init().await.unwrap();
+    eventually(|| async { std::net::TcpStream::connect(("127.0.0.1", sshd.port)).ok() }).await;
+    let run = |options: &[&str], command: &str| {
+        let mut ssh = std::process::Command::new(&ssh);
+        ssh.args(["-o", "BatchMode=yes"]).args(options).args(["laptop", command]).stdin(std::process::Stdio::null());
+        String::from_utf8(ssh.output().unwrap().stdout).unwrap()
+    };
+    // Before anything is installed: the login is at home in the test's own
+    // directory, not in the developer's.
+    let home = b.home.path().display().to_string();
+    assert_eq!(run(&[], "echo $HOME; cd; pwd").lines().collect::<Vec<_>>(), [&home, &home]);
+    let locked = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", "", "-N", SECRET, "-f"])
+        .arg(at("client"))
+        .status();
+    assert!(locked.unwrap().success());
+
+    let authorized = b.home.path().join(".ssh/authorized_keys");
+    let before = sk1ll_testkit::read(&authorized);
+    let set_up = async |answers: &[(&str, &str)]| {
+        let answers = answers.iter().map(|(q, a)| KeyAnswer { question: q.to_string(), answer: a.to_string() });
+        let request = SetUpKeyRequest { destination: "laptop".into(), answers: answers.collect() };
+        a.client.call::<ep::SetUpKey>((), &request).await
+    };
+
+    let checked = check(&a, "laptop").await;
+    assert_eq!((checked.problem.unwrap().step, checked.offers_key), (CheckStep::Login, true));
+    let asks = set_up(&[]).await.unwrap();
+    let [question] = &asks.asked[..] else { panic!("{asks:?}") };
+    assert!(question.contains("passphrase") && asks.checked.is_none(), "{asks:?}");
+    let again = set_up(&[(question, "wrong")]).await.unwrap();
+    assert_eq!(again.asked, asks.asked, "{again:?}");
+    assert_eq!(sk1ll_testkit::read(&authorized), before);
+
+    let done = set_up(&[(question, SECRET)]).await.unwrap();
+    let checked = done.checked.unwrap();
+    assert_eq!((checked.problem, checked.found.unwrap().machine.name), (None, "laptop".into()));
+    assert!(!checked.offers_key && done.asked.is_empty());
+    let line = asks.line.unwrap();
+    assert_eq!(sk1ll_testkit::read(&authorized), format!("{before}\n{line}\n"));
+    // Done already: nothing is asked, and nothing added.
+    assert!(set_up(&[]).await.unwrap().checked.is_some());
+    assert_eq!(sk1ll_testkit::read(&authorized), format!("{before}\n{line}\n"));
+
+    let own_key = files(a.home.path()).into_iter().find(|f| f.ends_with("sk1ll_ed25519")).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&own_key).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let own = format!("IdentityFile={}", own_key.display());
+    assert!(!run(&["-F", "none", "-o", &own], "echo pwned").contains("pwned"));
+
+    let code = ask(&a, "laptop").await;
+    answer(&b, &asked(&b, &code).await, true).await.unwrap();
+    connected(&a, &b).await;
+    assert!(peer(&a, "laptop").await.unwrap().destinations[0].own_key);
+    // Another address of the same Machine takes it without being set up.
+    let again = check(&a, "again").await;
+    assert_eq!((again.problem, again.offers_key), (None, false));
+
+    // Without its line, a key of the user's that SSH tries too, and that runs
+    // some other command, isn't taken for it.
+    let unlocked = std::process::Command::new("ssh-keygen")
+        .args(["-q", "-p", "-P", SECRET, "-N", "", "-f"])
+        .arg(at("client"))
+        .status();
+    assert!(unlocked.unwrap().success());
+    let third = format!("[127.0.0.1]:{0} {host}again {host}third {host}", sshd.port);
+    sk1ll_testkit::write(&sshd.known_hosts(), &third);
+    sk1ll_testkit::write(&authorized, &format!("command=\"exit 3\",restrict {before}\n"));
+    assert!(check(&a, "third").await.found.is_none());
+    let noted = sk1ll_testkit::read(&own_key.with_file_name("destinations.json"));
+    assert!(noted.contains("again") && !noted.contains("third"), "{noted}");
+
+    // A line that lets the key do anything is not relied on.
+    let public = line.split_once("restrict ").unwrap().1;
+    sk1ll_testkit::write(&authorized, &format!("{before}\n{public}\n"));
+    assert_eq!(set_up(&[]).await.unwrap_err().status, Some(409));
+
+    a.stop();
+    for home in [&a.home, &b.home] {
+        for file in files(home.path()) {
+            let bytes = std::fs::read(&file).unwrap();
+            assert!(!bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()), "{}", file.display());
+        }
+    }
 }

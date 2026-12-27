@@ -22,11 +22,11 @@ use std::time::{Duration, Instant};
 use anyhow::Context;
 use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::process::{Child, ChildStdin, ChildStdout, Command as Process};
+use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::mpsc;
 
-use super::protocol::{self, Answer, Hello, PROTOCOL, Purpose, Refusal, Verdict};
-use super::{Link, Request, Stage, session};
+use super::protocol::{self, Answer, Claim, Hello, PROTOCOL, Purpose, Refusal, Side, Verdict, proof};
+use super::{Link, Request, Stage, key, session, ssh};
 use crate::daemon::{Daemon, now};
 use crate::error::Error;
 use crate::local_api::{CheckStep, Event, MachineName, PeerProblem};
@@ -97,28 +97,23 @@ pub(crate) fn check_destination(destination: &str) -> Result<(), Error> {
 }
 
 fn dial(d: &Daemon, destination: &str) -> anyhow::Result<Dialed> {
-    let mut ssh = Process::new(&d.cfg.ssh);
-    ssh.args(["-T", "-x", "-a"]);
-    for option in [
+    let own = key::options(&d.cfg, destination);
+    let mut options = vec![
         "BatchMode=yes",
         // Never a host nobody checked.
         "StrictHostKeyChecking=yes",
-        "ClearAllForwardings=yes",
-        "RemoteCommand=none",
-        "ConnectTimeout=15",
         "ServerAliveInterval=15",
         "ServerAliveCountMax=3",
         // Tailscale SSH says in a banner why it lets nobody in.
         "LogLevel=INFO",
-    ] {
-        ssh.args(["-o", option]);
-    }
+    ];
+    options.extend(own.iter().map(String::as_str));
+    let mut ssh = ssh::client(&d.cfg, &options);
     ssh.args(["--", destination, SERVE]);
     let mut child = ssh
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("running {}", d.cfg.ssh.display()))?;
     let (to, from) = (child.stdin.take().context("no stdin")?, child.stdout.take().context("no stdout")?);
@@ -137,7 +132,7 @@ fn dial(d: &Daemon, destination: &str) -> anyhow::Result<Dialed> {
 
 impl Dialed {
     /// Why no answer came. `heard`: one had, so the way there works.
-    async fn why(mut self, destination: &str, silence: String, heard: bool) -> PeerProblem {
+    async fn why(mut self, silence: String, heard: bool) -> PeerProblem {
         drop(self.to);
         drop(self.from);
         let patience = Duration::from_secs(2);
@@ -149,13 +144,13 @@ impl Dialed {
         if heard {
             return PeerProblem::at(CheckStep::Reach, if said.is_empty() { silence } else { said });
         }
-        diagnose(destination, &said, ended.and_then(|status| status.code()), silence)
+        diagnose(&said, ended.and_then(|status| status.code()), silence)
     }
 }
 
 /// What SSH's words and exit code say about a connection that got no answer.
 /// Only what is certain to need somebody is said to; the rest may pass.
-fn diagnose(destination: &str, said: &str, code: Option<i32>, silence: String) -> PeerProblem {
+fn diagnose(said: &str, code: Option<i32>, silence: String) -> PeerProblem {
     let says = |texts: &[&str]| texts.iter().any(|text| said.contains(text));
     let (step, hint) = if says(&["requires an additional check", "https://login.tailscale.com/"]) {
         let hint = "Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action \"accept\" \
@@ -166,12 +161,11 @@ fn diagnose(destination: &str, said: &str, code: Option<i32>, silence: String) -
                     as which user, not authorized_keys";
         (CheckStep::Login, hint.to_string())
     } else if says(&["Host key verification failed", "REMOTE HOST IDENTIFICATION HAS CHANGED"]) {
-        let hint =
-            format!("SSH can't verify the host: run `ssh {destination}` once in a terminal and check its fingerprint");
-        (CheckStep::Host, hint)
+        let hint = "SSH can't verify the host: its key isn't in known_hosts, or is another one than before";
+        (CheckStep::Host, hint.to_string())
     } else if says(&["Permission denied (", "Too many authentication failures"]) {
-        let hint = "SSH can't log in without asking: the daemon needs a key without a passphrase, or an agent it can \
-                    reach";
+        let hint = "SSH can't log in without asking: the daemon needs a dedicated key (`sk1ll peer key`), one without \
+                    a passphrase, or an agent it can reach";
         (CheckStep::Login, hint.to_string())
     } else if matches!(code, Some(126 | 127)) {
         let hint = "sk1ll doesn't start there: it is looked for in the PATH, ~/.local/bin and ~/.cargo/bin, or where \
@@ -188,6 +182,11 @@ fn diagnose(destination: &str, said: &str, code: Option<i32>, silence: String) -
     };
     let message = [hint.as_str(), said].into_iter().filter(|text| !text.is_empty()).collect::<Vec<_>>().join(". ");
     PeerProblem::at(step, crate::auth::redact(&message))
+}
+
+/// Whether a dedicated key would get past `problem`: Tailscale SSH looks at no key.
+pub(crate) fn needs_key(problem: &PeerProblem) -> bool {
+    problem.step == CheckStep::Login && !problem.message.starts_with("Tailscale SSH")
 }
 
 /// Reads the answer, past what a login script printed before it.
@@ -220,7 +219,7 @@ async fn greet(dialed: &mut Dialed, hello: &Hello) -> Result<Answer, Fault> {
 }
 
 impl Daemon {
-    pub(crate) fn hello(&self, purpose: Purpose, key: &str) -> Hello {
+    pub(crate) fn hello(&self, purpose: Purpose, nonce: &str) -> Hello {
         let root = self.repo_root();
         Hello {
             sk1ll_peer: PROTOCOL,
@@ -228,13 +227,13 @@ impl Daemon {
             machine: MachineName { id: self.peers.id().to_string(), name: self.machine_id.clone() },
             roots: if self.require_repo().is_ok() { plumbing::roots(root).unwrap_or_default() } else { Vec::new() },
             purpose,
-            key: key.to_string(),
+            nonce: nonce.to_string(),
         }
     }
 
-    async fn our_hello(self: &Arc<Self>, purpose: Purpose, key: &str) -> anyhow::Result<Hello> {
-        let key = key.to_string();
-        Ok(self.reading(move |d| Ok(d.hello(purpose, &key))).await?)
+    async fn our_hello(self: &Arc<Self>, purpose: Purpose, nonce: &str) -> anyhow::Result<Hello> {
+        let nonce = nonce.to_string();
+        Ok(self.reading(move |d| Ok(d.hello(purpose, &nonce))).await?)
     }
 }
 
@@ -271,11 +270,14 @@ pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str) -> Result<Hello, P
         Ok(Answer { hello: Some(hello), .. }) => hello,
         Ok(_) => return Err(PeerProblem::at(CheckStep::Protocol, "the other side didn't say who it is")),
         Err(Fault::Problem(problem)) => return Err(problem),
-        Err(Fault::Silent(silence)) => return Err(dialed.why(destination, silence, false).await),
+        Err(Fault::Silent(silence)) => return Err(dialed.why(silence, false).await),
         Err(Fault::Over(_) | Fault::Later(_)) => {
             return Err(PeerProblem::at(CheckStep::Machine, "it has no such link"));
         }
     };
+    if !theirs.is_proper() {
+        return Err(PeerProblem::at(CheckStep::Protocol, "the other side doesn't say properly who it is"));
+    }
     if theirs.machine.id == hello.machine.id {
         return Err(PeerProblem::at(CheckStep::Machine, format!("{destination} is this Machine")));
     }
@@ -481,12 +483,12 @@ fn another(destination: &str, theirs: &Hello, link: &Link) -> PeerProblem {
 /// One connection of `link`, from dialing to its end.
 async fn connect(d: &Arc<Daemon>, link: &Link, destination: &str) -> Result<(), Fault> {
     let purpose = if link.stage == Stage::Linked { Purpose::Connect } else { Purpose::Pair };
-    let hello = d.our_hello(purpose, &link.key).await?;
+    let hello = d.our_hello(purpose, &super::random_hex(32)?).await?;
     let mut dialed = dial(d, destination)?;
     let mut heard = false;
     let theirs = match agree(d, link, destination, &hello, &mut dialed, &mut heard).await {
         Ok(theirs) => theirs,
-        Err(Fault::Silent(silence)) => return Err(dialed.why(destination, silence, heard).await.into()),
+        Err(Fault::Silent(silence)) => return Err(dialed.why(silence, heard).await.into()),
         Err(fault) => return Err(fault),
     };
     // Refused: it connected here meanwhile, or the link was removed.
@@ -505,6 +507,8 @@ async fn agree(
     heard: &mut bool,
 ) -> Result<Hello, Fault> {
     let mut answered = greet(dialed, hello).await?;
+    // It knows the link's key, or was just told it.
+    let mut shares_key = false;
     loop {
         *heard = true;
         if let Some(theirs) = &answered.hello
@@ -513,14 +517,29 @@ async fn agree(
             return Err(another(destination, theirs, link).into());
         }
         match (answered.verdict, answered.hello) {
-            (Verdict::Connected, Some(theirs)) => {
+            (Verdict::Prove { nonce, proof: shown }, Some(theirs)) if !shares_key => {
+                let (dials, answers) = ((&*hello.machine.id, &*hello.nonce), (&*theirs.machine.id, &*nonce));
+                let knows = shown == proof(&link.key, Side::Answers, dials, answers);
+                let claim = match hello.purpose {
+                    _ if knows => Claim { proof: proof(&link.key, Side::Dials, dials, answers), key: String::new() },
+                    Purpose::Pair => Claim { proof: String::new(), key: link.key.clone() },
+                    // It is linked with this Machine by another key: this link is over.
+                    _ => return Err(Fault::Over(Stage::Removed)),
+                };
+                shares_key = true;
+                // If this fails, what SSH says is why.
+                let _ = protocol::write(&mut dialed.to, &claim).await;
+                let late = |_| Fault::Silent("no answer in time".into());
+                answered = tokio::time::timeout(ANSWER, answer(&mut dialed.from)).await.map_err(late)??;
+            }
+            (Verdict::Connected, Some(theirs)) if shares_key => {
                 // Checked on both ends: each trusts only itself.
                 if !same_repo(&hello.roots, &theirs.roots, link.root.as_ref()) {
                     return Err(PeerProblem::at(CheckStep::Repo, OTHER_REPO).into());
                 }
                 return Ok(theirs);
             }
-            (Verdict::Waiting, _) => {
+            (Verdict::Waiting, _) if shares_key => {
                 d.peers.set_problem(&link.id, Some(destination), None);
                 d.event(Event::Peers);
                 answered = answer(&mut dialed.from).await?;
@@ -532,7 +551,7 @@ async fn agree(
             }
             (Verdict::Refused { reason: Refusal::Busy, message }, _) => return Err(Fault::Later(message)),
             (Verdict::Refused { reason, message }, _) => return Err(refusal(reason, message).into()),
-            (Verdict::Connected | Verdict::Here, _) => {
+            (Verdict::Connected | Verdict::Waiting | Verdict::Prove { .. } | Verdict::Here, _) => {
                 return Err(PeerProblem::at(CheckStep::Protocol, "the other side didn't take the connection").into());
             }
         }
@@ -597,12 +616,27 @@ async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
     }
     let theirs: Hello = serde_json::from_value(value).context("reading its hello")?;
     let id = theirs.machine.id.clone();
-    let link = d.peers.link(&id);
-    let ours_too = link.as_ref().filter(|link| !theirs.key.is_empty() && link.key == theirs.key);
     if theirs.purpose == Purpose::Probe {
         return protocol::write(&mut to, &answer(Verdict::Here)).await;
     }
-    if id == ours.machine.id || sk1ll_core::git::exchange::peer_ref(&id).is_err() || theirs.key.is_empty() {
+    if id == ours.machine.id || !theirs.is_proper() {
+        return protocol::write(&mut to, &refused(Refusal::NotLinked, "that is no Machine to link")).await;
+    }
+    // One the other side has ended needs a new agreement.
+    let link = d.peers.link(&id).filter(|link| link.stage.dials());
+    let nonce = super::random_hex(32)?;
+    let shows = |side| {
+        let of = |link: &Link| proof(&link.key, side, (&id, &theirs.nonce), (&ours.machine.id, &nonce));
+        link.as_ref().map(of).unwrap_or_default()
+    };
+    protocol::write(&mut to, &answer(Verdict::Prove { nonce: nonce.clone(), proof: shows(Side::Answers) })).await?;
+    let claim =
+        tokio::time::timeout(ANSWER, protocol::read::<Claim, _>(&mut from)).await.context("no proof in time")??;
+    let Some(claim) = claim else { return Ok(()) };
+    let proven = !claim.proof.is_empty() && claim.proof == shows(Side::Dials);
+    let ours_too = link.as_ref().filter(|link| proven || link.key == claim.key);
+    let key = ours_too.map_or(claim.key, |link| link.key.clone());
+    if key.is_empty() {
         return protocol::write(&mut to, &refused(Refusal::NotLinked, "that is no Machine to link")).await;
     }
     if !same_repo(&ours.roots, &theirs.roots, ours_too.and_then(|link| link.root.as_ref())) {
@@ -613,14 +647,14 @@ async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
             let message = format!("{} has no such link", d.machine_id);
             return protocol::write(&mut to, &refused(Refusal::NotLinked, &message)).await;
         }
-        if d.peers.declined(&theirs.key) {
+        if d.peers.declined(&key) {
             let message = format!("the user of {} declined", d.machine_id);
             return protocol::write(&mut to, &refused(Refusal::Declined, &message)).await;
         }
         let (answered, mut waiting) = mpsc::unbounded_channel();
         let connection = d.peers.request(Request {
             machine: theirs.machine.clone(),
-            key: theirs.key.clone(),
+            key: key.clone(),
             roots: theirs.roots.clone(),
             at: now(),
             answer: answered,
@@ -643,7 +677,7 @@ async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
             None => return Ok(()),
         }
     }
-    let commands = match d.peers.begin(&id, &theirs.key, None) {
+    let commands = match d.peers.begin(&id, &key, None) {
         Ok(commands) => commands,
         Err(Refusal::Busy) => {
             return protocol::write(&mut to, &refused(Refusal::Busy, "the link has a connection already")).await;

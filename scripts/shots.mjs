@@ -34,6 +34,13 @@ const states = {
   "connect": { scenario: "alone", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
     { at: "#peer-destination", type: "me@desktop" }, { at: "[role=dialog] button", text: "Find Machine", click: true }] },
+  "connect-trust": { scenario: "alone", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
+    { at: 'button[aria-label="Use nas"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true }] },
+  "connect-key": { scenario: "alone", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
+    { at: 'button[aria-label="Use attic"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true },
+    { at: "[role=dialog] button", text: "Set up a dedicated key", click: true }, { at: "[role=dialog] button", text: "Add it by hand" }] },
   "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review both sides", click: true }] },
   "settings": { scenario: "default", steps: [{ at: "nav button", text: "Settings", click: true }] },
   "draft": { scenario: "default", steps: [{ at: "nav button", text: "Draft", click: true }] },

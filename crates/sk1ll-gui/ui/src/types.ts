@@ -48,8 +48,8 @@ export type CheckStep = 'reach' | 'host' | 'login' | 'program' | 'protocol' | 'd
 export interface PeerProblem { step: CheckStep; message: string; lasting: boolean }
 // Where the commit it last said it applied stands against this Machine's. `unknown`: that commit isn't here.
 export type PeerSync = 'same' | 'behind' | 'ahead' | 'diverged' | 'unknown';
-// One way to reach a linked Machine over SSH. `problem`: why the last try there failed, also while another is in use.
-export interface PeerDestination { destination: string; in_use: boolean; problem?: PeerProblem }
+// One way to reach a linked Machine over SSH. `own_key`: with the key dedicated to sk1ll. `problem`: why the last try there failed, also while another is in use.
+export interface PeerDestination { destination: string; in_use: boolean; own_key: boolean; problem?: PeerProblem }
 // A linked Machine. Unless it is connected, its report and Assignment are as of `last_contact`.
 export interface PeerView extends MachineName {
   // Where this Machine reaches it, the preferred first; empty if it connects here.
@@ -65,8 +65,14 @@ export interface PeerView extends MachineName {
 // `id` names this very request: an answer to it answers no other.
 export interface PeerRequest { id: string; machine: MachineName; code: string; at: number; brings_repo: boolean }
 export interface PeersView { machine: MachineName; peers: PeerView[]; requests: PeerRequest[] }
-// Where connecting stopped, or who answers.
-export interface PeerCheck { problem?: PeerProblem; found?: FoundMachine }
+// The key of a host SSH has never seen. `known_as`: other hosts it already trusts with this very key.
+export interface HostKey { host: string; kind: string; fingerprint: string; known_as: string[] }
+export interface TrustHostRequest { destination: string; fingerprint: string }
+// `asked`: what SSH asks, in its words; an answer to one can be enough. `line`: what to add to authorized_keys by hand.
+export interface KeySetup { checked?: PeerCheck; asked: string[]; problem?: string; line?: string }
+export interface SetUpKeyRequest { destination: string; answers: { question: string; answer: string }[] }
+// Where connecting stopped, or who answers. `offers_key`: the key dedicated to sk1ll could be set up there. With `host_key`, trusting that key goes on.
+export interface PeerCheck { problem?: PeerProblem; host_key?: HostKey; offers_key: boolean; found?: FoundMachine }
 // `brings_repo`: this Machine has no repo and gets its; `takes_repo`: the other way round.
 // `linked`: it is linked or asked already, and adding it adds the destination.
 export interface FoundMachine { machine: MachineName; version: string; brings_repo: boolean; takes_repo: boolean; linked: boolean }

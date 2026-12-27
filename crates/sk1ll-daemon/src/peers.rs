@@ -4,12 +4,18 @@
 //!
 //! - [`protocol`]: what two daemons say to each other, over any byte stream.
 //! - [`link`]: getting such a stream, through SSH, and pairing.
+//! - [`hostkey`]: trusting a host SSH doesn't know yet.
+//! - [`key`]: a key of its own, dedicated to links.
+//! - [`ssh`]: the user's SSH client, and what it asks.
 //! - [`session`]: a connected pair keeping each other up to date.
 //! - [`tailnet`]: destinations to suggest, if Tailscale runs here.
 
+pub(crate) mod hostkey;
+pub(crate) mod key;
 pub(crate) mod link;
 pub(crate) mod protocol;
 pub(crate) mod session;
+pub(crate) mod ssh;
 pub(crate) mod tailnet;
 
 use std::collections::{BTreeMap, VecDeque};
@@ -68,8 +74,7 @@ impl Stage {
             Self::Asked => false,
             Self::Declined => self == Self::Asked,
             Self::Removed => self.dials(),
-            // It holds the key, so it agreed, whatever it said before.
-            Self::Linked => true,
+            Self::Linked => self.dials(),
         }
     }
 }
@@ -342,7 +347,7 @@ impl Peers {
 
     /// Registers the one session the link with `key` may have, over the
     /// destination `to` or from there. Refused if it has one, or if there is
-    /// no such link (any more).
+    /// no such link (any more), or the other side has ended it.
     pub(crate) fn begin(
         &self,
         id: &str,
@@ -351,7 +356,7 @@ impl Peers {
     ) -> Result<mpsc::UnboundedReceiver<Command>, Refusal> {
         // Held to the end: a link removed meanwhile must not get a session.
         let links = lock(&self.links);
-        if !links.iter().any(|link| link.id == id && link.key == key) {
+        if !links.iter().any(|link| link.id == id && link.key == key && link.stage.dials()) {
             return Err(Refusal::NotLinked);
         }
         let mut live = self.live();
@@ -399,12 +404,14 @@ impl Peers {
         }
     }
 
-    pub(crate) fn destinations(&self, link: &Link) -> Vec<PeerDestination> {
+    /// `own_key`: the destinations the dedicated key is used at.
+    pub(crate) fn destinations(&self, link: &Link, own_key: &[String]) -> Vec<PeerDestination> {
         let in_use = self.connected_to(&link.id);
         let live = self.live();
         let view = |to: &String| PeerDestination {
             destination: to.clone(),
             in_use: in_use.as_ref() == Some(to),
+            own_key: own_key.contains(to),
             problem: live.problems.get(&(link.id.clone(), Some(to.clone()))).cloned(),
         };
         link.destinations.iter().map(view).collect()
@@ -418,7 +425,7 @@ impl Peers {
             self.live().problems.get(&(link.id.clone(), None)).cloned()
         } else {
             // One that wasn't tried yet, or waits for an answer, may do.
-            let tried: Option<Vec<_>> = self.destinations(link).into_iter().map(|to| to.problem).collect();
+            let tried: Option<Vec<_>> = self.destinations(link, &[]).into_iter().map(|to| to.problem).collect();
             tried.and_then(|problems| problems.into_iter().next())
         };
         let state = match link.stage {

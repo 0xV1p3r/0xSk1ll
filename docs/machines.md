@@ -15,17 +15,19 @@ There is no server to run. [ADR 0011](adr/0011-machines-are-autonomous-peers.md)
 
 ## Connect two Machines
 
-You need SSH access from one Machine to the other, without a password prompt. One direction is enough: a single connection carries updates both ways. If you use Tailscale, read [On a tailnet](#on-a-tailnet) too.
+You need SSH access from one Machine to the other. One direction is enough: a single connection carries updates both ways. If you use Tailscale, read [On a tailnet](#on-a-tailnet) too.
 
 1. Install the same release of `sk1ll` on both, and run the daemon on both (see [Run the daemon](#run-the-daemon)).
-2. Connect once by hand with `ssh me@laptop` and check the host's fingerprint. The daemon refuses a host that isn't in `known_hosts`, and it can't answer a passphrase prompt, so use a key without one or an agent the daemon can reach.
+2. Make sure you can log in with `ssh me@laptop`. If that asks for a password or passphrase, sk1ll offers to set up [a key of its own](#a-dedicated-key) in the next step.
 3. Ask to be linked. On desktop:
 
    ```sh
    sk1ll peer add me@laptop
    ```
 
-   This shows which Machine answers there and asks you to confirm it, then prints a six-digit code. The destination is anything `ssh` takes, such as a `Host` from `~/.ssh/config`.
+   If SSH has never connected to laptop, this first shows the fingerprint of its host key and asks whether you trust it. Compare it with what `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` prints on laptop. SSH then remembers the key in `known_hosts`, and a host it knows already isn't asked about. `--yes` doesn't answer this question.
+
+   Then it shows which Machine answers there and asks you to confirm it, then prints a six-digit code. The destination is anything `ssh` takes, such as a `Host` from `~/.ssh/config`.
 4. Agree on laptop, after checking that it shows the same code:
 
    ```sh
@@ -47,8 +49,8 @@ The daemon connects the way it always does and shows how far it got, one step af
 | Step | If it fails |
 |---|---|
 | The host is reachable over SSH | It is off, or the network or name doesn't lead there. |
-| Its host key is verified | Run `ssh me@laptop` once and check the fingerprint. |
-| It lets this Machine log in without asking | Use a key without a passphrase, or an agent the daemon can reach. A key that works in your terminal may be in an agent that a systemd service doesn't see. |
+| Its host key is verified | If the host is new, you are asked to trust it. If its key changed, sk1ll never offers that: find out why, then remove the old key with `ssh-keygen -R laptop`. |
+| It lets this Machine log in without asking | Set up [a dedicated key](#a-dedicated-key). Otherwise use a key without a passphrase, or an agent the daemon can reach. A key that works in your terminal may be in an agent that a systemd service doesn't see. |
 | sk1ll starts there | It is looked for in the `PATH` SSH sets, then in `~/.local/bin` and `~/.cargo/bin`. An old `sk1ll` that is found first counts as too old. |
 | Both speak the same protocol | Install the same release on both. |
 | The daemon runs there | Start it there, and turn on lingering (see [Run the daemon](#run-the-daemon)). |
@@ -78,7 +80,7 @@ sk1ll peer reach laptop me@laptop.lan me@laptop # sets all of them, the preferre
 
 The daemon tries them in order and uses the first that works. A destination that doesn't answer costs up to 15 seconds before the next one is tried. One that needs you, such as a refused login, is left out for 10 minutes and doesn't hold up the others. While a later destination is in use, the daemon looks for a preferred one every 10 minutes, and right after `sk1ll peer check`. If the Machine answers there, the connection finishes what it is doing and moves.
 
-Every destination has a host key of its own in `known_hosts`, so connect to each once by hand. An address such as `192.168.1.20` can belong to another computer on another network. The host key check stops the daemon there, before it sends anything.
+Every destination has an entry of its own in `known_hosts`, so you are asked to trust each one once when you add it. If it has the same key as a host you already trust, the question says so. `peer reach` doesn't connect, so run `sk1ll peer check` for a new destination you set with it. An address such as `192.168.1.20` can belong to another computer on another network. The host key check stops the daemon there, before it sends anything.
 
 ### On a tailnet
 
@@ -110,11 +112,28 @@ If you use Tailscale SSH, allow the login with an `accept` rule:
 
 With the action `check`, Tailscale asks you to sign in again in a browser, every 12 hours by default. A daemon can't do that, so the link goes down each time. `sk1ll peer check` says when this is the reason.
 
-In both cases the policy must let the connecting Machine reach port 22 of the other. The reverse direction isn't needed. Connect once by hand first so that the host key is in `known_hosts`. Turning Tailscale SSH on or off can change that key.
+In both cases the policy must let the connecting Machine reach port 22 of the other. The reverse direction isn't needed. Turning Tailscale SSH on or off can change that key.
+
+### A dedicated key
+
+The daemon connects whenever a link needs it, so your own key would need an agent that never asks, or no passphrase. A key dedicated to sk1ll avoids both:
+
+```sh
+sk1ll peer key me@laptop
+```
+
+In the app, choose **Set up a dedicated key** while you connect a Machine, or **Dedicated key…** next to a destination in a Machine's Details. `sk1ll peer add` offers it when SSH can't log in without asking.
+
+sk1ll logs in once, the way you do. If SSH asks for a password, a passphrase or a code, you type it in the app or the terminal. It is passed to SSH for that login and isn't stored or logged. sk1ll then adds one line to `~/.ssh/authorized_keys` on laptop, which holds the key to `sk1ll peer serve`: it opens no shell, forwards nothing and copies no files. Before it uses the key, it checks that laptop keeps it to that. If you would rather add the line yourself, sk1ll shows it.
+
+- There is one key per Machine, `~/.config/sk1ll/ssh/sk1ll_ed25519`. It has no passphrase, as the daemon has to use it on its own. Whoever copies it can talk to the daemon on laptop as desktop's SSH login does, but can't link without your approval there.
+- Destinations that take the key are dialed with it first and without an agent, so no password manager is asked. If the key is refused, SSH still tries key files named in your `~/.ssh/config`. Another address of the same Machine is recognized when you check or add it.
+- It doesn't work with [Tailscale SSH](#on-a-tailnet), which ignores `authorized_keys`. sk1ll says so and changes nothing.
+- To take it back, delete the line that ends in `sk1ll@desktop` on laptop.
 
 ### Restrict the SSH key
 
-The daemon runs one command on the other Machine, `sk1ll peer serve`, which hands the connection to the daemon there. Force that command for a key of its own, and the key can do nothing else. In `~/.ssh/authorized_keys` on laptop:
+[A dedicated key](#a-dedicated-key) is restricted already. This is for a key you made yourself. The daemon runs one command on the other Machine, `sk1ll peer serve`, which hands the connection to the daemon there. Force that command, and the key can do nothing else. In `~/.ssh/authorized_keys` on laptop:
 
 ```
 command="/home/me/.local/bin/sk1ll peer serve",restrict ssh-ed25519 AAAA... desktop
@@ -173,7 +192,7 @@ Laptop's engine makes the change, and only if its Assignment is still the one de
 sk1ll peer remove laptop
 ```
 
-This closes the connection, and laptop is refused until the two are linked again. Laptop then shows the link as ended and stops trying. Commits it sent stay. SSH access is separate: remove the key from `~/.ssh/authorized_keys` on the Machine that was connected to, or it can still log in there.
+This closes the connection, and laptop is refused until the two are linked again. Laptop then shows the link as ended and stops trying. Commits it sent stay. SSH access is separate: remove the key from `~/.ssh/authorized_keys` on the Machine that was connected to, or it can still log in there. A [dedicated key](#a-dedicated-key) is in the line that ends in `sk1ll@` and the other Machine's name.
 
 ## Back up to a Git remote
 

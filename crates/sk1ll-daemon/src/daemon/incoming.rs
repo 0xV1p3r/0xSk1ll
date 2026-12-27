@@ -113,38 +113,56 @@ impl Daemon {
     fn advance_locally(&self, eng: &mut Engine) -> Result<()> {
         let root = self.repo_root().to_path_buf();
         let repo = Repo::open_git_only(&root)?;
-        let mut pinned = None;
-        match self.lifecycle().pull().clone() {
-            PullState::Clear => {}
-            PullState::Pending { source, baseline, .. } => {
-                if let PullResult::Blocked { baseline, .. } = self.apply_tip(eng, source, &baseline, None)?.0 {
-                    pinned = Some(baseline);
+        // Why the last tip tried can't be used at all, unless one that
+        // includes it can.
+        let mut unusable = None;
+        // The commit it stops at, if it does.
+        let mut stops_at = |eng: &mut Engine, source, tip: &str| {
+            let applied = self.apply_tip(eng, source, tip, None);
+            let stopped = matches!(self.lifecycle().pull(), PullState::Blocked { baseline, .. } if baseline == tip);
+            match applied {
+                Ok((PullResult::Blocked { baseline, .. }, _)) => {
+                    unusable = None;
+                    Ok(Some(baseline))
                 }
-            }
-            PullState::Blocked { source, baseline, .. } => {
-                if repo.relation(&baseline).is_ok_and(|r| r == Relation::Newer)
-                    && matches!(self.apply_tip(eng, source, &baseline, None)?.0, PullResult::Blocked { .. })
-                {
-                    pinned = Some(baseline);
+                Ok(_) => {
+                    unusable = None;
+                    Ok(None)
                 }
+                Err(e) if stopped => {
+                    unusable = Some(e);
+                    Ok(Some(tip.to_string()))
+                }
+                Err(e) => Err(e),
             }
-        }
+        };
+        let last = self.lifecycle().pull().clone();
+        let mut pinned = match last {
+            PullState::Pending { source, baseline, .. } => stops_at(eng, source, &baseline)?,
+            PullState::Blocked { source, baseline, .. }
+                if repo.relation(&baseline).is_ok_and(|r| r == Relation::Newer) =>
+            {
+                stops_at(eng, source, &baseline)?
+            }
+            _ => None,
+        };
         if plumbing::rev(&root, "HEAD")?.is_none() {
-            return Ok(());
+            return unusable.map_or(Ok(()), Err);
         }
         for (id, tip) in exchange::peer_tips(&root)? {
+            // Its link was removed, and what it sent is about to be.
+            if self.peers.link(&id).is_none() {
+                continue;
+            }
             // Stopped at one update, only one that includes it takes its place.
             let supersedes =
                 |pinned: &String| *pinned != tip && plumbing::is_ancestor(&root, pinned, &tip).unwrap_or(false);
             if pinned.as_ref().is_some_and(|pinned| !supersedes(pinned)) || repo.relation(&tip)? != Relation::Newer {
                 continue;
             }
-            pinned = match self.apply_tip(eng, Some(Source::Peer(id)), &tip, None)?.0 {
-                PullResult::Blocked { baseline, .. } => Some(baseline),
-                _ => None,
-            };
+            pinned = stops_at(eng, Some(Source::Peer(id)), &tip)?;
         }
-        Ok(())
+        unusable.map_or(Ok(()), Err)
     }
 
     /// Moves onto `incoming`, whose objects are here, and records where that
@@ -254,7 +272,12 @@ impl Daemon {
         self.blocking(move |d, eng| {
             d.require_repo()?;
             d.lock_repo(eng)?;
-            let repo = Repo::open_git_only(d.repo_root())?;
+            let root = d.repo_root();
+            let now = exchange::peer_tips(root)?.into_iter().map(|(_, tip)| tip).chain(plumbing::remote_head(root)?);
+            if !now.into_iter().any(|tip| tip == req.theirs) {
+                return Err(Error::Conflict("the other side has moved on since the preview; look at it again".into()));
+            }
+            let repo = Repo::open_git_only(root)?;
             let message = req.message.filter(|m| !m.trim().is_empty());
             let message = message.unwrap_or_else(|| format!("merge changes on {}", d.machine_id));
             let author = if repo.has_git_identity()? { None } else { Some(sk1ll_core::machine_author(&d.machine_id)) };

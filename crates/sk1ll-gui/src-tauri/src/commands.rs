@@ -132,6 +132,8 @@ command!(peers() => Peers((), &()));
 command!(probe_peer(destination: String) => ProbePeer((), &ProbePeerRequest { destination }));
 command!(set_peer_destinations(id: String, destinations: Vec<String>) => SetPeerDestinations(&id, &SetPeerDestinations { destinations }));
 command!(tailnet() => Tailnet((), &()));
+command!(trust_host(request: TrustHostRequest) => TrustHost((), &request));
+command!(set_up_key(request: SetUpKeyRequest) => SetUpKey((), &request));
 command!(add_peer(request: AddPeerRequest) => AddPeer((), &request));
 command!(
     answer_peer(id: String, request: String, accept: bool) =>
