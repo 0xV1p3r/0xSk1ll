@@ -1,4 +1,4 @@
 # The toolchain CI and release builds use.
 [toolchain]
-channel = "1.100"
+channel = "1.101"
 components = ["rustfmt", "clippy"]
