@@ -73,15 +73,15 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   // A query word nothing matches empties the list and says so.
   await user.click(trigger);
   input = await screen.findByRole('combobox', { name: 'Search commands' });
-  await user.type(input, 'baseline missing');
+  await user.type(input, 'pull missing');
   expect(screen.queryAllByRole('option')).toHaveLength(0);
   expect((await dialog('Jump to')).getByRole('status').textContent).toBe('No matching commands');
   expect(input.hasAttribute('aria-activedescendant')).toBe(false);
   // An action runs in place, so focus goes back to where it was.
   await user.clear(input);
-  await user.type(input, 'baseline action');
-  await user.click(screen.getByRole('option', { name: 'Action: Pull Baseline' }));
-  expect(await screen.findByText('Baseline is up to date')).toBeTruthy();
+  await user.type(input, 'pull action');
+  await user.click(screen.getByRole('option', { name: 'Action: Pull from backup' }));
+  expect(await screen.findByText('Already up to date')).toBeTruthy();
   expect(daemon.sent('pull')).toEqual([{}]);
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 
@@ -101,7 +101,7 @@ it('jumps anywhere from the command palette, matching every word in any order, a
 
 it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
   const { user } = launch('linked', { hash: '#/library' });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');
   const input = await screen.findByRole('combobox', { name: 'Search commands' });
   if (query) await user.type(input, query);
@@ -115,7 +115,7 @@ it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifica
 
 it('keeps the palette highlight on its command while the list changes, and runs an action once at a time in one toast', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');
   let input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, 'skill:');
@@ -146,7 +146,7 @@ it('keeps the palette highlight on its command while the list changes, and runs 
 
 it('asks before Back closes a dialog with typed text', async () => {
   const { user } = launch('linked', { hash: '#/library' });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'new skill{Enter}');
   const name = (await dialog('New Skill')).getByLabelText('Name');
@@ -163,7 +163,7 @@ it('asks before Back closes a dialog with typed text', async () => {
 
 it('covers the App while the Daemon is gone, and gives back the open dialog with its text', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');
   await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'new skill{Enter}');
   const name = (await dialog('New Skill')).getByLabelText('Name') as HTMLInputElement;
@@ -195,13 +195,13 @@ it('offers Retry when the Library can\'t be read at first, not an empty Library'
   expect(main().queryByText('Nothing in the Library yet')).toBeNull();
   daemon.restore('skills');
   await user.click(main().getByRole('button', { name: 'Retry' }));
-  expect(await screen.findByRole('table', { name: 'Skills' })).toBeTruthy();
+  expect(await screen.findByRole('table', { name: 'Skills and Rules' })).toBeTruthy();
 });
 
 it('toggles the sidebar with Ctrl+B outside text fields and dialogs, and remembers it only in a wide window', async () => {
   const width = window.innerWidth;
   const { user } = launch('linked', { hash: '#/library' });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   const state = () => document.querySelector('[data-slot="sidebar"]')!.getAttribute('data-state');
   try {
     await user.click(screen.getByRole('searchbox'));
@@ -234,7 +234,7 @@ it('finds a new place for the focus when the focused control is disabled, and re
 it('refreshes what each Daemon notification touches and leaves the rest alone', async () => {
   const { daemon } = launch('linked', { hash: '#/library' });
   await heading('Library');
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   const watched = ['skills', 'imports', 'peers'];
   await waitFor(() => expect(watched.every(cmd => daemon.sent(cmd).length)).toBe(true));
   const refreshed = async (event: Parameters<typeof notify>[0], expected: string[], payload?: unknown) => {

@@ -57,7 +57,7 @@ fn reject_moved_keys(table: &toml::Table, path: &Path) -> Result<()> {
     let mut moved = Vec::new();
     if table.contains_key("targets") {
         moved.push(
-            "`[targets]` moved to machine-local harness config (`[harnesses.<name>]` in machine.toml, \
+            "`[targets]` moved to machine-local Harness config (`[harnesses.<name>]` in machine.toml, \
              see `sk1ll harnesses`)",
         );
     }

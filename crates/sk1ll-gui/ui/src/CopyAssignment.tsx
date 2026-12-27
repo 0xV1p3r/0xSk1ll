@@ -37,14 +37,14 @@ export function CopyAssignment({ target, sources, items, close, copy }: {
   return <Dialog {...exit} onOpenChange={open => { if (!open) leave(); }}>
     <DialogContent>
       <DialogTitle>Copy Assignment from…</DialogTitle>
-      <DialogDescription>{target.label} gets the other Harness's defaults and toggles in place of its own, matched by Item ID. Skills and Rules themselves are not copied.</DialogDescription>
+      <DialogDescription>{target.label} gets the same Skills and Rules turned on and off as the Harness you choose, defaults included. This replaces its current Assignment.</DialogDescription>
       <Field><FieldLabel htmlFor={`${id}-source`}>Copy from</FieldLabel>
         <NativeSelect id={`${id}-source`} value={picked} onChange={event => setPicked(event.target.value)}>
           <option value="">Select a Harness</option>
           {sources.map(column => <option key={JSON.stringify([column.machine, column.harness])} value={JSON.stringify([column.machine, column.harness])}>{column.label}</option>)}
         </NativeSelect></Field>
       {source?.note && <p className="text-sm text-muted-foreground">{source.note}</p>}
-      {preview && <p role="status">{preview.length ? `${plural(preview.length, 'change')} to item toggles and defaults` : 'Both have the same Assignment already.'}</p>}
+      {preview && <p role="status">{preview.length ? `${plural(preview.length, 'change')} ` : 'Both have the same Assignment already.'}</p>}
       {!!preview?.length && <div className="max-h-64 overflow-auto rounded-md border"><Table aria-label="Changes">
         <TableHeader><TableRow><TableHead>Item</TableHead><TableHead>Change</TableHead></TableRow></TableHeader>
         <TableBody>{preview.map(({ key, label, kind, before, after }) => <TableRow key={key}>

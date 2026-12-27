@@ -485,14 +485,14 @@ fn invalid_harness_edits_name_the_problem_and_preserve_machine_toml() {
         harness: Harness { skills: skills.map(str::to_string), ..Harness::default() },
     };
     for (edit, detail) in [
-        (put("Bad Name", Some("/somewhere")), "invalid harness name"),
+        (put("Bad Name", Some("/somewhere")), "invalid Harness name"),
         (put("work", None), "needs a skills directory, an instructions path or both"),
         (put("work", Some(" /home/skills")), "must be a plain path without surrounding spaces"),
         (put("work", Some("a/b")), "must be absolute or start with"),
         (put("work", Some("~/a/../b")), "must not contain"),
         (put("work", Some("~/")), "must not be the home directory"),
-        (HarnessChange::Enable { name: "absent".into() }, "no harness `absent`"),
-        (HarnessChange::Disable { name: "absent".into() }, "no harness `absent`"),
+        (HarnessChange::Enable { name: "absent".into() }, "no Harness `absent`"),
+        (HarnessChange::Disable { name: "absent".into() }, "no Harness `absent`"),
         (HarnessChange::Remove { name: "absent".into() }, "doesn't exist; nothing to remove"),
         (HarnessChange::Remove { name: "codex".into() }, "uses the built-in preset already"),
         (instance("work", "nope", "~/.work"), "no preset `nope`"),

@@ -43,7 +43,7 @@ sk1ll restore pdf          # take theirs: your version goes to recovery (prints 
 sk1ll pull
 ```
 
-`sk1ll pull --keep-all` keeps your version of every clashing item. Keep mine works per file: the other machine's change to that item is overwritten in your draft, so review the diff before you commit. While the pull also clashes with an item you didn't name, nothing changes and it stays Blocked. It refuses an item you staged a change in: unstage it or commit it first. If a step fails, your version stays in recovery and the error names the `sk1ll recover adopt <id>` that finishes by hand. An interrupted keep (a crash, a stop) puts nothing more back on its own: the next `sk1ll pull` or daemon reconcile reports each version left in recovery with its `sk1ll recover adopt <id>`, in `sk1ll status` and the app until you adopt or discard each one.
+`sk1ll pull --keep-all` keeps your version of every clashing item. This works per file: the other machine's change to that item is overwritten in your draft, so review the diff before you commit. While the pull also clashes with an item you didn't name, nothing changes and it stays Blocked. It refuses an item you staged a change in: unstage it or commit it first. If a step fails, your version stays in recovery and the error names the `sk1ll recover adopt <id>` that finishes by hand. An interrupted keep (a crash, a stop) puts nothing more back on its own: the next `sk1ll pull` or daemon reconcile reports each version left in recovery with its `sk1ll recover adopt <id>`, in `sk1ll status` and the app until you adopt or discard each one.
 
 The daemon and mutating commands write a new Item ID for hand-made Skills, Rules,
 and Import entries that lack one. These writes are part of the Draft and get
@@ -53,7 +53,7 @@ while a pending Pull holds the IDs up.
 If copying an item duplicates its ID, run `sk1ll repair-ids` and commit the
 repaired items.
 
-If this Machine and the other side each have commits the other lacks, neither is changed and the Machine is Diverged. `sk1ll resolve` shows both sets of commits and merges them once you have settled every file both sides changed (see [Histories that went apart](machines.md#histories-that-went-apart)). sk1ll never rebases, rewrites or force-pushes a commit.
+If this Machine and the other side each have commits the other lacks, neither is changed and the Machine is Diverged. `sk1ll resolve` shows both sets of commits and merges them once you have settled every file both sides changed (see [Diverged histories](machines.md#diverged-histories)). sk1ll never rebases, rewrites or force-pushes a commit.
 
 Pull requires Git 2.40 or later, and 2.42 when the new Baseline changes a `.gitattributes` file. It updates only the working-tree paths the new Baseline changes, one at a time, and leaves the Draft where it is. Pull refuses submodules and sparse checkouts. File changes need atomic filesystem operations on Linux. Pull checks for support before it starts changing files.
 
@@ -156,7 +156,7 @@ A `block` instructions file doesn't record which rules it holds, so for a rule t
 | `peer remove <machine>` | End a link |
 | `peer allow\|disallow <machine>` | Let a linked Machine change this one's Assignment, or stop it |
 | `peer serve` | What a linked Machine runs here over SSH |
-| `resolve [backup\|<machine>] [--dry-run]` | Merge a history that went apart. `--ours`, `--theirs` and `--file <path>=<file>` settle files both sides changed; `--yes` in scripts |
+| `resolve [backup\|<machine>] [--dry-run]` | Merge a history that diverged. `--ours`, `--theirs` and `--file <path>=<file>` settle files both sides changed; `--yes` in scripts |
 | `daemon` | Run the daemon in the foreground |
 | `harnesses confirm` | Let a repo that came from a clone or another Machine into the harnesses that are on |
 | `harnesses rename <old> <new> [--replace]` | Rename a Harness and move its Assignment |

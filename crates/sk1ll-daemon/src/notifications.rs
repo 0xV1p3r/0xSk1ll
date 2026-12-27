@@ -25,9 +25,9 @@ enum Kind {
 impl Kind {
     fn title(self) -> &'static str {
         match self {
-            Self::Blocked => "Baseline pull blocked",
-            Self::Diverged => "Histories went apart",
-            Self::Conflict => "New harness Conflicts",
+            Self::Blocked => "Update blocked by your Draft",
+            Self::Diverged => "Histories diverged",
+            Self::Conflict => "New Harness Conflicts",
             Self::Imports => "Import checks failed",
         }
     }

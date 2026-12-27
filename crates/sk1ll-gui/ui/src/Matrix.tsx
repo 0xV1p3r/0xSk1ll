@@ -88,7 +88,7 @@ const saveIds = (key: string, ids: string[] | null) => {
 };
 const harnessCount = (n: number) => plural(n, 'Harness', 'Harnesses');
 const verb = (enabled: boolean | null) => enabled === null ? 'Reset' : enabled ? 'Enabled' : 'Disabled';
-const defaultHint = 'Changing a default for new Skills or Rules applies to items added later. Existing items keep their current value as an explicit Assignment.';
+const defaultHint = 'Only affects items added later. Items here now stay on or off as they are, and are marked as set here.';
 // Sticky header cells leave the collapsed table borders behind, so they draw their own edges.
 const headEdge = 'sticky z-20 bg-muted shadow-[inset_1px_0_0_var(--color-border),inset_0_-1px_0_var(--color-border)]';
 type MatrixProps = { revision: number; status: StatusView; target?: { item: string; harness: string } };
@@ -165,18 +165,18 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     const differs = state.explicit && state.enabled !== defaults[splitItem(item.item).kind === 'skill' ? 'new_skills_default' : 'new_rules_default'];
     const localOnly = !available(item, machine), locked = readOnly(machine), disabled = localOnly || !!locked, where = `${nameOf(machine)} / ${harness}`;
     const { kind, name } = splitItem(reportedName(item, machine) ?? item.item);
-    const reason = item.id == null ? 'This item uses the Harness default until it has an Item ID.' : localOnly ? `${state.explicit ? `${terms.explicit} Assignment` : terms.inheritedLong}. ${itemStateLabel(item) ?? 'Not on this Machine'}. ${nameOf(machine)} has no report of the item yet.`
-      : locked ? `${state.explicit ? `${terms.explicit} Assignment` : terms.inheritedLong}. ${locked}`
-      : state.explicit ? `${terms.explicit} Assignment, ${differs ? 'overriding' : 'same as'} the Harness default. Use the reset button to inherit the default.`
-        : `${terms.inheritedLong}. Toggle to set an explicit Assignment.`;
-    const note = differs ? 'Overrides the Harness default.' : undefined;
+    const reason = item.id == null ? 'This item uses the Harness default until it has an Item ID.' : localOnly ? `${state.explicit ? terms.explicit : terms.inherited}. ${itemStateLabel(item) ?? 'Not on this Machine'}. ${nameOf(machine)} has no report of the item yet.`
+      : locked ? `${state.explicit ? terms.explicit : terms.inherited}. ${locked}`
+      : state.explicit ? `${terms.explicit}, ${differs ? 'unlike' : 'same as'} the Harness default. Use the reset button to go back to the default.`
+        : `${terms.inherited} of this Harness. Toggle to set it here.`;
+    const note = differs ? 'Differs from the Harness default.' : undefined;
     const focused = target?.item === item.item && target.harness === harness && machine === here;
     return <TableCell key={`${machine}/${harness}`} data-highlighted={focused && highlighted || undefined} className={cn('border-l', focused && highlighted && 'bg-info/15 ring-2 ring-info ring-inset')}><div className="flex min-h-8 items-center justify-center gap-1">
       <Tooltip disableHoverablePopup><TooltipTrigger render={<label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-sm has-aria-disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         tabIndex={disabled ? 0 : undefined} role={disabled ? 'group' : undefined}
         aria-label={disabled ? `${item.item} in ${where}, ${localOnly ? 'unavailable' : 'read-only'}` : undefined} aria-description={disabled ? reason : undefined} />}>
         <Checkbox ref={focused ? destination : undefined} className={matrixCheckbox(state.explicit, state.enabled)} checked={state.enabled} disabled={disabled}
-          aria-label={`${item.item} in ${where}, ${state.explicit ? 'explicit' : 'inherited'}`}
+          aria-label={`${item.item} in ${where}, ${state.explicit ? 'set here' : 'uses default'}`}
           aria-description={disabled ? reason : note}
           onCheckedChange={enabled => void write(machine, { changes: [{ harness, kind: kind as 'skill' | 'rule', item_id: item.id!, name, enabled }] }, { expected: expectedFor(machine), when: 'queue' })} />
       </TooltipTrigger><TooltipContent className="pointer-events-none max-w-64">{reason}</TooltipContent></Tooltip>
@@ -187,7 +187,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
           event.currentTarget.closest('td')?.querySelector<HTMLElement>('[role=checkbox]')?.focus();
           void write(machine, { changes: [{ harness, kind: kind as 'skill' | 'rule', item_id: item.id!, name, enabled: null }] }, { expected: expectedFor(machine), when: 'queue' });
         }} />}>
-        <RotateCcw /></TooltipTrigger><TooltipContent className="pointer-events-none">Inherit the Harness default</TooltipContent></Tooltip>}</span>
+        <RotateCcw /></TooltipTrigger><TooltipContent className="pointer-events-none">Use the Harness default</TooltipContent></Tooltip>}</span>
     </div></TableCell>;
   };
   // Puts back what `accepted` replaced, from any screen. Each Machine whose Assignment changed since refuses it.
@@ -198,13 +198,13 @@ export function Matrix({ revision, status, target }: MatrixProps) {
       return { ...result, restored, conflict };
     }));
     const kept = results.filter(result => result.conflict), restored = results.filter(result => result.restored);
-    if (kept.length === results.length) { toast({ title: 'Undo is no longer available', description: 'The Assignment changed since this update.' }); return; }
+    if (kept.length === results.length) { toast({ title: 'Undo is no longer available', description: 'Something else changed the Assignment since.' }); return; }
     // Every failed write has already said so.
     if (!restored.length) return;
     const failed = restored.length + kept.length < results.length;
     toast({ title: title(restored.reduce((sum, result) => sum + result.changes, 0)), tone: !failed && !kept.length ? 'default' : 'destructive',
-      description: [failed && 'Some Assignments could not be restored.',
-        kept.length > 0 && `${kept.map(result => result.name).join(', ')} changed since this update and kept the current Assignment.`].filter(Boolean).join(' ') || undefined });
+      description: [failed && 'Some changes could not be undone.',
+        kept.length > 0 && `${kept.map(result => result.name).join(', ')} changed since, so nothing was undone there.`].filter(Boolean).join(' ') || undefined });
   };
   // Writes once per Machine, then announces what each accepted. One that refuses or is gone says so itself and doesn't hold up the others.
   const bulk = async (selected: ItemView[], selectedColumns: typeof columns, enabled: boolean | null, title: (changes: number, machines: number) => string) => {
@@ -222,14 +222,14 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     });
     const skipped = groups.filter(({ machine }) => machine.readOnly && selectedColumns.some(c => c.machine === machine.key)).map(g => g.machine.name);
     const unchanged = skipped.length ? `Skipped ${skipped.join(', ')}, which can't be changed from here now.` : undefined;
-    if (!writes.length) { toast({ title: enabled === null ? 'Already on the default' : enabled ? 'Already enabled' : 'Already disabled', description: unchanged }); return; }
+    if (!writes.length) { toast({ title: enabled === null ? 'Already on the default' : enabled ? 'Already on' : 'Already off', description: unchanged }); return; }
     const accepted: Accepted[] = (await Promise.all(writes.map(async ({ machine, previous }) => {
       const snapshot = await write(machine.key, { changes: previous.map(change => ({ ...change, enabled })) }, { expected: expectedFor(machine.key) });
       return snapshot ? { machine: machine.key, name: machine.name, changes: previous.length, previous: { changes: previous }, snapshot } : null;
     }))).filter(result => result !== null);
     if (!accepted.length) return;
     toastUndo(accepted.map(result => result.machine), { title: title(accepted.reduce((sum, result) => sum + result.changes, 0), accepted.length), description: unchanged,
-      undo: () => void undo(accepted, n => `Restored ${plural(n, 'Assignment')}`) });
+      undo: () => void undo(accepted, n => `Undid ${plural(n, 'change')}`) });
   };
   const setDefault = async ({ machine, harness }: (typeof columns)[number], kind: 'skill' | 'rule', enabled: boolean) => {
     const change = { harness, kind: kind === 'skill' ? 'new_skills_default' : 'new_rules_default' } as const, toggles = kind === 'skill' ? 'skills' : 'rules';
@@ -240,8 +240,8 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     const kept = Object.entries(harnessOf(snapshot.assignment, harness)[toggles]).filter(([id, value]) => value === before[change.kind] && !Object.hasOwn(before[toggles], id)).length;
     const accepted = [{ machine, name, changes: 1, snapshot, previous: { replace: { [harness]: before }, changes: [] } }];
     toastUndo([machine], { title: `${defaultName(change.kind).replace(/^the d/, 'D')} ${enabled ? 'turned on' : 'turned off'} in ${name} / ${harness}`,
-      description: kept ? `${plural(kept, kind === 'skill' ? 'existing Skill' : 'existing Rule')} kept ${kept === 1 ? 'its' : 'their'} value as explicit.` : undefined,
-      undo: () => void undo(accepted, () => `Restored ${defaultName(change.kind)} in ${name} / ${harness}`) });
+      description: kept ? `${plural(kept, kind === 'skill' ? 'existing Skill' : 'existing Rule')} kept ${kept === 1 ? 'its' : 'their'} value, now set here.` : undefined,
+      undo: () => void undo(accepted, () => `Undid the change to ${defaultName(change.kind)} in ${name} / ${harness}`) });
   };
   const copy = async ({ machine, harness }: (typeof columns)[number], from: { label: string; assignment: HarnessAssignment }) => {
     const name = nameOf(machine), shown = own(data.assignments, machine)!, before = harnessOf(shown.assignment, harness);
@@ -249,7 +249,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     if (!snapshot) return;
     const accepted = [{ machine, name, changes: 1, snapshot, previous: { replace: { [harness]: before }, changes: [] } }];
     toastUndo([machine], { title: `Copied the Assignment of ${from.label} to ${name} / ${harness}`,
-      undo: () => void undo(accepted, () => `Restored the Assignment of ${name} / ${harness}`) });
+      undo: () => void undo(accepted, () => `Undid the copy to ${name} / ${harness}`) });
   };
   const columnBulk = (c: (typeof columns)[number], enabled: boolean) => void bulk(items, [c], enabled, n => `${verb(enabled)} ${plural(n, 'item')} in ${nameOf(c.machine)} / ${c.harness}`);
   const rowBulk = (item: ItemView, enabled: boolean | null) => void bulk([item], columns, enabled,
@@ -287,7 +287,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
       <span role="status" className="inline-flex size-4 shrink-0">{saving.length > 0 && <><LoaderCircle aria-hidden className="size-4 animate-spin" /><span className="sr-only">Saving Assignment for {saving.join(', ')}…</span></>}</span>
       <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
         <span className="inline-flex items-center gap-1.5"><CheckboxSwatch explicit enabled /><CheckboxSwatch explicit enabled={false} />{terms.explicit}</span>
-        <span className="inline-flex items-center gap-1.5"><CheckboxSwatch explicit={false} enabled /><CheckboxSwatch explicit={false} enabled={false} />{terms.inheritedLong}</span>
+        <span className="inline-flex items-center gap-1.5"><CheckboxSwatch explicit={false} enabled /><CheckboxSwatch explicit={false} enabled={false} />{terms.inherited}</span>
       </div>
     </PanelToolbar>
     <span id="default-hint" className="sr-only">{defaultHint}</span>
@@ -306,8 +306,8 @@ export function Matrix({ revision, status, target }: MatrixProps) {
         </div></TableHead>)}
       </TableRow><TableRow className="bg-muted hover:bg-muted">
         {segments(c => <TableHead key={`${c.machine}/${c.harness}`} scope="col" aria-label={columnLabel(c)} className={cn(headEdge, 'top-9 h-8 min-w-28 first:pl-2 text-xs font-normal text-muted-foreground')}><div className="flex items-center justify-between gap-1"><span className="inline-flex items-center gap-1">{c.harness}<HarnessKindBadge harness={{ name: c.harness, kind: kindOf(c.machine, c.harness) }} /></span><Actions label={`Actions for ${nameOf(c.machine)} / ${c.harness}`} actions={[
-          { label: 'Enable all visible items', run: () => columnBulk(c, true) },
-          { label: 'Disable all visible items', run: () => columnBulk(c, false) },
+          { label: 'Turn on all visible items', run: () => columnBulk(c, true) },
+          { label: 'Turn off all visible items', run: () => columnBulk(c, false) },
           { label: 'Copy Assignment from…', run: () => setCopyTarget(c) },
         ]} locked={pending.has(c.machine)} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
         g => <TableHead key={`${g.machine.key}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{harnessCount(g.harnesses.length)}</TableHead>)}
@@ -330,27 +330,27 @@ export function Matrix({ revision, status, target }: MatrixProps) {
           <TableHead scope="row" aria-label={`${splitItem(item.item).name}, ${splitItem(item.item).kind === 'skill' ? 'Skill' : 'Rule'}`} className="sticky left-0 z-10 h-14 min-w-60 max-w-80 bg-background py-2 pr-9 font-normal whitespace-normal">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium" title={item.id ?? undefined}>{splitItem(item.item).name}</span><KindBadge kind={splitItem(item.item).kind} />
               <span className="absolute top-1/2 right-2 -translate-y-1/2"><Actions label={`Actions for ${item.item}`} actions={[
-                { label: 'Enable in all visible Harnesses', run: () => rowBulk(item, true) },
-                { label: 'Disable in all visible Harnesses', run: () => rowBulk(item, false) },
-                { label: 'Reset all to default', run: () => rowBulk(item, null) },
+                { label: 'Turn on in all visible Harnesses', run: () => rowBulk(item, true) },
+                { label: 'Turn off in all visible Harnesses', run: () => rowBulk(item, false) },
+                { label: 'Use the default everywhere', run: () => rowBulk(item, null) },
               ]} locked={columns.some(c => pending.has(c.machine))} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
               {item.draft === 'deleted' ? <Badge variant="info">Deleted in Draft</Badge> : itemStateLabel(item) && <Badge variant="info">{itemStateLabel(item)}</Badge>}
               {/* Takes its space beside the kind alone, so a toggle that mixes the row doesn't widen the column. After a state badge it would wrap and leave a gap. */}
               {new Set(columns.map(c => cellState(assignment(c.machine), c.harness, item.item, item.id).enabled)).size > 1
-                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">Enabled in some visible Harnesses and disabled in others.</TooltipContent></Tooltip>
+                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">On in some visible Harnesses and off in others.</TooltipContent></Tooltip>
                 : columns.length > 1 && item.draft !== 'deleted' && !itemStateLabel(item) && <Badge aria-hidden variant="secondary" className="invisible">Mixed</Badge>}</div>
             {item.description && <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>}
           </TableHead>
           {segments(c => cell(item, c.machine, c.harness), g => {
             const on = g.harnesses.filter(harness => cellState(assignment(g.machine.key), harness, item.item, item.id).enabled).length;
             return <TableCell key={`${g.machine.key}/collapsed`} className="border-l text-center text-xs text-muted-foreground tabular-nums">
-              <span aria-hidden>{on}/{g.harnesses.length}</span><span className="sr-only">Enabled in {on} of {harnessCount(g.harnesses.length)}</span></TableCell>;
+              <span aria-hidden>{on}/{g.harnesses.length}</span><span className="sr-only">On in {on} of {harnessCount(g.harnesses.length)}</span></TableCell>;
           })}
         </TableRow>)}
       </TableBody>
     </Table></div>}
     {!items.length && <Nothing className="rounded-none border-0" title={search || kindFilter !== 'all' ? 'No matching items' : 'No Skills or Rules'}>
-      {search || kindFilter !== 'all' ? 'Change the search or kind filter to see more items.' : "Add a Skill or Rule to this Machine's Draft to get started."}</Nothing>}
+      {search || kindFilter !== 'all' ? 'Change the search or kind filter to see more items.' : "Add a Skill or Rule to get started."}</Nothing>}
     {!groups.length && <Nothing className="rounded-none border-0" title={selected.length ? 'No Harnesses' : 'No Machines selected'}>
       {selected.length ? 'No Harnesses reported. Check the Machine configuration in Settings.' : 'Choose Machines above to show their Harnesses.'}</Nothing>}
     {/* Below the table: these come later, and must not push the checkboxes down under the pointer. */}

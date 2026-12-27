@@ -15,8 +15,9 @@ import { agreed, peerName } from './machines';
 import { headline, itemNames, plural, shortSha } from './model';
 import { Action, Confirm, CopyCommand, Details, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, SectionTitle, StatusBadge, When } from './shared';
 import type { CheckStep, FoundMachine, KeySetup, LinkState, PeerCheck, PeerDestination, PeerProblem, PeerRequest, PeerSync, PeerView, PeersView, StatusView } from './types';
+import { forApp } from './wording';
 
-const trust = 'Every commit made on either Machine is applied on the other. Skills and Rules are instructions for your agents, so link only Machines you trust.';
+const trust = 'Every commit made on either Machine is applied on the other automatically, without asking. Skills and Rules are instructions for your agents, so link only Machines you trust.';
 function Code({ children }: { children: ReactNode }) {
   return <code className="font-mono text-2xl font-semibold tracking-[0.2em] tabular-nums">{children}</code>;
 }
@@ -29,11 +30,11 @@ export function MachinesDocs({ children }: { children: ReactNode }) {
 /** Machines that ask to be linked to this one. */
 export function PeerRequests({ requests, answered }: { requests: PeerRequest[]; answered: (view: PeersView) => void }) {
   const answer = ({ machine, id }: PeerRequest, accept: boolean) => async () => answered(await api.answerPeer(machine.id, id, accept));
-  return <>{requests.map(request => <Notice key={request.id} title={`${request.machine.name} asks to be linked`}>
+  return <>{requests.map(request => <Notice key={request.id} title={`${request.machine.name} wants to link with this Machine`}>
     <div className="flex flex-col items-start gap-2"><p>Check that {request.machine.name} shows the same code:</p><Code>{request.code}</Code>
       {request.brings_repo && <p>This Machine has no skills repo and gets {request.machine.name}'s.</p>}
       <p>{trust}</p>
-      <div className="flex flex-wrap gap-2"><Action variant="default" label="The codes match. Link" ariaLabel={`Link ${request.machine.name}`} failure="Not linked" action={answer(request, true)} />
+      <div className="flex flex-wrap gap-2"><Action variant="default" label="Codes match, link" ariaLabel={`Link ${request.machine.name}`} failure="Not linked" action={answer(request, true)} />
         <Action label="Decline" ariaLabel={`Decline ${request.machine.name}`} failure="Not declined" action={answer(request, false)} /></div>
       <p className="font-mono text-xs break-all text-muted-foreground">{request.machine.id}</p></div>
   </Notice>)}</>;
@@ -41,14 +42,14 @@ export function PeerRequests({ requests, answered }: { requests: PeerRequest[]; 
 
 const checkSteps: [CheckStep, string][] = [
   ['reach', 'The host is reachable over SSH'], ['host', 'Its host key is verified'], ['login', 'It lets this Machine log in without asking'],
-  ['program', 'sk1ll starts there'], ['protocol', 'Both speak the same protocol'], ['daemon', 'The Daemon runs there'],
+  ['program', 'sk1ll starts there'], ['protocol', 'Both run compatible versions of sk1ll'], ['daemon', 'The Daemon runs there'],
   ['machine', 'It is the right Machine'], ['repo', 'The skills repos fit together'],
 ];
 /** How far a connection got, and what stopped it. */
 function FailedCheck({ problem }: { problem: PeerProblem }) {
   const failed = checkSteps.findIndex(([step]) => step === problem.step);
   return <Notice title="Can't connect" tone="destructive"><div className="flex flex-col gap-2">
-    <p className="[overflow-wrap:anywhere] whitespace-pre-line">{problem.message}</p>
+    <p className="[overflow-wrap:anywhere] whitespace-pre-line">{forApp(problem.message)}</p>
     <ol aria-label="Connection steps" className="flex flex-col gap-1">{checkSteps.map(([step, text], i) => {
       const [Icon, state] = i < failed ? [Check, 'passed'] as const : i === failed ? [X, 'failed'] as const : [Minus, 'not checked'] as const;
       return <li key={step} className={cn('flex items-center gap-2', i === failed ? 'font-medium' : 'text-muted-foreground')}>
@@ -135,7 +136,7 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
     if (!peer || peer.link === 'declined' || peer.link === 'removed') return <><Notice title={`${name} turned the link down`} tone="warning">Nothing was exchanged.</Notice><div><Button variant="outline" onClick={() => { setAsked(undefined); setFound(undefined); }}>Start again</Button></div></>;
     if (asked.linked && peer.link !== 'waiting') return <Notice title={`${name} has another destination`} tone="success">It is tried after the others. Change the order in the Details of {name}.</Notice>;
     if (peer.link !== 'waiting') return <Notice title={`Linked to ${name}`} tone="success">{asked.brings_repo && forRepo ? 'Its skills repo is on the way.' : 'Commits made on either Machine now reach the other directly.'}</Notice>;
-    return <div className="flex flex-col items-start gap-3" role="status"><p>On {name}, open Machines and agree to this code:</p>{peer.code && <Code>{peer.code}</Code>}
+    return <div className="flex flex-col items-start gap-3" role="status"><p>On {name}, open Machines and confirm this code:</p>{peer.code && <Code>{peer.code}</Code>}
       <p className="text-muted-foreground">Or run <code className="font-mono text-xs">sk1ll peer accept</code> there with this Machine's name.</p>
       {peer.problem && <ErrorNotice title={`Can't reach ${name}`} error={peer.problem.message} />}
       <Badge variant="secondary"><LoaderCircle className="animate-spin" />Waiting for {name}…</Badge></div>;
@@ -168,10 +169,10 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
 }
 
 const syncText: Record<PeerSync, string> = {
-  same: 'On the same Baseline', behind: "Lacks commits of this Machine's", ahead: 'Has newer commits', diverged: "Went apart from this Machine's Baseline", unknown: "On a commit that isn't here",
+  same: 'On the same commit', behind: 'Missing commits from this Machine', ahead: 'Has newer commits', diverged: 'Diverged from this Machine', unknown: "Has a commit this Machine hasn't received",
 };
-const linkText: Record<LinkState, string> = { connected: 'Connected', offline: 'Offline', waiting: 'Waiting for agreement', declined: 'Declined', removed: 'Link ended' };
-const Problem = ({ problem }: { problem: PeerProblem }) => <p className="text-sm [overflow-wrap:anywhere] text-warning-foreground">{problem.message}</p>;
+const linkText: Record<LinkState, string> = { connected: 'Connected', offline: 'Offline', waiting: 'Waiting for the other Machine', declined: 'Declined', removed: 'Link ended' };
+const Problem = ({ problem }: { problem: PeerProblem }) => <p className="text-sm [overflow-wrap:anywhere] text-warning-foreground">{forApp(problem.message)}</p>;
 /** Has the Daemon connect now, which also ends its wait before the next try. */
 function CheckConnection({ name, destination, known, only }: { name: string; destination: string; known?: PeerProblem; only: boolean }) {
   const [checked, setChecked] = useState<PeerCheck>(), problem = checked?.problem, passed = !!checked && !problem;
@@ -188,8 +189,8 @@ function Destinations({ peer, name, changed }: { peer: PeerView; name: string; c
   const row = ({ destination, in_use, own_key, problem }: PeerDestination, i: number) => <li key={destination} className="flex flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2"><code className="font-mono text-xs break-all">{destination}</code>
       {in_use && <Badge variant="success">In use</Badge>}{own_key && <Badge variant="info">Dedicated key</Badge>}
-      {!own_key && keyFor !== destination && <Button variant="outline" size="xs" aria-label={`Use a dedicated key for ${destination}`} onClick={() => setKeyFor(destination)}>Dedicated key…</Button>}
-      {i > 0 && <Action label="Prefer" size="xs" ariaLabel={`Prefer ${destination}`} failure="Order not changed" action={set([destination, ...all.filter(to => to !== destination)])} />}
+      {!own_key && keyFor !== destination && <Button variant="outline" size="xs" aria-label={`Use a dedicated key for ${destination}`} onClick={() => setKeyFor(destination)}>Use a dedicated key…</Button>}
+      {i > 0 && <Action label="Try first" size="xs" ariaLabel={`Try ${destination} first`} failure="Order not changed" action={set([destination, ...all.filter(to => to !== destination)])} />}
       {(all.length > 1 || peer.link === 'connected' || peer.link === 'offline') && <Action label="Remove" size="xs" variant="ghost" ariaLabel={`Remove ${destination}`} failure="Destination not removed" action={set(all.filter(to => to !== destination))} />}</div>
     {keyFor === destination && !own_key && <Notice title="Use a dedicated key?"><SetUpKey destination={destination} done={() => setKeyFor('')} /></Notice>}
     {problem && peer.link === 'connected' && <Problem problem={problem} />}</li>;
@@ -200,7 +201,7 @@ function Peer({ peer, view, changed, removed, askAgain }: { peer: PeerView; view
   const name = peerName(peer, view), { report } = peer, connected = peer.link === 'connected', over = peer.link === 'declined' || peer.link === 'removed';
   const manage = useMutation(undefined, 'Permission not changed');
   const issues = report ? [
-    report.clashes.length && `Blocked on ${itemNames(report.clashes)}`,
+    report.clashes.length && `Update blocked by ${itemNames(report.clashes)}`,
     report.conflicts.length && plural(report.conflicts.length, 'Conflict'),
     report.drafts.length && plural(report.drafts.length, 'Draft item'),
   ].filter(Boolean).join(' · ') : '';
@@ -211,27 +212,27 @@ function Peer({ peer, view, changed, removed, askAgain }: { peer: PeerView; view
       {report && headline(report) !== 'in_sync' && <StatusBadge status={headline(report)} />}
       <span className="ml-auto flex gap-2">
         {over && peer.destinations.length > 0 && <Button variant="outline" size="sm" aria-label={`Ask ${name} again`} onClick={() => askAgain(peer.destinations[0].destination)}>Ask again</Button>}
-        <Confirm label={peer.link === 'waiting' ? 'Cancel link' : 'Remove'} ariaLabel={`Remove ${name}`} title={`End the link to ${name}?`} confirmLabel="End link" failure={`${name} not removed`}
-          description={<>The two Machines stop exchanging commits. Everything {name} already sent stays here. SSH access isn't touched: to end that too, remove {peer.destinations.length ? <>this Machine's key from ~/.ssh/authorized_keys on {name}</> : <>{name}'s key from ~/.ssh/authorized_keys on this Machine</>}.</>}
+        <Confirm label={peer.link === 'waiting' ? 'Cancel request' : over ? 'Remove' : 'End link'} ariaLabel={peer.link === 'waiting' ? `Cancel request to ${name}` : over ? `Remove ${name}` : `End link to ${name}`} title={peer.link === 'waiting' ? `Cancel the request to ${name}?` : over ? `Remove ${name} from this list?` : `End the link to ${name}?`} confirmLabel={peer.link === 'waiting' ? 'Cancel request' : over ? 'Remove' : 'End link'} cancelLabel={peer.link === 'waiting' ? 'Keep waiting' : undefined} failure={peer.link === 'waiting' ? 'Request not cancelled' : over ? `${name} not removed` : 'Link not ended'}
+          description={<>{peer.link === 'waiting' ? 'Nothing was exchanged yet.' : over ? <>The link has already ended. Everything {name} sent stays here.</> : <>The two Machines stop exchanging commits. Everything {name} already sent stays here.</>} SSH access isn't touched: to end that too, remove {peer.destinations.length ? <>this Machine's key from ~/.ssh/authorized_keys on {name}</> : <>{name}'s key from ~/.ssh/authorized_keys on this Machine</>}.</>}
           action={async () => changed(await api.removePeer(peer.id))} onDone={removed} /></span>
     </div>
     <p className="text-sm text-muted-foreground">
-      {peer.link === 'waiting' ? <>Agree on {name} to the code <code className="font-mono text-foreground">{peer.code}</code></> : over ? <>
+      {peer.link === 'waiting' ? <>On {name}, open Machines and confirm the code <code className="font-mono text-foreground">{peer.code}</code></> : over ? <>
         {name}'s user {peer.link === 'declined' ? 'turned the link down' : 'ended the link'}. Nothing is sent there until you ask again.</> : <>
         {report && syncText[peer.sync]}{issues && ` · ${issues}`}{!connected && <>{report && ' · '}Last seen <When seconds={peer.last_contact ?? null} />{report && ', and shown as it was then'}</>}</>}</p>
     {!connected && !over && (peer.destinations.length ? peer.destinations.map(to => <CheckConnection key={to.destination} name={name} destination={to.destination} known={to.problem} only={peer.destinations.length === 1} />) : peer.problem && <Problem problem={peer.problem} />)}
     {agreed(peer) && !over && <label className="flex items-center gap-2 text-sm">
       <Checkbox checked={peer.may_manage} disabled={manage.pending} onCheckedChange={allow => void manage.run(() => api.letPeerManage(peer.id, allow), changed)} />
-      Let {name} change this Machine's Assignment</label>}
+      Let {name} choose which Skills and Rules this Machine's Harnesses get</label>}
     <ErrorNotice error={manage.error} />
     <Collapsible><CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/details -ml-2" aria-label={`Details of ${name}`} />}>
       <ChevronRight data-icon="inline-start" className="transition-transform group-data-panel-open/details:rotate-90" />Details</CollapsibleTrigger>
       <CollapsibleContent className="pt-2"><Details rows={[
         ['Identity', <code className="font-mono text-xs break-all">{peer.id}</code>],
         ['Connection', peer.destinations.length ? <Destinations peer={peer} name={name} changed={changed} /> : 'It connects to this Machine'],
-        ['Its Assignment', peer.manageable ? 'This Machine may change it' : `Only ${name} may change it`],
-        ...(report ? [['Baseline', <code className="font-mono text-xs">{shortSha(report.baseline)}</code>], ['Harnesses', report.harnesses.map(harness => harness.name).join(', ') || 'None'],
-          ['Draft', itemNames(report.drafts) || 'Clean']] as [string, ReactNode][] : []),
+        ['Assignment', peer.manageable ? `This Machine may change what ${name}'s Harnesses get` : `Only ${name} may change it`],
+        ...(report ? [['Last commit', <code className="font-mono text-xs">{shortSha(report.baseline)}</code>], ['Harnesses', report.harnesses.map(harness => harness.name).join(', ') || 'None'],
+          ['Draft', itemNames(report.drafts) || 'No changes']] as [string, ReactNode][] : []),
       ]} /></CollapsibleContent></Collapsible>
   </li>;
 }

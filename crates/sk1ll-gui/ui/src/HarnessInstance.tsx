@@ -64,15 +64,15 @@ export function InstanceDialog({ preset, initial, taken, onClose, onSubmit }: {
   const { close, ...exit } = useDialogExit(onClose);
   return <Dialog {...exit} onOpenChange={next => { if (!next) close(); }}>
     <DialogContent><DialogHeader><DialogTitle>Add another {tool} config folder</DialogTitle>
-      <DialogDescription>Another config folder of {tool}, for a second account say, is a Harness of its own with {preset.name}'s settings under that folder. It is saved in machine.toml; the next step shows what sync will do.</DialogDescription></DialogHeader>
+      <DialogDescription>Another config folder of {tool}, for a second account say, is a Harness of its own with {preset.name}'s settings under that folder. It is saved in machine.toml; the next step shows what changes in the Harness.</DialogDescription></DialogHeader>
       <form onSubmit={e => { e.preventDefault(); submit(); }}><FieldGroup>
         <Field><FieldLabel htmlFor="instance-home">Config folder</FieldLabel><div className="flex gap-2"><Input id="instance-home" className="font-mono" required value={home} onChange={e => changeHome(e.target.value)} placeholder={`${preset.harness.home ?? '~/.tool'}_2`} aria-describedby="instance-home-hint" />
             <Button type="button" variant="outline" disabled={browsing} onClick={browse}><FolderOpen data-icon="inline-start" />Browse…</Button></div>
           <FieldDescription id="instance-home-hint">Choose it with Browse… or type it, absolute or starting with ~/: the folder the tool runs with{preset.name === 'claude' ? ' (CLAUDE_CONFIG_DIR)' : preset.name === 'codex' ? ' (CODEX_HOME)' : preset.name === 'copilot' ? ' (COPILOT_HOME)' : ''}.</FieldDescription></Field>
         <Field><FieldLabel htmlFor="instance-name">Name</FieldLabel><Input id="instance-name" required value={name} onChange={e => { asked.current++; setSuggesting(false); setName(e.target.value); setNamed(true); }} placeholder={`${preset.name}_2`} /></Field>
         <Field orientation="horizontal"><Checkbox id="instance-copy" checked={copy} onCheckedChange={on => setCopy(on)} />
-          <FieldLabel htmlFor="instance-copy" className="font-normal">Copy assignment from {preset.name}</FieldLabel></Field>
-        <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts as any new Harness does.'}</FieldDescription>
+          <FieldLabel htmlFor="instance-copy" className="font-normal">Copy Assignment from {preset.name}</FieldLabel></Field>
+        <FieldDescription>{copy ? `It starts with ${preset.name}'s Skills and Rules on and off, defaults included.` : 'It starts with the default for new Harnesses: all Skills and Rules on, unless you changed it.'}</FieldDescription>
         <FieldError>{error}</FieldError>
         <DialogFooter><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button type="submit" disabled={suggesting}>Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;

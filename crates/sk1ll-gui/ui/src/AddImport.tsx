@@ -11,6 +11,7 @@ import { api, errorMessage } from './api';
 import { ErrorNotice, Pending } from './shared';
 import { plural, shortSha } from './model';
 import type { ImportEntry, ItemView, ResolvedSource } from './types';
+import { forApp } from './wording';
 
 function importError(error: unknown) {
   const message = errorMessage(error);
@@ -23,8 +24,8 @@ type Outcome = { name: string } & ({ state: 'added'; confirmed?: boolean } | { s
 // Like the Daemon's own check: any Skill in the inventory or recorded Import goes by the name.
 const takenNames = (inventory: ItemView[], imports: ImportEntry[] = []) => [...new Set([
   ...inventory.filter(i => i.item.startsWith('skill:') && i.draft !== 'deleted').map(i => i.item.slice(6)), ...imports.map(i => i.name)])];
-const outcomeMessage = (outcome: Outcome) => outcome.state === 'added' ? `${outcome.name} added into Draft${outcome.confirmed ? ' (confirmed after an error response)' : ''}.`
-  : outcome.state === 'failed' ? `${outcome.name} not added: ${outcome.error}` : `${outcome.name} not attempted.`;
+const outcomeMessage = (outcome: Outcome) => outcome.state === 'added' ? `${outcome.name} added${outcome.confirmed ? ' (confirmed after an error response)' : ''}.`
+  : outcome.state === 'failed' ? `${outcome.name} not added: ${forApp(outcome.error)}` : `${outcome.name} not attempted.`;
 
 export function AddImport({ changed, reviewDraft, initiallyOpen = false }: {
   changed: () => void; reviewDraft: () => void; initiallyOpen?: boolean | number;
@@ -126,7 +127,7 @@ function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {
       try {
         await api.addImport({ name, source: resolved.source, path: resolved.candidates[i].path, ref: resolved.git_ref, commit: resolved.commit });
         next[i] = { name, state: 'added' };
-        setAnnouncement(`Added ${name} into Draft.`); toast({ title: `Added ${name} into Draft.` });
+        setAnnouncement(`Added ${name}.`); toast({ title: `Added ${name}` });
       } catch (e) {
         // Even an unreachable Daemon is tried again for the next one: it may be back.
         next[i] = { name, state: 'failed', error: importError(e) };
@@ -148,17 +149,17 @@ function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {
   };
   const ran = runs > 0;
   return <DialogContent className="sm:max-w-2xl" finalFocus={finalFocus} busy={pending && !!resolved}>
-    <DialogHeader><DialogTitle>Add Import</DialogTitle><DialogDescription>Resolve a link, then add Skills into this Machine's Draft.</DialogDescription></DialogHeader>
+    <DialogHeader><DialogTitle>Add Import</DialogTitle><DialogDescription>Find the Skills in another git repo and choose which to add. They are available right away in Harnesses where new Skills are on.</DialogDescription></DialogHeader>
     {!resolved && <form onSubmit={event => { event.preventDefault(); if (link.trim()) void resolve(); }}><FieldGroup><Field><FieldLabel htmlFor="import-link">Link</FieldLabel>
       <Input ref={linkInput} id="import-link" placeholder="https://github.com/owner/repo" value={link} disabled={pending} onChange={e => setLink(e.target.value)} /></Field>
       <Collapsible><CollapsibleTrigger render={<Button variant="ghost" className="group/advanced -ml-2.5" disabled={pending} />}><ChevronRight className="transition-transform group-data-panel-open/advanced:rotate-90" />Advanced</CollapsibleTrigger>
         <CollapsibleContent><FieldGroup><Field><FieldLabel htmlFor="import-ref">Branch, tag or commit (optional)</FieldLabel>
           <Input id="import-ref" value={gitRef} disabled={pending} onChange={e => setGitRef(e.target.value)} /></Field><Field><FieldLabel htmlFor="import-path">Path (subdirectory for other git URLs)</FieldLabel>
           <Input id="import-path" value={path} disabled={pending} onChange={e => setPath(e.target.value)} /></Field></FieldGroup></CollapsibleContent></Collapsible>
-      <div className="flex gap-2"><Button type="submit" className="flex-1" disabled={pending || !link.trim()}><Pending pending={pending}>{pending ? 'Resolving…' : 'Resolve'}</Pending></Button>
+      <div className="flex gap-2"><Button type="submit" className="flex-1" disabled={pending || !link.trim()}><Pending pending={pending}>{pending ? 'Looking for Skills…' : 'Find Skills'}</Pending></Button>
         {pending && <Button type="button" variant="outline" onClick={() => { lookup.current++; setPending(false); setCancelled(n => n + 1); }}>Cancel</Button>}</div></FieldGroup></form>}
-    {resolved && <form id="add-import" onSubmit={event => { event.preventDefault(); void add(); }}><dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border border-border bg-muted/40 p-3 text-xs break-all [&_dt]:text-muted-foreground [&_dd]:font-mono"><dt>Source</dt><dd>{resolved.source}</dd><dt>Ref</dt><dd>{resolved.git_ref}</dd><dt>Commit</dt><dd>{shortSha(resolved.commit)}</dd></dl>
-      <FieldGroup className="rounded-xl border border-border bg-card p-4" ref={candidates}><h2 tabIndex={-1} className="font-medium outline-none">Resolved Skills</h2>{resolved.candidates.map((candidate, i) => <Field key={candidate.path} data-invalid={selected[i] && !!problems[i]}>
+    {resolved && <form id="add-import" onSubmit={event => { event.preventDefault(); void add(); }}><dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-xl border border-border bg-muted/40 p-3 text-xs break-all [&_dt]:text-muted-foreground [&_dd]:font-mono"><dt>Source</dt><dd>{resolved.source}</dd><dt>Branch or tag</dt><dd>{resolved.git_ref}</dd><dt>Commit</dt><dd>{shortSha(resolved.commit)}</dd></dl>
+      <FieldGroup className="rounded-xl border border-border bg-card p-4" ref={candidates}><h2 tabIndex={-1} className="font-medium outline-none">Skills found</h2>{resolved.candidates.map((candidate, i) => <Field key={candidate.path} data-invalid={selected[i] && !!problems[i]}>
         {resolved.candidates.length > 1 && <FieldLabel><Checkbox aria-label={`Select ${candidate.path || 'root'}`} checked={selected[i]} disabled={pending || added(i)}
           onCheckedChange={checked => setSelected(s => s.map((v, j) => j === i ? !!checked : v))} />{candidate.path || '(root)'}</FieldLabel>}
         <p>{candidate.description}</p>
@@ -179,6 +180,6 @@ function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {
     {resolved && <DialogFooter>{!ran && <Button variant="outline" disabled={pending} onClick={() => { setResolved(undefined); setTaken([]); setNames([]); setSelected([]); setError(''); setOutcomes({}); setAnnouncement(''); }}>Change source</Button>}
       {ran && <Button ref={reviewButton} variant={todo.length ? 'outline' : 'default'} disabled={pending} onClick={reviewDraft}>Review in Draft</Button>}
       {pending && todo.length > 1 && <Button variant="outline" onClick={() => { stopped.current = true; }}>Stop after this Skill</Button>}
-      {(!ran || todo.length > 0) && <Button type="submit" form="add-import" disabled={pending || !todo.length || blocked}><Pending pending={pending}>{pending ? 'Adding…' : ran ? `Retry ${plural(todo.length, 'Skill')}` : 'Add into Draft'}</Pending></Button>}</DialogFooter>}
+      {(!ran || todo.length > 0) && <Button type="submit" form="add-import" disabled={pending || !todo.length || blocked}><Pending pending={pending}>{pending ? 'Adding…' : ran ? `Retry ${plural(todo.length, 'Skill')}` : todo.length ? `Add ${plural(todo.length, 'Skill')}` : 'Add Skills'}</Pending></Button>}</DialogFooter>}
   </DialogContent>;
 }

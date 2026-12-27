@@ -91,7 +91,7 @@ pub fn deploy_hash(source: &Path) -> Result<String> {
 /// How every conflict over managed content edited by hand in a harness
 /// ends its reason. What to run about it is the client's to say: the CLI
 /// names the command, the GUI has its buttons.
-pub const EDITED: &str = "edited by hand in the harness";
+pub const EDITED: &str = "edited by hand in the Harness";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -379,7 +379,7 @@ pub fn render_instructions(
     harness: &str,
 ) -> Result<Vec<RenderedFile>> {
     let h =
-        harnesses.get(harness).ok_or_else(|| Error::Invalid(format!("unknown harness `{harness}` on this machine")))?;
+        harnesses.get(harness).ok_or_else(|| Error::Invalid(format!("unknown Harness `{harness}` on this machine")))?;
     let Some(path) = h.instructions_file() else {
         return Ok(Vec::new());
     };

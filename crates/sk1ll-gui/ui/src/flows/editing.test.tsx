@@ -43,16 +43,16 @@ it('edits a file in place: guards unsaved edits, saves against what it read, and
   expect(await detail.findByText('File changed on disk')).toBeTruthy();
   expect(await detail.findByText(/# Disk edit/)).toBeTruthy();
   await write('# Later edit', 'file-2');
-  await user.click(detail.getByRole('button', { name: 'Overwrite' }));
+  await user.click(detail.getByRole('button', { name: 'Save my version anyway' }));
   expect(await detail.findByText(/# Later edit/)).toBeTruthy();
   // The App's own saves (the other writes are the outside edits above).
   const saves = daemon.sent('write_skill_file').map(args => args.request as { content: string; expected: string }).filter(request => request.content.endsWith('Mine'));
   expect(saves.map(request => request.expected)).toEqual(['file-1', 'file-2']);
   // Reloading gives up the edit, so it asks first.
-  await user.click(detail.getByRole('button', { name: 'Discard mine and reload' }));
+  await user.click(detail.getByRole('button', { name: 'Discard my edits and reload' }));
   expect((detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement).value).toMatch(/Mine$/);
   confirm.mockReturnValue(true);
-  await user.click(detail.getByRole('button', { name: 'Discard mine and reload' }));
+  await user.click(detail.getByRole('button', { name: 'Discard my edits and reload' }));
   expect((detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement).value).toBe('# Later edit');
   expect(detail.queryByText('File changed on disk')).toBeNull();
   await user.click(detail.getByRole('button', { name: 'Cancel' }));

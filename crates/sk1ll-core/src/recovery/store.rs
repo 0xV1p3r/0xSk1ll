@@ -125,7 +125,7 @@ pub(crate) fn records() -> Result<Vec<Record>> {
 }
 
 pub(crate) fn get(id: &str) -> Result<Record> {
-    find(id)?.ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))
+    find(id)?.ok_or_else(|| Error::Invalid(format!("no recovered copy `{id}`")))
 }
 
 /// [`get`], with `None` only for an entry confirmed gone (adopted or

@@ -288,7 +288,7 @@ async fn desktop_distinguishes_a_missing_daemon_from_a_missing_route() {
     let error = desktop.call("status", json!({})).unwrap_err();
     assert_eq!(error["unreachable"], true);
     assert!(error["status"].is_null());
-    assert!(error["message"].as_str().unwrap().contains("cannot reach the daemon"));
+    assert!(error["message"].as_str().unwrap().contains("cannot reach the Daemon"));
 
     let daemon = DaemonStub::start(directory.path(), Replies::new());
     let desktop = Desktop::new(&daemon.socket, &directory.path().join("connected"));

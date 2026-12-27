@@ -534,7 +534,7 @@ impl Daemon {
     fn note<T>(&self, t: impl FnOnce(&mut Lifecycle) -> T) -> T {
         let (out, saved) = self.publish(t, |_| {});
         if let Err(e) = saved {
-            self.set_error(format!("saving the daemon state: {e:#}"));
+            self.set_error(format!("saving the Daemon state: {e:#}"));
         }
         out
     }
@@ -592,7 +592,7 @@ impl Daemon {
                 Ok(())
             }
             None => Err(Error::Conflict(format!(
-                "another sk1ll process (a second daemon, or a CLI command working directly) is changing {}",
+                "another sk1ll process (a second Daemon, or a CLI command working directly) is changing {}",
                 root.display()
             ))),
         }

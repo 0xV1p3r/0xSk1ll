@@ -361,7 +361,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const root = kind === 'skill' ? view?.skills && `${view.skills}/${name}` : view?.instructions;
         return { harness, setting: { source, enabled }, not_applicable,
           placement: { state, dest: root && state !== 'not_placed' ? expanded(root) : null, mode: kind === 'skill' && state !== 'not_placed' ? view?.mode ?? null : null },
-          issues: conflict ? [{ message: 'Edited by hand in the Harness after the last sync.', action: 'Adopt the edit into the Draft, or overwrite it.', command: `sk1ll adopt ${harness} ${name}` }]
+          issues: conflict ? [{ message: 'Edited by hand in the Harness after the last sync.', action: 'Adopt the edit into the repo, or force a sync, which keeps it in recovery.', command: `sk1ll adopt ${harness} ${name}` }]
             : pending ? [{ message: 'The Draft holds a newer version.', action: 'Sync to place it.', command: 'sk1ll sync' }] : [] };
       }) };
   };

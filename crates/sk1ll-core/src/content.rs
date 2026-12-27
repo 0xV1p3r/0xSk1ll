@@ -315,7 +315,7 @@ fn source(repo: &Repo, harnesses: &BTreeMap<String, Harness>, query: &ContentQue
             .locations
             .iter()
             .find(|l| query.harness.as_ref().is_none_or(|h| *h == l.harness))
-            .ok_or_else(|| Error::Invalid("unknown harness for this unmanaged variant".into()))?;
+            .ok_or_else(|| Error::Invalid("unknown Harness for this unmanaged variant".into()))?;
         return Ok(Source::Disk(location.path.canonicalize().at(&location.path)?));
     }
     let item: ItemRef = query.item.parse()?;

@@ -44,7 +44,7 @@ impl Daemon {
 
     pub(super) fn require_sync_ready(repo: &Repo) -> Result<()> {
         if repo.pull_pending()? {
-            return Err(Error::Conflict("pull pending. Finish `sk1ll pull` before syncing harnesses".into()));
+            return Err(Error::Conflict("pull pending. Finish `sk1ll pull` before syncing Harnesses".into()));
         }
         Ok(())
     }
@@ -54,7 +54,7 @@ impl Daemon {
     fn require_reviewed_harnesses(&self) -> Result<()> {
         if plumbing::needs_harness_review(self.repo_root())? {
             return Err(Error::Conflict(
-                "this repo came from elsewhere, and nothing goes into your harnesses before you confirm them: look at \
+                "this repo came from elsewhere, and nothing goes into your Harnesses before you confirm them: look at \
                  `sk1ll harnesses`, then run `sk1ll harnesses confirm`"
                     .into(),
             ));

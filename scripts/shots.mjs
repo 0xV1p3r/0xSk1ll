@@ -41,7 +41,7 @@ const states = {
     { at: "nav button", text: "Machines", click: true }, { at: "#main button", text: "Connect a Machine", click: true },
     { at: 'button[aria-label="Use attic"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true },
     { at: "[role=dialog] button", text: "Set up a dedicated key", click: true }, { at: "[role=dialog] button", text: "Add it by hand" }] },
-  "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review both sides", click: true }] },
+  "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review and merge", click: true }] },
   "settings": { scenario: "default", steps: [{ at: "nav button", text: "Settings", click: true }] },
   "draft": { scenario: "default", steps: [{ at: "nav button", text: "Draft", click: true }] },
   "clone": { scenario: "first-run", steps: [

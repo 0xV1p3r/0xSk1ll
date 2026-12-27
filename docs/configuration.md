@@ -66,7 +66,7 @@ The harness's **kind** is the preset it is, or is an instance of. A Rule with `h
 The `sk1ll` command and the app read `CLAUDE_CONFIG_DIR` (for `claude`), `CODEX_HOME` (`codex`) and `COPILOT_HOME` (`copilot`) from their own environment and pass them to the daemon (or the engine a command runs), which works out the candidates. A `~` in a value is the command's or the app's home, which they expand before sending; the daemon ignores a value that isn't then an absolute path without `..`, and writes the directory as that absolute path, also inside its own home: a `~/` would follow the home of whichever daemon reads `machine.toml` later. Only a `~/` you type yourself (`sk1ll harnesses add --home`, the app's **Config folder** field) is kept as `~/`, meaning the daemon's home. The daemon doesn't read them from its own environment: as a user service it rarely has your shell's variables. A variable naming a directory that is not the preset's own home, nor the `home` of a harness that is on or in `machine.toml`, is a candidate instance. Its name is the directory's, without leading dots, lowercased, with other characters than letters, digits, `-` and `_` as `-`, at most 64 (`~/.claude_2` is `claude_2`, `~/.Claude Work` is `claude-work`). If that is empty, a preset's name or taken, it is `<preset>-2`, `<preset>-3` and so on. The same rule suggests the name of a folder you add in Settings with **Add another config folder**.
 
 - First-run setup (as for [opt-in presets](#opt-in-presets)) offers each candidate as on and writes `preset` and `home` for the ones you keep. A candidate is shown with what it overlaps and isn't offered when it overlaps what a change can't: a harness that is on, a built-in preset that comes on by itself once its directory exists, the skills repo, or a candidate offered before it. Only the ones you kept are added, as they were shown: one that wasn't offered stays out even if a later choice (turning off what it overlapped) makes it eligible. Only the kept ones are checked against each other, so one you declined never makes one you kept overlap it. One that setup can't add after all (it now overlaps a harness you turned on, it is found in another directory, or its name was taken meanwhile) is reported with why, and the others are still added. While a Harness rename is pending, nothing is added: finish the rename first. `sk1ll init` and `sk1ll clone`, which ask nothing, add every candidate that overlaps nothing. `sk1ll setup` on an existing repo asks too, with the answer off by default.
-- Anywhere else a candidate is only listed: `sk1ll harnesses` mentions it on stderr, and `sk1ll harnesses --all` and Settings → Harnesses list it, with **Enable** in Settings. `sk1ll harnesses enable <name>` (or **Enable**) adds it, as `sk1ll harnesses add <name> --preset <preset> --home <dir>` would, after the usual preview.
+- Anywhere else a candidate is only listed: `sk1ll harnesses` mentions it on stderr, and `sk1ll harnesses --all` and Settings → Harnesses list it, with **Turn on** in Settings. `sk1ll harnesses enable <name>` (or **Turn on**) adds it, as `sk1ll harnesses add <name> --preset <preset> --home <dir>` would, after the usual preview.
 
 ```sh
 CLAUDE_CONFIG_DIR=~/.claude_2 sk1ll harnesses --all   # lists claude_2 as found
@@ -111,7 +111,7 @@ A custom harness name uses lowercase letters, digits, `-` and `_`. Paths are abs
 ### Desktop notifications
 
 The Daemon shows desktop notifications when a newer commit leaves the Machine
-Blocked, histories went apart, Conflicts increase, or Import checks report new
+Blocked, histories diverge, Conflicts increase, or Import checks report new
 failures. The Daemon runs independently of the desktop app.
 Repeated alerts of the same kind wait ten minutes unless the affected list
 grows. The Daemon keeps notification history next to its state file.
@@ -161,7 +161,7 @@ sk1ll harnesses disable kiro --take-out   # nothing is left behind
 
 Harness-wide changes set both defaults and every stored toggle. Items without a toggle inherit the resulting default.
 
-In Settings, the preview of a disable or remove that would leave content behind offers **Take out and turn off** (or **Take out and remove**), which does the same, and **Leave in place**.
+In Settings, the preview of a disable or remove that would leave content behind offers **Remove files and turn off** (or **Remove files and remove Harness**), which does the same, and **Keep files and turn off**.
 
 The change is then applied and the harnesses synced. It goes through the daemon when one manages the repo, else through the engine the command runs. The CLI asks for confirmation on a terminal. Pass `--yes` in scripts. Turning a Harness back on restores its toggles. Renaming a Harness moves both defaults and its toggles to the new name. Renaming a preset disables the original preset and makes the new Harness an instance of it with the same settings, so it keeps its kind.
 

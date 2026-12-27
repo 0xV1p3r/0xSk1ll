@@ -9,14 +9,14 @@ it('applies the reviewed sync plan only after confirming, and asks again wheneve
   await heading('Library');
   // The header offers it on every screen.
   daemon.override('preview_sync', () => Promise.reject({ message: 'sync is already running' }));
-  await user.click(screen.getByRole('button', { name: 'Sync now' }));
-  const sync = await dialog('Sync now');
+  await user.click(screen.getByRole('button', { name: 'Update Harnesses' }));
+  const sync = await dialog('Update Harnesses');
   expect(await sync.findByText('sync is already running')).toBeTruthy();
   daemon.restore('preview_sync');
   await user.click(sync.getByRole('button', { name: 'Preview again' }));
   expect(await sync.findByText('/home/dev/.claude/CLAUDE.md')).toBeTruthy();
-  expect(sync.getByText('Review in Conflicts.')).toBeTruthy();
-  for (const kind of ['update', 'conflict']) expect(sync.getByText(kind, { selector: 'dt' }).nextElementSibling?.textContent).toBe('1');
+  expect(sync.getByText('Left as it is. Choose a version in Conflicts.')).toBeTruthy();
+  for (const kind of ['Update', 'Conflict']) expect(sync.getByText(kind, { selector: 'dt' }).nextElementSibling?.textContent).toBe('1');
   expect(daemon.sent('sync_now')).toEqual([]);
 
   // The first apply stops partway: what it placed is gone from the plan, and the failure is listed.
@@ -24,25 +24,25 @@ it('applies the reviewed sync plan only after confirming, and asks again wheneve
   const next: PlacementView = { harness: 'claude', kind: 'create', item: 'skill', name: 'deploy', dest: '/home/dev/.claude/skills/deploy', reason: null };
   daemon.override('sync_now', () => ({ fingerprint: 'remaining', conflicts: daemon.conflicts, actions: [next], completed: [placed], changed: next, errors: ['Could not place notes'] }));
   await user.click(sync.getByRole('button', { name: 'Apply' }));
-  expect(await sync.findByText('1 change was applied, then deploy changed — review the remaining plan.')).toBeTruthy();
+  expect(await sync.findByText('1 change was applied, then deploy changed. Review what is left.')).toBeTruthy();
   expect(sync.getByText('Could not place notes')).toBeTruthy();
   expect(sync.queryByText('/home/dev/.claude/CLAUDE.md')).toBeNull();
   daemon.restore('sync_now');
 
   // The Daemon's plan no longer matches what was shown: it answers with its plan instead of applying.
   await user.click(sync.getByRole('button', { name: 'Apply' }));
-  expect(await sync.findByText('The sync plan changed. Review the new plan before applying.')).toBeTruthy();
-  expect(screen.getByRole('dialog', { name: 'Sync now' })).toBeTruthy();
+  expect(await sync.findByText('Something changed since this list was made. Review the new list before you apply it.')).toBeTruthy();
+  expect(screen.getByRole('dialog', { name: 'Update Harnesses' })).toBeTruthy();
   await user.click(sync.getByRole('button', { name: 'Apply' }));
-  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Sync now' })).toBeNull());
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Update Harnesses' })).toBeNull());
   expect(await screen.findByText('1 conflict remaining.')).toBeTruthy();
   expect(daemon.sent('sync_now').map(args => args.fingerprint)).toEqual([
     JSON.stringify([true, daemon.conflicts]), 'remaining', JSON.stringify([true, daemon.conflicts]),
   ]);
 
-  await user.click(screen.getByRole('button', { name: 'Sync now' }));
-  const again = await dialog('Sync now');
-  expect(await again.findByText('No changes to sync.')).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Update Harnesses' }));
+  const again = await dialog('Update Harnesses');
+  expect(await again.findByText('Every Harness is up to date.')).toBeTruthy();
   expect(isDisabled(again.getByRole('button', { name: 'Apply' }))).toBe(true);
 });
 

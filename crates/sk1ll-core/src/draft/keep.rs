@@ -188,7 +188,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, incoming: &str, keep: &
         let draft = repo.draft()?;
         if let Some(other) = items.iter().find(|item| !draft.iter().any(|d| d.item == **item)) {
             return Err(Error::Invalid(format!(
-                "`{other}` is not in the draft, so it can't clash (see `sk1ll draft`)"
+                "`{other}` is not in the Draft, so it can't clash (see `sk1ll draft`)"
             )));
         }
     }
@@ -289,7 +289,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, incoming: &str, keep: &
                     names(&chosen)
                 )));
             }
-            Ok(_) => return Err(stop(repo, "the baseline moved back meanwhile")),
+            Ok(_) => return Err(stop(repo, "the last commit moved back meanwhile")),
             Err(e) => return Err(stop(repo, &format!("can't pull: {e}"))),
         }
     };
@@ -299,7 +299,7 @@ pub(super) fn run(repo: &Repo, lock: &crate::EngineLock, incoming: &str, keep: &
     crate::failpoint!(KeepSettle, repo.root());
     let unkept = settle(repo, &journal)?;
     if !unkept.is_empty() {
-        return Err(unkept_error("pulled onto the new baseline", &unkept));
+        return Err(unkept_error("pulled the new commits", &unkept));
     }
     chosen.sort();
     Ok(KeptPull { outcome, kept: chosen })
@@ -371,7 +371,7 @@ pub(super) fn finish(repo: &Repo) -> Result<Option<Vec<Unkept>>> {
                 Ok(None) => continue,
                 Err(e) => format!("{when}; your version should be in recovery, but reading it failed ({e})"),
             },
-            None => format!("{when}; your draft deleted {}", kept.dest.display()),
+            None => format!("{when}; your Draft deleted {}", kept.dest.display()),
         };
         report.push(Unkept { item: kept.item.clone(), entry: kept.entry.clone(), error });
     }

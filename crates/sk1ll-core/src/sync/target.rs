@@ -183,7 +183,7 @@ pub(super) fn placed_target(repo: &Repo, kind: Kind, src: &Path, leaf: &str) -> 
             };
             Err(Error::Invalid(format!(
                 "can't adopt `{name}`: sync placed it as Item ID `{id}`, which no {what} in the repo has now (deleted, \
-                 or given a new Item ID).{hint} Restore that {what} (`sk1ll restore`), or move {} out of the harness \
+                 or given a new Item ID).{hint} Restore that {what} (`sk1ll restore`), or move {} out of the Harness \
                  and add it again as a new {what}",
                 src.display()
             )))

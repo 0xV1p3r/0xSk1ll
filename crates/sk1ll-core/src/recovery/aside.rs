@@ -442,9 +442,9 @@ impl SetAside {
 /// Adopt moved it back into the working tree).
 pub(crate) fn forget_emptied(id: &str) -> Result<()> {
     let root = store::root()?;
-    let dir = store::locate(&root, id).ok_or_else(|| Error::Invalid(format!("no displaced entry `{id}`")))?;
+    let dir = store::locate(&root, id).ok_or_else(|| Error::Invalid(format!("no recovered copy `{id}`")))?;
     if fs::symlink_metadata(dir.join(CONTENT)).is_ok() || !release(&root, id, &dir)? {
-        return Err(Error::Invalid(format!("displaced entry `{id}` still holds content")));
+        return Err(Error::Invalid(format!("recovered copy `{id}` still holds content")));
     }
     Ok(())
 }

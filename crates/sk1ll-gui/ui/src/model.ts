@@ -3,21 +3,29 @@ import type { Assignment, StatusView, CachedAssignmentSnapshot, HarnessAssignmen
 export const statusLabels: Record<MachineStatus, string> = {
   blocked: 'Blocked', diverged: 'Diverged', conflict: 'Conflict', behind: 'Behind', drafting: 'Drafting', in_sync: 'In sync',
 };
+export const statusHints: Record<MachineStatus, string> = {
+  blocked: "An update changes the same items as this Machine's Draft. Choose a version of each to continue.",
+  diverged: "This Machine and another one, or the backup, each have commits the other doesn't. Merge them on one Machine.",
+  conflict: 'A Skill or Rule was changed directly in a Harness. Choose which version to keep.',
+  behind: "Newer commits are available that aren't applied here yet.",
+  drafting: 'There are changes that are not committed yet.',
+  in_sync: 'Nothing is waiting to be committed, applied or decided.',
+};
 export const statusTone: Record<MachineStatus, 'destructive' | 'warning' | 'info' | 'success' | 'drafting'> = {
   blocked: 'destructive', diverged: 'warning', conflict: 'warning', behind: 'info', drafting: 'drafting', in_sync: 'success',
 };
 export const plural = (count: number, one: string, many = `${one}s`) => `${count} ${count === 1 ? one : many}`;
 export function pullToast(result: PullResult) {
-  if (result.state === 'diverged') return { title: 'Nothing was pulled', description: 'The backup and this Machine each have commits the other lacks. Review both and integrate them.' };
-  if (result.state !== 'blocked') return { title: result.state === 'up_to_date' ? 'Baseline is up to date' : 'Pull complete' };
-  const description = result.items.length ? `The new Baseline also changes ${itemNames(result.items)} in this Machine's Draft.`
-    : result.pending ? 'An interrupted pull still needs to finish.' : "The new Baseline clashes with this Machine's Draft.";
+  if (result.state === 'diverged') return { title: 'Nothing was pulled', description: "The backup and this Machine have diverged: each has commits the other doesn't. Review and merge them." };
+  if (result.state !== 'blocked') return { title: result.state === 'up_to_date' ? 'Already up to date' : 'Pull complete' };
+  const description = result.items.length ? `The update also changes ${itemNames(result.items)}, which this Machine changed too. Choose a version in Draft.`
+    : result.pending ? 'An interrupted pull still needs to finish.' : "The update clashes with this Machine's Draft.";
   return { title: 'Pull blocked', description };
 }
 /** A push that had nothing to send succeeded too. */
 export const pushToast = (result: PushResult) => ({ title: result.pushed ? 'Push complete' : 'Nothing to push' });
 // Shared vocabulary so every screen names the same things the same way.
-export const terms = { explicit: 'Explicit', inherited: 'Inherited', inheritedLong: 'Inherited from the Harness default', search: 'Search Skills and Rules' } as const;
+export const terms = { explicit: 'Set here', inherited: 'Uses default', search: 'Search Skills and Rules' } as const;
 // The most severe status a report has, as the Daemon's `headline`.
 export function headline(report: MachineReport): MachineStatus {
   return report.blocked || report.pull_pending ? 'blocked' : report.diverged ? 'diverged' : report.conflicts.length ? 'conflict' : report.behind ? 'behind'

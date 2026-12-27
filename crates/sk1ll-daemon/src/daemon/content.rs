@@ -88,7 +88,7 @@ impl Daemon {
                 return Err(Error::BadRequest("pass either items or all, not both".into()));
             }
             (false, true) => {
-                return Err(Error::BadRequest("name the draft items to restore, or pass all".into()));
+                return Err(Error::BadRequest("name the Draft items to restore, or pass all".into()));
             }
         };
         let after: BTreeSet<ItemRef> = repo.draft()?.into_iter().map(|d| d.item).collect();

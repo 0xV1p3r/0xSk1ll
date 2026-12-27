@@ -14,12 +14,12 @@ import { dialog, heading, isDisabled, launch, nav, notify, toastButton } from '.
 
 const searchLabel = 'Search names, descriptions, tags and file contents';
 // The items, without the rows that hold their matches.
-const rows = () => within(screen.getByRole('table', { name: 'Skills' })).getAllByRole('row', { name: /^View / });
+const rows = () => within(screen.getByRole('table', { name: 'Skills and Rules' })).getAllByRole('row', { name: /^View / });
 
 it('filters, searches and sorts the Library, and reads an item\'s files rendered or raw', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   expect(rows()).toHaveLength(7);
   for (const [type, name] of [['import', 'pdf'], ['unmanaged', 'notes'], ['rule', 'style']]) {
     await user.selectOptions(screen.getByLabelText('Type'), type);
@@ -69,7 +69,7 @@ it('filters, searches and sorts the Library, and reads an item\'s files rendered
   // A Harness chip opens the Assignment matrix at that cell.
   await user.click(screen.getByRole('button', { name: 'Assignment for code-review in codex' }));
   await heading('Assignment');
-  const target = await screen.findByRole('checkbox', { name: 'skill:code-review in workstation / codex, inherited' });
+  const target = await screen.findByRole('checkbox', { name: 'skill:code-review in workstation / codex, uses default' });
   await waitFor(() => expect(target.closest('td')?.hasAttribute('data-highlighted')).toBe(true));
 });
 
@@ -79,7 +79,7 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   await user.click(await screen.findByRole('row', { name: 'View Import pdf' }));
   let detail = await dialog('pdf');
   await user.click(detail.getByRole('button', { name: 'Fork to edit' }));
-  expect(screen.getByText(/no longer receive updates from its source/)).toBeTruthy();
+  expect(screen.getByText(/no longer gets updates from its source/)).toBeTruthy();
   expect(daemon.sent('fork')).toEqual([]);
   await user.click(screen.getByRole('button', { name: 'Fork and open' }));
   await waitFor(() => expect(daemon.sent('open_in_editor')).toEqual([{ editorId: 'code', item: 'skill:pdf' }]));
@@ -96,7 +96,7 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   // An Unmanaged chip opens that Harness's variant, never the Assignment.
   await user.click(screen.getByRole('button', { name: 'View notes in codex' }));
   detail = await dialog('notes');
-  expect((detail.getByLabelText('Harness location and variant') as HTMLSelectElement).value).toBe('sha256:two:codex');
+  expect((detail.getByLabelText('Harness location and version') as HTMLSelectElement).value).toBe('sha256:two:codex');
   await waitFor(() => expect(daemon.sent('skill_file').at(-1)).toEqual({ query: { item: 'unmanaged:notes', hash: 'sha256:two', harness: 'codex', path: 'SKILL.md' } }));
   expect(daemon.sent('skill_tree').at(-1)).toEqual({ query: { item: 'unmanaged:notes', hash: 'sha256:two', harness: 'codex' } });
   // Adopt goes ahead without a confirmation. A failure keeps the skill Unmanaged and the focus on the button.
@@ -110,7 +110,7 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   await user.click(await screen.findByRole('menuitem', { name: 'Adopt and open in Neovim' }));
   await waitFor(() => expect(daemon.sent('open_in_editor').at(-1)).toEqual({ editorId: 'nvim', item: 'skill:notes' }));
   expect(daemon.sent('adopt_unmanaged').at(-1)).toEqual({ target: { name: 'notes', harness: 'codex', kind: 'skill' } });
-  expect(await screen.findByText(/version from codex\. The others stay unmanaged\. The original is kept in Recovery/)).toBeTruthy();
+  expect(await screen.findByText(/version from codex\. The others stay unmanaged\. The original in the Harness is replaced, and a copy is kept/)).toBeTruthy();
   const review = await detail.findByRole('button', { name: 'Review in Draft' });
   await waitFor(() => expect(document.activeElement).toBe(review));
 });
@@ -122,11 +122,11 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
   await user.click(await screen.findByRole('menuitem', { name: 'New Skill' }));
   let form = await dialog('New Skill');
   const name = form.getByLabelText('Name');
-  expect(form.getByText("Added to this Machine's Draft. Linked Machines get it after you Commit.")).toBeTruthy();
+  expect(form.getByText('Available right away in Harnesses where new Skills are on. Linked Machines get it after you commit.')).toBeTruthy();
   expect(form.getByText(/^Use letters, numbers, dots/)).toBeTruthy();
   await user.click(name); await user.tab();
   expect(form.getByRole('alert').textContent).toBe('Enter a name');
-  expect(form.getByText(/New Skills follow each Harness's default/)).toBeTruthy();
+  expect(form.getByText(/turn it on or off for each Harness under Assignment/)).toBeTruthy();
   // Skills and Rules have separate namespaces; Imports and Unmanaged skills take Skill names.
   for (const taken of ['bad name', 'deploy', 'pdf', 'notes']) {
     await user.clear(name); await user.type(name, taken);
@@ -163,20 +163,20 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
   await screen.findByText('Deleted');
   await user.click(detail.getByRole('button', { name: 'Delete…' }));
   const confirm = await dialog('Delete Skill ship?');
-  expect(confirm.getByText(/Restore deploy in Draft brings back the Baseline version/)).toBeTruthy();
+  expect(confirm.getByText(/can't be recovered\. To get the last committed version back, discard the changes to deploy in Draft\./)).toBeTruthy();
   await user.click(confirm.getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'ship' })).toBeNull());
   expect(daemon.sent('delete_item')).toEqual([{ request: { kind: 'skill', name: 'ship' } }]);
-  expect(await screen.findByText('ship deleted in Draft')).toBeTruthy();
+  expect(await screen.findByText('ship deleted')).toBeTruthy();
 });
 
 it('says what deleting an item loses, by its Draft state', async () => {
   const { user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   for (const [row, title, text] of [
-    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This was never committed. Deleting it can't be undone."],
-    [/^View Rule style, Modified/, 'Delete Rule style?', 'Your uncommitted edits will be lost. Restore in Draft brings back the Baseline version.'],
-    [/^View Rule security/, 'Delete Rule security?', /Commit makes the deletion part of the Baseline, which linked Machines get\./],
+    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This removes it from this Machine's Harnesses now. It was never committed, so it can't be recovered."],
+    [/^View Rule style, Modified/, 'Delete Rule style?', /Harnesses now, and your uncommitted edits can't be recovered\. To get the last committed version back, discard the deletion/],
+    [/^View Rule security/, 'Delete Rule security?', /Harnesses now\. Linked Machines keep it until you commit\. Until you commit, you can get it back/],
   ] as const) {
     await user.click(await screen.findByRole('row', { name: row }));
     await user.click(await screen.findByRole('button', { name: 'Delete…' }));
@@ -186,7 +186,7 @@ it('says what deleting an item loses, by its Draft state', async () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: title })).toBeNull());
     if (!title.includes('security')) await user.keyboard('{Escape}');
   }
-  expect(await screen.findByText('Restore it in Draft to bring back the Baseline version.')).toBeTruthy();
+  expect(await screen.findByText('Commit to keep the deletion, or discard it in Draft to get the last committed version back.')).toBeTruthy();
   expect(toastButton('Review in Draft')).toBeTruthy();
 });
 
@@ -194,7 +194,7 @@ it('keeps a new, renamed or forked item open while the list still shows the stat
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   const stale = () => { const before = structuredClone(daemon.content); daemon.override('skills', () => before); };
 
   // The New dialog stays busy until the item is known, then opens it.
@@ -396,7 +396,7 @@ it('opens on Library and matches placements by ID across renames, offline report
   await heading('Library');
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');
-  expect(detail.getByText('2 confirmed · 1 unknown at last sync')).toBeTruthy();
+  expect(detail.getByText(/^On \d of \d Machines · 1 unknown$/)).toBeTruthy();
   await user.click(detail.getByText('Where it’s used'));
   const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
   expect(row('laptop')).toMatch(/as ship.*Draft.*claude_2/);
@@ -419,7 +419,7 @@ it('says when a Machine has no report or an incomplete one instead of guessing p
   const detail = await dialog('deploy');
   await user.click(detail.getByText('Where it’s used'));
   const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
-  expect(detail.getByText(/2 unknown at last sync/)).toBeTruthy();
+  expect(detail.getByText(/2 unknown$/)).toBeTruthy();
   expect(row('laptop')).toContain('Report incomplete');
   expect(row('laptop')).not.toContain('claude');
   expect(row('ci-runner')).toMatch(/Offline.*No report yet/);

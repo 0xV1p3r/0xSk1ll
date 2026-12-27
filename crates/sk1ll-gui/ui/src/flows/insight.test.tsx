@@ -11,7 +11,7 @@ const names = () => screen.queryAllByRole('row', { name: /^View / }).map(row => 
 const select = (name: string) => screen.getByRole('combobox', { name }) as HTMLSelectElement;
 async function library(options: Parameters<typeof launch>[1] = {}, scenario = 'linked') {
   const app = launch(scenario, { hash: '#/library', ...options });
-  await screen.findByRole('table', { name: 'Skills' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
   return app;
 }
 async function openItem(user: UserEvent, name: string) {
@@ -33,7 +33,7 @@ it('finds text inside files, highlights it and opens the file it is in', async (
   // An Unmanaged skill opens at the variant that matched.
   await user.click(within(screen.getByRole('row', { name: 'Matches in notes' })).getByRole('button', { name: /codex$/ }));
   const notes = await dialog('notes');
-  expect((notes.getByLabelText('Harness location and variant') as HTMLSelectElement).value).toBe('sha256:two:codex');
+  expect((notes.getByLabelText('Harness location and version') as HTMLSelectElement).value).toBe('sha256:two:codex');
   await user.keyboard('{Escape}');
 
   daemon.override('search_skills', () => ({ truncated: true, items: [{ item: 'skill:deploy', more: 4, matches: [
@@ -67,7 +67,7 @@ it('goes to the line of a match or finding, rendered, raw and while editing', as
     const marked = () => [...document.querySelectorAll('[data-target-line]')].map(element => element.textContent);
     await waitFor(() => expect(marked()).toEqual(['b needle']));
     expect(scrolled).toEqual(['b needle']);
-    const findings = within(await detail.findByRole('list', { name: 'Diagnostics' }));
+    const findings = within(await detail.findByRole('list', { name: 'Findings' }));
     const go = (line: number) => user.click(findings.getByRole('button', { name: `Open SKILL.md:${line}` }));
     // Line 9 is blank, and 13 is a fence.
     for (const [line, shown] of [[3, /Ship it/], [5, /^Deploy$/], [8, /^First\s+second needle$/], [9, /^First/], [11, /^two needle$/], [13, /^a\s+b needle\s*$/], [19, /^needle$/]] as const) {
@@ -138,7 +138,7 @@ it('combines the filters, keeps them for the next visit and clears them together
   const { daemon, user } = await library();
   await user.selectOptions(select('Tag'), 'git');
   expect(names()).toEqual(['code-review', 'release-notes']);
-  await user.click(await screen.findByRole('button', { name: 'Has diagnostics' }));
+  await user.click(await screen.findByRole('button', { name: 'Has findings' }));
   await user.selectOptions(select('Type'), 'personal');
   await user.type(searchBox(), 'merged');
   expect(names()).toEqual(['release-notes']);
@@ -171,7 +171,7 @@ it('adds, refuses, suggests and removes tags as a Draft change, and filters by o
   await user.click(detail.getByRole('button', { name: 'Add tag' }));
   const input = detail.getByRole('textbox', { name: 'New tag' });
   expect(document.activeElement).toBe(input);
-  expect(detail.getByText(/Linked Machines get them after you Commit/).textContent).toContain('tags.toml');
+  expect(detail.getByText(/Linked Machines get them after you commit/).textContent).toContain('tags.toml');
   for (const [text, problem] of [['a,b', /can't contain a comma/], ['x'.repeat(41), /at most 40 characters/], [' Documents ', /already has this tag/]] as const) {
     await user.clear(input); await user.type(input, text);
     expect(detail.getByRole('alert').textContent).toMatch(problem);
@@ -222,17 +222,17 @@ it('offers no tag edits on Unmanaged skills, items deleted in Draft, or a full i
   expect(isDisabled(detail.getByRole('button', { name: 'Add' }))).toBe(true);
 });
 
-it('marks items with diagnostics, opens the file each is about and drops it once fixed', async () => {
+it('marks items with findings, opens the file each is about and drops it once fixed', async () => {
   let release = () => {};
   const { daemon, user } = await library({ setup: daemon => { daemon.override('lint', () => new Promise(resolve => { release = () => { daemon.restore('lint'); resolve(undefined); }; })); } }, 'repo-findings');
   // The list doesn't wait for them.
   expect(names()).toHaveLength(7);
   await act(async () => { release(); });
   await notify('draft');
-  expect(await screen.findByRole('row', { name: 'View Personal code-review, 1 error, 1 possible issue' })).toBeTruthy();
+  expect(await screen.findByRole('row', { name: 'View Personal code-review, 1 error, 1 possible problem' })).toBeTruthy();
   expect(screen.getByRole('row', { name: 'View Personal release-notes, Added, 1 warning' })).toBeTruthy();
-  expect(within(screen.getByRole('row', { name: 'View Rule security, 1 possible issue' })).getByText('Possible issue')).toBeTruthy();
-  expect(screen.getByText('1 issue in the skills repo')).toBeTruthy();
+  expect(within(screen.getByRole('row', { name: 'View Rule security, 1 possible problem' })).getByText('Possible problem')).toBeTruthy();
+  expect(screen.getByText('1 problem in the skills repo')).toBeTruthy();
   expect(screen.getByText('sk1ll.toml:4')).toBeTruthy();
   // An item too broken to be listed has no row to show its findings.
   daemon.override('lint', () => Promise.resolve({ checked: 1, findings: [{ code: 'invalid-frontmatter', severity: 'error', uncertain: false, item: 'skill:broken', path: 'personal/broken/SKILL.md', line: null, message: 'Broken.', action: null }] }));
@@ -245,7 +245,7 @@ it('marks items with diagnostics, opens the file each is about and drops it once
   const detail = await openItem(user, 'code-review');
   await user.click(await detail.findByRole('button', { name: 'example.md' }));
   await detail.findByRole('heading', { name: 'references/example.md' });
-  const findings = within(detail.getByRole('list', { name: 'Diagnostics' }));
+  const findings = within(detail.getByRole('list', { name: 'Findings' }));
   expect(findings.getByText('Add the file or fix the link.')).toBeTruthy();
   await user.click(findings.getByRole('button', { name: 'Open SKILL.md:12' }));
   expect(await detail.findByRole('heading', { name: 'SKILL.md' })).toBeTruthy();
@@ -255,12 +255,12 @@ it('marks items with diagnostics, opens the file each is about and drops it once
   // It is the file being edited, so there is nothing to leave.
   await user.click(findings.getByRole('button', { name: 'Open SKILL.md:12' }));
   await user.click(detail.getByRole('button', { name: 'Save' }));
-  await waitFor(() => expect(detail.queryByRole('list', { name: 'Diagnostics' })).toBeNull());
+  await waitFor(() => expect(detail.queryByRole('list', { name: 'Findings' })).toBeNull());
   await user.keyboard('{Escape}');
 
   daemon.override('lint', () => Promise.reject({ message: 'Lint crashed' }));
   await notify('draft');
-  expect(await screen.findByText('Diagnostics are out of date: Lint crashed')).toBeTruthy();
+  expect(await screen.findByText('Findings are out of date: Lint crashed')).toBeTruthy();
   expect(names()).toHaveLength(7);
 });
 
@@ -277,7 +277,7 @@ it('explains each Harness of this Machine, and follows its Assignment', async ()
   await user.click(first.getByText('Where it’s used'));
   const row = async (name: string) => (await first.findByRole('listitem', { name })).textContent;
   expect(await row('claude')).toMatch(/On · follows this Harness's default for new Skills.*Placed.*\/home\/dev\/\.claude\/skills\/code-review.*symlink/);
-  expect(await row('codex')).toMatch(/Conflict.*Edited by hand.*Adopt the edit/);
+  expect(await row('codex')).toMatch(/Conflict.*Edited by hand.*Choose which version to keep under Conflicts/);
   const copy = vi.spyOn(navigator.clipboard, 'writeText');
   await user.click(first.getByRole('button', { name: 'Copy command sk1ll adopt codex code-review' }));
   expect(copy).toHaveBeenCalledWith('sk1ll adopt codex code-review');
@@ -310,7 +310,7 @@ it('tells old and missing reports of other Machines from what is known now', asy
   };
   const online = await library({ setup });
   const { row } = await places(online.user, 'code-review');
-  expect(await row('laptop')).toMatch(/Other Baseline.*None/);
+  expect(await row('laptop')).toMatch(/Different commit.*None/);
   expect(await row('ci-runner')).toMatch(/Offline · last seen 2 hours ago.*Not in its last report.*once it is connected/);
   expect(await row('build-box')).toMatch(/Unknown · Report incomplete.*Check the Daemon/);
   online.view.unmount();

@@ -18,6 +18,7 @@ import { ConnectMachine, MachinesDocs, PeerRequests } from './Machines';
 import { plural } from './model';
 import { CopyCommand, Details, ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
 import type { AdoptedCandidate, ContentEntry, DaemonStarted, HarnessCandidate, HarnessChoice, PeersView, ServiceManager, StatusView } from './types';
+import { forApp } from './wording';
 
 export function Wordmark() {
   return <div className="mb-3 w-44"><img src={wordmarkLight} alt="0xSk1ll" className="block h-auto w-full dark:hidden" /><img src={wordmarkDark} alt="0xSk1ll" className="hidden h-auto w-full dark:block" /></div>;
@@ -82,7 +83,7 @@ export function ConnectionPage({ socket, error, apiMismatch = false, covers = fa
   const log = started === 'process' ? commands?.processLog : commands?.log;
   if (apiMismatch) return <Frame focusTitle={covers} theme={!covers} title="Restart the Daemon" description="The app and the running Daemon use different local API versions. The connection retries automatically.">
     {info?.restartable
-      ? <Button className="self-start" disabled={start.pending} onClick={() => void start.run(() => api.restartDaemon().finally(() => setServiceRevision(n => n + 1)))}><Pending pending={start.pending}>Restart daemon</Pending></Button>
+      ? <Button className="self-start" disabled={start.pending} onClick={() => void start.run(() => api.restartDaemon().finally(() => setServiceRevision(n => n + 1)))}><Pending pending={start.pending}>Restart Daemon</Pending></Button>
       : !service.loading && <><p>If you started the Daemon in a terminal, stop it there and run:</p><CopyCommand command="sk1ll daemon" />
         {commands && <><p>For a {commands.name}, run:</p><CopyCommand command={commands.restart} /></>}</>}
     <ErrorNotice error={start.error || service.error || error} />
@@ -114,7 +115,7 @@ type SetupPath = 'local' | 'clone' | 'machine';
 const setupPaths: { value: SetupPath; title: string; description: string }[] = [
   { value: 'local', title: 'Start a new skills repo', description: 'Begin on this Machine. You can connect other Machines or add a Git backup later.' },
   { value: 'machine', title: 'Connect to another Machine', description: 'Get the Skills and Rules of a Machine that already runs 0xSk1ll, directly over SSH.' },
-  { value: 'clone', title: 'Restore from a Git remote', description: 'Clone a skills repo you keep on GitHub, another Git host or a drive.' },
+  { value: 'clone', title: 'Copy from a Git remote', description: 'Clone a skills repo you keep on GitHub, another Git host or a drive.' },
 ];
 
 // The Harness choice, saved as it is made. `next` also adds the found config folders that were kept.
@@ -143,8 +144,8 @@ function useHarnessChoice() {
       relist();
       throw error;
     }
-    const notAdded = adopted.flatMap(a => a.outcome === 'refused' ? [`${a.candidate.name}: not added: ${a.reason}`]
-      : a.outcome === 'skipped' ? [`${a.candidate.name}: not added: ${a.warning}`] : []);
+    const notAdded = adopted.flatMap(a => a.outcome === 'refused' ? [`${a.candidate.name}: not added: ${forApp(a.reason)}`]
+      : a.outcome === 'skipped' ? [`${a.candidate.name}: not added: ${forApp(a.warning)}`] : []);
     if (notAdded.length) {
       relist();
       throw new Error(notAdded.join(' '));
@@ -163,7 +164,7 @@ export function SetupWizard({ status, peers, onDone }: { status: StatusView; pee
   const requests = peers.data?.requests ?? [];
   const asking = requests.length > 0 && <PeerRequests requests={requests} answered={view => { peers.setData(view); showGettingStarted(); }} />;
   const last = 'Step 3 of 3';
-  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and syncs them into every Harness.">
+  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and puts them into every Harness.">
     {asking}
     <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); run.reset(); setStep(path === 'local' ? 'harnesses' : 'details'); }}>
     <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine starts</legend>
@@ -175,7 +176,7 @@ export function SetupWizard({ status, peers, onDone }: { status: StatusView; pee
     <div><Button type="submit">Continue</Button></div>
     </form>
   </Frame>;
-  if (step === 'harnesses') return <Frame wide step="Step 2 of 3" title="Choose Harnesses" description="Sync places Skills and Rules into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
+  if (step === 'harnesses') return <Frame wide step="Step 2 of 3" title="Choose Harnesses" description="Skills and Rules go into each Harness you keep on. Harnesses are saved in this Machine's machine.toml.">
     {harnesses.step}
     <div className="flex gap-2"><Button variant="outline" disabled={harnesses.pending} onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button><Button disabled={harnesses.busy} onClick={() => harnesses.next(async () => {}, () => setStep('details'))}>Continue</Button></div>
   </Frame>;
@@ -190,7 +191,7 @@ export function SetupWizard({ status, peers, onDone }: { status: StatusView; pee
     <ConnectMachine peers={peers} forRepo footer={<Button type="button" variant="outline" onClick={() => setStep('path')}><ArrowLeft data-icon="inline-start" />Back</Button>} />
     <p className="text-xs text-muted-foreground">If only the other Machine can reach this one, connect from there instead; its request shows here. <MachinesDocs>How to connect two Machines</MachinesDocs></p>
   </Frame>;
-  return <Frame wide step="Step 2 of 3" title="Restore from a Git remote" description="Clones the repo and keeps the remote as this Machine's Git backup. You choose the Harnesses next.">
+  return <Frame wide step="Step 2 of 3" title="Copy from a Git remote" description="Clones the repo and keeps the remote as this Machine's Git backup. You choose the Harnesses next.">
     <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void run.run(() => api.cloneRepo(url.trim()), onDone); }}>
       <Field><FieldLabel htmlFor="clone-url">Git remote</FieldLabel><Input id="clone-url" required autoComplete="off" spellCheck={false} placeholder="git@github.com:me/skills.git" value={url} disabled={run.pending} aria-describedby="clone-url-hint" onChange={event => setUrl(event.target.value)} />
         <FieldDescription id="clone-url-hint">Any URL or path that <code className="font-mono">git clone</code> takes. It brings the committed Skills and Rules, not another Machine's Draft, Assignment or Harness settings.</FieldDescription></Field>
@@ -228,24 +229,24 @@ function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
   const set = (choice: HarnessChoice, enabled: boolean) => { setChanging(choice.name); void toggle.run(() => api.setSetupHarness(choice.name, enabled), next => choices.setData(next)).finally(() => setChanging(undefined)); };
   return <div className="flex flex-col gap-3">
     <ErrorNotice error={choices.error || candidates.error || toggle.error} />
-    {choices.data && !shown.length && !found.length && <Notice title="No Harnesses found">Install an agent tool such as Claude Code or Codex, or add a Harness to machine.toml. You can continue now and sync later.</Notice>}
+    {choices.data && !shown.length && !found.length && <Notice title="No Harnesses found">Install an agent tool such as Claude Code or Codex, or add a Harness to machine.toml. You can continue now and add one later.</Notice>}
     {shown.length > 0 && <ul className="flex flex-col divide-y rounded-lg border" aria-label="Harnesses">{shown.map(choice => <li key={choice.name}>
       <label className="flex cursor-pointer items-start gap-3 p-3">
-        <Checkbox className="mt-0.5" checked={choice.enabled} disabled={toggle.pending || (!!choice.setup_warning && !choice.enabled)} aria-label={`Sync ${choice.name}`} onCheckedChange={enabled => set(choice, enabled)} />
+        <Checkbox className="mt-0.5" checked={choice.enabled} disabled={toggle.pending || (!!choice.setup_warning && !choice.enabled)} aria-label={`Use ${choice.name}`} onCheckedChange={enabled => set(choice, enabled)} />
         <span className="flex min-w-0 flex-col gap-0.5"><span className="flex items-center gap-2 font-medium">{choice.name}{changing === choice.name && <LoaderCircle aria-hidden className="size-3.5 animate-spin" />}</span>
-          <span className="font-mono text-xs break-all text-muted-foreground">{[choice.harness.skills, choice.harness.instructions].filter(Boolean).join(' · ') || 'Nothing to sync'}</span>{choice.setup_warning && <span className="text-sm text-muted-foreground">{choice.setup_warning}</span>}</span>
+          <span className="font-mono text-xs break-all text-muted-foreground">{[choice.harness.skills, choice.harness.instructions].filter(Boolean).join(' · ') || 'Nothing to place'}</span>{choice.setup_warning && <span className="text-sm text-muted-foreground">{choice.setup_warning}</span>}</span>
       </label></li>)}</ul>}
     {found.length > 0 && <div className="flex flex-col gap-1.5"><p className="text-sm font-medium">Other config folders, set in this app's environment</p>
       <ul className="flex flex-col divide-y rounded-lg border" aria-label="Config folders found in the environment">{found.map(c => <li key={c.name}>
         <label className="flex cursor-pointer items-start gap-3 p-3">
-          <Checkbox className="mt-0.5" checked={!c.warning && !declined.includes(reviewedKey(c))} disabled={!!c.warning || toggle.pending} aria-label={`Sync ${c.name}`}
+          <Checkbox className="mt-0.5" checked={!c.warning && !declined.includes(reviewedKey(c))} disabled={!!c.warning || toggle.pending} aria-label={`Use ${c.name}`}
             onCheckedChange={on => setDeclined(keys => on ? keys.filter(key => key !== reviewedKey(c)) : [...keys, reviewedKey(c)])} />
           <span className="flex min-w-0 flex-col gap-0.5"><span className="font-medium">{c.name}</span>
             <span className="text-xs text-muted-foreground">{c.harness.kind} in <code className="font-mono break-all">{c.harness.home}</code>, from {c.var}</span>
             <span className="font-mono text-xs break-all text-muted-foreground">{[c.harness.skills, c.harness.instructions].filter(Boolean).join(' · ')}</span>
             {c.warning && <span className="text-sm text-muted-foreground">Not offered: it {c.warning}.</span>}</span>
         </label></li>)}</ul></div>}
-    {shown.length > 0 && shown.every(choice => !choice.enabled) && <p className="text-muted-foreground" role="status">Nothing is synced until you keep at least one Harness on.</p>}
+    {shown.length > 0 && shown.every(choice => !choice.enabled) && <p className="text-muted-foreground" role="status">Skills and Rules go nowhere until you keep at least one Harness on.</p>}
     {missing.length > 0 && <p className="text-xs text-muted-foreground">Not found on this Machine: {missing.map(choice => choice.name).join(', ')}</p>}
   </div>;
 }
@@ -265,7 +266,7 @@ export function GettingStarted({ status, entries, linked, connect, setUpBackup, 
   const added = !!entries?.some(entry => entry.type !== 'unmanaged');
   const { blocked, clashes } = status.report;
   const committed = status.draft_commit_complete;
-  const waiting = !committed && (blocked || clashes.length) ? 'Blocked by the new Baseline' : '';
+  const waiting = !committed && (blocked || clashes.length) ? 'Blocked: an update changes the same items' : '';
   // Optional steps never keep the checklist open: some Unmanaged skills are meant to stay that way.
   const steps: { title: string; done: boolean; optional?: boolean; note?: string; action?: ReactNode }[] = [
     { title: 'Add a Skill or Rule', done: added,

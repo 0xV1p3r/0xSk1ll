@@ -16,7 +16,7 @@ export function VersionNotices({ status, app }: { status: StatusView; app: strin
     <TriangleAlert /><AlertTitle>The Daemon still runs {daemon}</AlertTitle>
     <AlertDescription className="min-w-0">
       This app is {app}. Restart the Daemon so it runs the same release.
-      <div><Button variant="outline" size="sm" disabled={restart.pending} onClick={() => void restart.run(api.restartDaemon)}><Pending pending={restart.pending}>Restart daemon</Pending></Button></div>
+      <div><Button variant="outline" size="sm" disabled={restart.pending} onClick={() => void restart.run(api.restartDaemon)}><Pending pending={restart.pending}>Restart Daemon</Pending></Button></div>
       <ErrorNotice error={restart.error && `${restart.error}. If you started the Daemon in a terminal, stop it there and run sk1ll daemon again.`} />
     </AlertDescription>
   </Alert>;

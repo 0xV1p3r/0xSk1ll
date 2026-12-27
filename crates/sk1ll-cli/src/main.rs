@@ -245,7 +245,7 @@ enum Cmd {
         #[command(subcommand)]
         command: Option<peer::PeerCmd>,
     },
-    /// Integrate a history that went apart from this Machine's
+    /// Merge a history that diverged from this Machine's
     Resolve(resolve::ResolveArgs),
     /// Copy a conflicting harness copy back into the repo as a draft change
     Adopt { harness: String, name: String },
@@ -985,7 +985,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Draft => {
             let draft = s.block(c.draft())?;
             if draft.is_empty() {
-                println!("no draft: on the baseline");
+                println!("no Draft: everything is committed");
             }
             for d in draft {
                 println!("{} {}", change_sym(d.change), d.item);
@@ -1000,7 +1000,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 (true, true) => {
                     let draft = s.block(c.draft_fresh())?;
                     if draft.is_empty() {
-                        println!("no draft to commit: on the baseline");
+                        println!("no Draft to commit: everything is committed");
                         return Ok(());
                     }
                     draft.iter().map(|d| d.item.to_string()).collect()
@@ -1063,7 +1063,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             // A Git repository of its own, or a manifest the baseline doesn't have, stays.
             let left: Vec<_> = listed.into_iter().filter(|item| !resp.discarded.contains(item)).collect();
             if all && left.is_empty() {
-                println!("draft restored to the baseline");
+                println!("Draft restored to the last commit");
             } else if all {
                 if !resp.discarded.is_empty() {
                     println!("restored {}", names(&resp.discarded));
@@ -1077,7 +1077,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             if !resp.kept.is_empty() {
                 println!("kept your version of what the pull is blocked on in recovery: {}", resp.kept.join(" "));
                 println!(
-                    "run `sk1ll pull` to take the new baseline; `sk1ll recover adopt <id>` brings yours back after"
+                    "run `sk1ll pull` to take the newer commits; `sk1ll recover adopt <id>` brings yours back after"
                 );
             }
             if !resp.overwritten.is_empty() {
@@ -1101,13 +1101,13 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             }
             let (result, kept) = pulled?;
             match result {
-                PullResult::UpToDate => println!("already on the latest baseline"),
+                PullResult::UpToDate => println!("already on the latest commit"),
                 PullResult::Updated { from, to } => {
-                    println!("baseline {} -> {}", from.as_deref().map_or("(none)", short), short(&to));
+                    println!("moved from commit {} to {}", from.as_deref().map_or("(none)", short), short(&to));
                 }
                 PullResult::Blocked { baseline, items, pending: true } => bail!(
                     "pull pending at {}: {} changed while it was updating them. Keep your version with `sk1ll pull \
-                     --keep {}`, or take the new baseline's with `sk1ll restore {}` and then `sk1ll pull`",
+                     --keep {}`, or take theirs with `sk1ll restore {}` and then `sk1ll pull`",
                     short(&baseline),
                     names(&items),
                     spaced(&items),
@@ -1273,7 +1273,7 @@ fn print_machine_state(s: &Session) -> Result<()> {
     }
     for divergence in &status.divergences {
         println!(
-            "{} and this Machine each have commits the other lacks; integrate them with `sk1ll resolve {}`",
+            "{} and this Machine each have commits the other lacks; merge them with `sk1ll resolve {}`",
             terminal_text(&divergence.name),
             resolve::argument(divergence)
         );

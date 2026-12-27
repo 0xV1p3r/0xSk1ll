@@ -126,6 +126,7 @@
         "skill:code-review"
       ],
       "name": "code-review",
+      "overwritable": true,
       "reason": "SKILL.md was edited in the Harness after the last sync."
     },
     "kept": {
@@ -594,6 +595,7 @@
             "skill:code-review"
           ],
           "name": "code-review",
+          "overwritable": true,
           "reason": "SKILL.md was edited in the Harness after the last sync."
         }
       ],

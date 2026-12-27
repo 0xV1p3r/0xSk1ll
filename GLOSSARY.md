@@ -63,12 +63,12 @@ A built-in Harness configuration that needs explicit enablement in `machine.toml
 ## State
 
 **Baseline**:
-The commit checked out on this Machine. Linked Machines have the same one once they are in step.
+The commit checked out on this Machine. Linked Machines have the same one once they are in step. A term for the docs and the code: the GUI and the messages say the **last commit**.
 _Avoid_: Git state, main
 
 **Diverged**:
-Two histories each have commits the other lacks. Both stay as they are until the user **resolves** them: reviews a merge on one Machine and commits it. In the UI, histories that *went apart*.
-_Avoid_: Conflict, fork
+Two histories each have commits the other lacks. Both stay as they are until the user **resolves** them: reviews a merge on one Machine and commits it.
+_Avoid_: Conflict, fork, went apart
 
 **Draft**:
 Uncommitted changes to the repo on one machine; private to that machine and live in its harnesses.
@@ -92,19 +92,19 @@ To send commits to the Backup. It only ever adds to the Backup's history.
 To apply newer commits from the Backup and carry the draft on top; it never merges, it stops as **Blocked** instead. Commits from a linked Machine are applied the same way, without asking.
 
 **Restore**:
-To discard (part of) a draft and return it to baseline. The discarded version stays in **Recovery**.
-_Avoid_: Reset, revert, discard
+To discard (part of) a draft and return it to baseline. The discarded version stays in **Recovery**; an item that was never committed is gone from the repo. The command is `sk1ll restore`; the GUI calls it **Discard changes** ([ADR 0012](docs/adr/0012-the-gui-says-what-happens.md)).
+_Avoid_: Reset, revert
 
 **Conflict**:
 Content in a harness that differs from what the machine's draft says it should be, and that sk1ll won't overwrite on its own.
 _Avoid_: Drift
 
 **Adopt**:
-To copy content from a harness into the machine's draft: either a hand edit made to managed content in the harness, which goes into the item it was placed from (found by the Item ID the placement recorded, whatever the item is called now), or an unmanaged skill, which becomes a personal skill.
+To copy content from a harness into the machine's draft: either a hand edit made to managed content in the harness, which goes into the item it was placed from (found by the Item ID the placement recorded, whatever the item is called now), or an unmanaged skill, which becomes a personal skill. The GUI says Adopt only for an unmanaged skill. For a hand edit it says **Keep Harness version**, and for an entry in Recovery **Bring back into Draft**.
 _Avoid_: Import (reserved for external git sources), take in
 
 **Recovery**:
-Where sk1ll sets aside content it moves out of a harness, out of the way of a Pull or out of the draft on Restore, so nobody's edit is lost. Each entry comes from a Harness or from the skills repo (a Pull or a Restore), and is unchanged, changed (it holds something only the user can decide on) or overwritten (an edit the user chose to replace, by a forced sync or a Restore). An unchanged entry is pruned after a grace period; the others stay until Adopted or discarded.
+Where sk1ll sets aside content it moves out of a harness, out of the way of a Pull or out of the draft on Restore, so nobody's edit is lost. Each entry comes from a Harness or from the skills repo (a Pull or a Restore), and is unchanged, changed (it holds something only the user can decide on) or overwritten (an edit the user chose to replace, by a forced sync or a Restore). An unchanged entry is pruned after a grace period; the others stay until Adopted or discarded. The GUI calls it **Recovered content**, and discarding an entry **Delete copy**.
 _Avoid_: Displaced, backup (reserved for the Git remote), trash
 
 **Daemon**:
@@ -127,7 +127,7 @@ A machine has one headline status: the most severe that applies, in the order Of
 This Machine isn't connected to the linked one; it shows a last-seen time and the last report.
 
 **Blocked**:
-A newer commit clashes with the machine's draft, so the machine stays on its old baseline. Keep mine (`sk1ll pull --keep`) takes the new baseline and puts the machine's version of the clashing items back on top as Draft, each whole file; restoring them instead takes the new baseline's version and keeps the machine's in recovery. A pull also stops as Blocked when the new baseline writes a file through a git filter driver (Git LFS), which the skills repo doesn't support.
+A newer commit clashes with the machine's draft, so the machine stays on its old baseline. Keeping your version (`sk1ll pull --keep`, **Keep my version** in the GUI) takes the new baseline and puts the machine's version of the clashing items back on top as Draft, each whole file; restoring them instead takes the new baseline's version and keeps the machine's in recovery. A pull also stops as Blocked when the new baseline writes a file through a git filter driver (Git LFS), which the skills repo doesn't support.
 
 **Behind**:
 The machine knows of a newer commit, from the Backup or a linked Machine, that it hasn't applied yet.

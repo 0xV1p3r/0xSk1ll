@@ -43,11 +43,11 @@ import type { CommandError, DaemonConnection, PeersView, StatusView } from './ty
 // In sidebar order. `keywords` are other words that find the screen in the palette.
 const screens = {
   Library: { icon: BookOpen, description: '', keywords: 'skills rules' },
-  Draft: { icon: FilePen, description: "Draft changes are already live in this Machine's Harnesses. Commit makes them part of the Baseline.", keywords: 'commit push restore' },
-  Conflicts: { icon: TriangleAlert, description: 'Compare local edits and recovered files before deciding what to keep.', keywords: 'resolve adopt recovered' },
-  Imports: { icon: ArrowDownToLine, description: 'Available upstream updates. Review each update in the Draft before Commit.', keywords: 'update upstream' },
-  Assignment: { icon: LayoutGrid, description: 'Assignment takes effect immediately. Explicit toggles override a Harness default.', keywords: 'matrix toggle enable default' },
-  Machines: { icon: Monitor, description: 'Machines linked to this one exchange commits with it directly over SSH.', keywords: 'peers connect link ssh' },
+  Draft: { icon: FilePen, description: "Changes here are already live in this Machine's Harnesses. Commit to save them to history and send them to linked Machines.", keywords: 'commit push pull discard changes restore baseline' },
+  Conflicts: { icon: TriangleAlert, description: 'Skills and Rules that were changed directly in a Harness, and copies sk1ll kept. Choose which version to keep.', keywords: 'resolve adopt overwrite recovered recovery copies' },
+  Imports: { icon: ArrowDownToLine, description: 'Skills that come from other git repos. Updates go into the Draft, so they are live at once; review them before you commit.', keywords: 'update upstream' },
+  Assignment: { icon: LayoutGrid, description: 'Choose which Skills and Rules each Harness gets. Changes take effect immediately.', keywords: 'matrix toggle enable default' },
+  Machines: { icon: Monitor, description: "Linked Machines exchange commits directly over SSH. Each applies the other's commits automatically.", keywords: 'peers connect link ssh' },
   Settings: { icon: SettingsIcon, description: 'Harnesses, Git backup and the app on this Machine.', keywords: 'harness backup remote notifications' },
 } as const;
 type Screen = keyof typeof screens;
@@ -375,7 +375,7 @@ export function App() {
           <span className="hidden sm:inline">{connection}</span>
         </span>
         <Tooltip><TooltipTrigger render={<Button variant="outline" className="max-lg:w-8 max-lg:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
-          <FolderSync /><span className="max-lg:sr-only">Sync now</span></TooltipTrigger><TooltipContent className="lg:hidden">Sync now</TooltipContent></Tooltip>
+          <FolderSync /><span className="max-lg:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
         <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (refreshPending) return; setRefreshPending(true); invalidate(allTopics, true); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />
@@ -388,8 +388,8 @@ export function App() {
         <VersionNotices status={status} app={appVersion} />
         <ErrorNotice error={error} />
         {status.divergences?.map(value => { const name = sourceName(value.source, peers.data); return <Alert key={value.source} variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
-          <GitFork /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">This Machine and {name} each have commits the other lacks</AlertTitle>
-          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review both sides: ${name}`} onClick={() => setResolving(value.source)}>Review both sides</Button></Alert>; })}
+          <GitFork /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">This Machine and {name} have diverged: each has commits the other doesn't</AlertTitle>
+          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review and merge: ${name}`} onClick={() => setResolving(value.source)}>Review and merge</Button></Alert>; })}
         {!!peers.data?.requests.length && screen !== 'Machines' && <Alert role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
           <Monitor /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">{peers.data.requests.map(request => request.machine.name).join(', ')} {peers.data.requests.length === 1 ? 'asks' : 'ask'} to be linked</AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Machines')}>Review request</Button></Alert>}
@@ -397,7 +397,7 @@ export function App() {
           <TriangleAlert /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {status.report.conflicts.length === 1
               ? <>Conflict in <code className="font-mono">{conflict.item.replace(/^(skill|rule):/, '')}</code></>
-              : `${status.report.conflicts.length} conflicts`}
+              : `${status.report.conflicts.length} Conflicts`}
           </AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
         </Alert>}
@@ -422,9 +422,9 @@ export function App() {
       ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => void jump(name) })),
       ...(peers.data?.peers ?? []).map(peer => ({ id: `cmd-machine-${peer.id}`, label: `Machine: ${peerName(peer, peers.data!)}`, select: () => void jump('Machines', peer.id) })),
       { id: 'cmd-action-connect', label: 'Action: Connect a Machine', keywords: 'link peer ssh', select: connectMachine },
-      ...(status.backup ? [{ id: 'cmd-action-pull', background: true, label: 'Action: Pull Baseline', select: () => void runAction('pull', 'Pulling…', 'Pull failed', async () => pullToast(await api.pull())) },
-        { id: 'cmd-action-push', background: true, label: 'Action: Push', select: () => void runAction('push', 'Pushing…', 'Push failed', async () => pushToast(await api.push())) }] : []),
-      ...(canSync ? [{ id: 'cmd-action-sync', label: 'Action: Sync now', select: () => setSyncOpen(true) }] : []),
+      ...(status.backup ? [{ id: 'cmd-action-pull', background: true, label: 'Action: Pull from backup', select: () => void runAction('pull', 'Pulling…', 'Pull failed', async () => pullToast(await api.pull())) },
+        { id: 'cmd-action-push', background: true, label: 'Action: Push to backup', select: () => void runAction('push', 'Pushing…', 'Push failed', async () => pushToast(await api.push())) }] : []),
+      ...(canSync ? [{ id: 'cmd-action-sync', label: 'Action: Update Harnesses', keywords: 'sync now', select: () => setSyncOpen(true) }] : []),
       { id: 'cmd-action-check-imports', background: true, label: 'Action: Check Imports', select: () => void runAction('check-imports', 'Checking Imports…', 'Import check failed', async () => { const result = await api.checkImports(); return { title: 'Import check complete', description: `${plural(result.updates.length, 'update')}, ${plural(result.errors.length, 'failed check')}`, tone: result.errors.length ? 'destructive' : undefined }; }) },
       { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => { if (!jump('Library')) return; showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); } },
       { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => { if (jump('Settings')) void checkForUpdate(); } },

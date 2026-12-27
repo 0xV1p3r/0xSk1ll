@@ -197,7 +197,7 @@ fn two_machines_are_linked_and_managed_from_the_command_line() {
     drop(there);
     until(&|| on_desktop(&["peer"]).unwrap().contains("offline, last seen"));
     let error = on_desktop(&["peer", "check", "laptop"]).unwrap_err();
-    assert!(error.contains("the sk1ll daemon isn't running there"), "{error}");
+    assert!(error.contains("the sk1ll Daemon isn't running there"), "{error}");
     let error = on_desktop(&off).unwrap_err();
     assert!(error.contains("isn't connected"), "{error}");
     let removed = on_desktop(&["peer", "remove", "laptop"]).unwrap();
@@ -211,7 +211,7 @@ fn peer_serve_answers_without_a_daemon() {
     let machine = with_pdf();
     let out = command(&machine, &["peer", "serve"]).stdin(Stdio::null()).output().unwrap();
     assert!(out.status.success(), "{}", sk1ll_testkit::text(&out));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("the sk1ll daemon isn't running there"));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("the sk1ll Daemon isn't running there"));
 }
 
 type Requests = Arc<Mutex<Vec<(String, String, Value)>>>;

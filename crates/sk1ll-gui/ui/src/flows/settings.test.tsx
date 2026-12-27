@@ -16,7 +16,7 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
   expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'App updates', 'Diagnostics']);
   expect(screen.getByText('/run/user/1000/sk1ll/daemon.sock')).toBeTruthy();
   expect(screen.getAllByText('Repository')).toHaveLength(1);
-  expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when a new Baseline is Blocked/).id);
+  expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when an update is blocked by your Draft/).id);
   await user.click(screen.getByRole('button', { name: 'Copy diagnostics' }));
   await waitFor(async () => expect(await navigator.clipboard.readText()).toContain('Socket: /run/user/1000/sk1ll/daemon.sock\nAssignment revision: 42'));
 
@@ -27,7 +27,7 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
   const codex = row('codex');
   expect(codex.getByText('~/.codex/skills').tagName).toBe('CODE');
   expect(codex.getByText('Copy')).toBeTruthy();
-  expect(codex.getByText('Preset, adjusted')).toBeTruthy();
+  expect(codex.getByText('Built in, changed by you')).toBeTruthy();
   expect(row('claude').getByText('Symbolic link')).toBeTruthy();
   expect(screen.getByText('/home/dev/.config/sk1ll/machine.toml').tagName).toBe('CODE');
   await user.click(screen.getByRole('button', { name: 'Open configuration' }));
@@ -42,15 +42,15 @@ it('says when no editor was found and looks again on request', async () => {
   await waitFor(() => expect(daemon.sent('editors').at(-1)).toEqual({ refresh: true }));
 });
 
-it('labels each Harness\'s origin, tucks away presets not on this Machine, and validates a new Harness before previewing it', async () => {
+it('labels each Harness\'s origin, tucks away Harnesses not on this Machine, and validates a new Harness before previewing it', async () => {
   const { daemon, user } = launch('linked', { hash: '#/settings', setup: daemon => { daemon.setupHarnesses.push(custom()); } });
   await heading('Settings');
   await screen.findByRole('table', { name: 'Harnesses on this Machine' });
-  expect(['claude', 'codex', 'kiro', 'agents'].map(name => row(name).getAllByText(/Detected|Preset|preset|Custom/)[0].textContent))
-    .toEqual(['Detected', 'Preset, adjusted', 'Opt-in preset', 'Custom']);
-  expect(row('kiro').getByText('Available: off until you enable it.')).toBeTruthy();
+  expect(['claude', 'codex', 'kiro', 'agents'].map(name => row(name).getAllByText(/Detected|Built in|Custom/)[0].textContent))
+    .toEqual(['Detected', 'Built in, changed by you', 'Built in, off by default', 'Custom']);
+  expect(row('kiro').getByText('Off until you turn it on.')).toBeTruthy();
   expect(screen.queryByRole('cell', { name: 'gemini' })).toBeNull();
-  const more = screen.getByRole('button', { name: 'Show 1 more preset' });
+  const more = screen.getByRole('button', { name: 'Show 1 more Harness' });
   expect(more.getAttribute('aria-expanded')).toBe('false');
   await user.click(more);
   expect(more.getAttribute('aria-expanded')).toBe('true');
@@ -62,13 +62,13 @@ it('labels each Harness\'s origin, tucks away presets not on this Machine, and v
     await user.keyboard('{Escape}');
     return labels;
   };
-  expect(await actions('codex')).toEqual(['Preview instructions', 'Add another config folder', 'Reset to preset']);
+  expect(await actions('codex')).toEqual(['Preview instructions', 'Add another config folder', 'Reset to built-in settings']);
   expect(await actions('agents')).toContain('Remove');
-  await harnessAction(user, 'codex', 'Reset to preset');
-  await dialog('Reset codex to its preset?');
+  await harnessAction(user, 'codex', 'Reset to built-in settings');
+  await dialog('Reset codex to its built-in settings?');
   await user.keyboard('{Escape}');
 
-  await user.click(screen.getByRole('button', { name: 'Enable kiro' }));
+  await user.click(screen.getByRole('button', { name: 'Turn on kiro' }));
   expect(await screen.findByRole('dialog', { name: 'Turn on kiro?' })).toBeTruthy();
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'enable', name: 'kiro' } } });
   await user.keyboard('{Escape}');
@@ -110,11 +110,11 @@ it('lists config folders found in the environment and enables one as a preset in
   const found = within(await screen.findByRole('region', { name: 'Found in the environment' }));
   expect(found.getByText('~/.claude_2').tagName).toBe('CODE');
   expect(found.getByText(/from CLAUDE_CONFIG_DIR/)).toBeTruthy();
-  expect(found.getByText("Can't be enabled: it overlaps the skills repo.")).toBeTruthy();
-  expect(isDisabled(found.getByRole('button', { name: 'Enable repo' }))).toBe(true);
+  expect(found.getByText("Can't be turned on: it overlaps the skills repo.")).toBeTruthy();
+  expect(isDisabled(found.getByRole('button', { name: 'Turn on repo' }))).toBe(true);
   expect(daemon.sent('harness_candidates')).toEqual([{}]);
 
-  await user.click(found.getByRole('button', { name: 'Enable claude_2' }));
+  await user.click(found.getByRole('button', { name: 'Turn on claude_2' }));
   const confirm = await dialog('Save claude_2?');
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'set', name: 'claude_2', harness: instance('~/.claude_2') } } });
   await user.click(await confirm.findByRole('button', { name: 'Apply' }));
@@ -148,11 +148,11 @@ it('adds another config folder of a preset as an instance with its Assignment, s
   await user.click(form.getByRole('button', { name: 'Browse…' }));
   await waitFor(() => expect((form.getByLabelText('Config folder') as HTMLInputElement).value).toBe('~/.claude_2'));
   await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('claude_2'));
-  expect(checked(form.getByRole('checkbox', { name: 'Copy assignment from claude' }))).toBe(true);
+  expect(checked(form.getByRole('checkbox', { name: 'Copy Assignment from claude' }))).toBe(true);
   await user.click(form.getByRole('button', { name: 'Preview change' }));
 
   const save = await dialog('Save claude_2?');
-  expect(save.getByText(/First claude_2 gets claude's Assignment/)).toBeTruthy();
+  expect(save.getByText(/claude_2 starts with the same Skills and Rules on and off as claude/)).toBeTruthy();
   expect(await save.findByText('~/.claude_2/skills/code-review')).toBeTruthy();
   // The Daemon derives the instance from the preset as this Machine has it.
   const request = { change: { op: 'add', name: 'claude_2', preset: 'claude', home: '~/.claude_2' }, copy_assignment_from: 'claude' };
@@ -225,8 +225,8 @@ it('starts another config folder of a preset that is off without copying its Ass
   await harnessAction(user, 'kiro', 'Add another config folder');
   const form = await dialog('Add another Kiro config folder');
   // kiro is off, so it has no Assignment of its own to start from.
-  expect(checked(form.getByRole('checkbox', { name: 'Copy assignment from kiro' }))).toBe(false);
-  expect(form.getByText(/It starts as any new Harness does/)).toBeTruthy();
+  expect(checked(form.getByRole('checkbox', { name: 'Copy Assignment from kiro' }))).toBe(false);
+  expect(form.getByText(/It starts with the default for new Harnesses/)).toBeTruthy();
   await user.type(form.getByLabelText('Config folder'), '~/.kiro_2');
   await waitFor(() => expect((form.getByLabelText('Name') as HTMLInputElement).value).toBe('kiro_2'));
   await user.click(form.getByRole('button', { name: 'Preview change' }));
@@ -249,38 +249,38 @@ it('starts another config folder of a preset that is off without copying its Ass
 it('turns a Harness off after a preview, taking out what sk1ll placed or leaving it, and retries when Take out fails', async () => {
   const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
-  await user.click(await screen.findByRole('checkbox', { name: 'Sync into claude' }));
+  await user.click(await screen.findByRole('checkbox', { name: 'Turn on claude' }));
   let change = await dialog('Turn off claude?');
   expect(await change.findByText('~/.claude/skills/code-review')).toBeTruthy();
-  expect(change.getByText(/Take out turns claude's items off in the Assignment, so sync removes what it placed/)).toBeTruthy();
+  expect(change.getByText(/Remove files deletes them from claude and turns its items off under Assignment/)).toBeTruthy();
   expect(daemon.sent('preview_harness')).toEqual([{ request: { change: { op: 'disable', name: 'claude' } } }]);
 
   // Take out fails partway: machine.toml stays as it was, the Harness stays on, and Take out can run again.
   const left: PlacementView = { harness: 'claude', kind: 'remove', item: 'skill', name: 'code-review', dest: '~/.claude/skills/code-review', reason: null };
   daemon.override('take_out_harness', () => ({ applied: false, taken_out: [], left: [left], harnesses: daemon.setupHarnesses, errors: ['remove ~/.claude/skills/code-review: permission denied'] }));
-  await user.click(change.getByRole('button', { name: 'Take out and turn off' }));
+  await user.click(change.getByRole('button', { name: 'Remove files and turn off' }));
   expect(await change.findByText(/machine.toml was not changed: 1 placed item is still there/)).toBeTruthy();
-  expect(change.getByText(/claude's items stay off in the Assignment/)).toBeTruthy();
+  expect(change.getByText(/claude's items are off under Assignment now/)).toBeTruthy();
   expect(change.getByText('remove ~/.claude/skills/code-review: permission denied')).toBeTruthy();
   daemon.restore('take_out_harness');
-  await waitFor(() => expect(isDisabled(change.getByRole('button', { name: 'Take out and turn off' }))).toBe(false));
-  await user.click(change.getByRole('button', { name: 'Take out and turn off' }));
+  await waitFor(() => expect(isDisabled(change.getByRole('button', { name: 'Remove files and turn off' }))).toBe(false));
+  await user.click(change.getByRole('button', { name: 'Remove files and turn off' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Turn off claude?' })).toBeNull());
-  expect(await screen.findByText('Took out 1 placed item.')).toBeTruthy();
+  expect(await screen.findByText('Removed 1 item from it.')).toBeTruthy();
   expect(daemon.sent('apply_harness')).toEqual([]);
-  await waitFor(() => expect(checked(screen.getByRole('checkbox', { name: 'Sync into claude' }))).toBe(false));
+  await waitFor(() => expect(checked(screen.getByRole('checkbox', { name: 'Turn on claude' }))).toBe(false));
 
   // Turning codex off can leave its placements where they are, unmanaged; a hand-edited one is called out.
   daemon.override('preview_harness', () => ({ ...preview(daemon.setupHarnesses), placed: [
     { harness: 'codex', kind: 'remove', item: 'skill', name: 'pdf', dest: '~/.codex/skills/pdf', reason: null },
     { harness: 'codex', kind: 'conflict', item: 'skill', name: 'notes', dest: '~/.codex/skills/notes', reason: 'edited' },
   ] }));
-  await user.click(screen.getByRole('checkbox', { name: 'Sync into codex' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Turn on codex' }));
   change = await dialog('Turn off codex?');
   expect(await change.findByText('Edited by hand')).toBeTruthy();
   expect(change.getByText(/1 edited by hand stays either way/)).toBeTruthy();
   expect(change.queryByRole('checkbox')).toBeNull();
-  await user.click(change.getByRole('button', { name: 'Leave in place and turn off' }));
+  await user.click(change.getByRole('button', { name: 'Keep files and turn off' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Turn off codex?' })).toBeNull());
   expect(daemon.sent('apply_harness').map(args => (args.request as { change: unknown }).change)).toEqual([{ op: 'disable', name: 'codex' }]);
 });
@@ -294,11 +294,11 @@ it('asks for a fresh preview when machine.toml changed meanwhile, lists what fai
   await heading('Settings');
   await harnessAction(user, 'agents', 'Remove');
   const change = await dialog('Remove agents from machine.toml?');
-  expect(await change.findByRole('button', { name: 'Take out and remove' })).toBeTruthy();
-  expect(change.getByRole('button', { name: 'Leave in place and remove' })).toBeTruthy();
+  expect(await change.findByRole('button', { name: 'Remove files and remove Harness' })).toBeTruthy();
+  expect(change.getByRole('button', { name: 'Keep files and remove Harness' })).toBeTruthy();
   // Someone edits machine.toml while the preview is open.
   daemon.setupHarnesses.find(h => h.name === 'kiro')!.configured = true;
-  await user.click(change.getByRole('button', { name: 'Take out and remove' }));
+  await user.click(change.getByRole('button', { name: 'Remove files and remove Harness' }));
   expect(await change.findByText(/preview again/)).toBeTruthy();
   // The stale preview is gone: nothing can be applied until it is taken again.
   expect(isDisabled(change.getByRole('button', { name: 'Apply' }))).toBe(true);
@@ -306,7 +306,7 @@ it('asks for a fresh preview when machine.toml changed meanwhile, lists what fai
   await waitFor(() => expect(daemon.sent('preview_harness')).toHaveLength(2));
 
   daemon.override('apply_harness', () => ({ harnesses: daemon.setupHarnesses, errors: ['sync ~/.agents/skills: permission denied'] }));
-  const leave = await change.findByRole('button', { name: 'Leave in place and remove' });
+  const leave = await change.findByRole('button', { name: 'Keep files and remove Harness' });
   await waitFor(() => expect(isDisabled(leave)).toBe(false));
   await user.click(leave);
   expect(await change.findByText('sync ~/.agents/skills: permission denied')).toBeTruthy();
@@ -315,16 +315,16 @@ it('asks for a fresh preview when machine.toml changed meanwhile, lists what fai
 
   // A change the Daemon refuses says why and can't be applied; with nothing placed there is only Apply.
   daemon.override('preview_harness', () => Promise.reject({ message: '`kiro` would sync into ~/.codex/skills, which `codex` already uses' }));
-  await user.click(screen.getByRole('checkbox', { name: 'Sync into kiro' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Turn on kiro' }));
   const refused = await dialog('Turn on kiro?');
   expect(await refused.findByText(/already uses/)).toBeTruthy();
   expect(isDisabled(refused.getByRole('button', { name: 'Apply' }))).toBe(true);
   await user.click(refused.getByRole('button', { name: 'Cancel' }));
   daemon.override('preview_harness', () => preview(daemon.setupHarnesses));
-  await user.click(screen.getByRole('checkbox', { name: 'Sync into codex' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Turn on codex' }));
   const nothing = await dialog('Turn off codex?');
   expect(await nothing.findByText('Nothing that sk1ll placed is left behind by this change.')).toBeTruthy();
-  expect(nothing.queryByRole('button', { name: 'Take out and turn off' })).toBeNull();
+  expect(nothing.queryByRole('button', { name: 'Remove files and turn off' })).toBeNull();
   expect(nothing.getByRole('button', { name: 'Apply' })).toBeTruthy();
 });
 

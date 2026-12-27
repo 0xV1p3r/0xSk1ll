@@ -94,7 +94,7 @@ fn keep_mine_leaves_a_pull_blocked_on_an_item_it_doesnt_name() {
     assert_eq!(git(&f.b, &["rev-parse", "HEAD"]), base);
     assert_eq!(b.draft().unwrap(), draft, "nothing moved");
     let err = keep(&b, &Keep::Items(vec![item("rule:style")])).unwrap_err();
-    assert!(err.to_string().contains("`rule:style` is not in the draft"), "{err}");
+    assert!(err.to_string().contains("`rule:style` is not in the Draft"), "{err}");
     keep(&b, &Keep::All).unwrap();
     assert_kept(&f);
     assert_eq!(read(&f.b.join("instructions/git.md")), "b's rule\n");

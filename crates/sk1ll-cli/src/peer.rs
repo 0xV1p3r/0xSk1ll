@@ -535,7 +535,7 @@ pub(crate) fn describe(peer: &PeerView) -> String {
                 PeerSync::Same => "on the same commit",
                 PeerSync::Behind => "lacks commits of this Machine",
                 PeerSync::Ahead => "has newer commits",
-                PeerSync::Diverged => "went apart from this Machine",
+                PeerSync::Diverged => "diverged from this Machine",
                 PeerSync::Unknown => "on a commit that isn't here",
             }
             .into(),

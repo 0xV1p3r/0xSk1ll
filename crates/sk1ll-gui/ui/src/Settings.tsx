@@ -37,7 +37,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
   return <div className="flex min-w-0 flex-col gap-3.5">
     <Panel label="This Machine"><PanelToolbar><SectionTitle>This Machine</SectionTitle></PanelToolbar>
       <div className="p-3.5"><Details rows={[
-        ['Machine id', status.machine_id], ['Repository', <Path value={status.repo} />],
+        ['Name', status.machine_id], ['Repository', <Path value={status.repo} />],
       ]} /></div>
       <div className="border-t p-3.5">
         <label className="flex items-center gap-2 text-sm">
@@ -46,7 +46,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
             onCheckedChange={enabled => { void saveNotifications.run(() => api.setNotifications(enabled), notifications.setData); }} />
           Desktop notifications
         </label>
-        <p id="notifications-hint" className="mt-1 pl-6 text-sm text-muted-foreground">Sent when a new Baseline is Blocked, another history went apart from this Machine's, a Harness has new Conflicts, or an Import check fails.</p>
+        <p id="notifications-hint" className="mt-1 pl-6 text-sm text-muted-foreground">Sent when an update is blocked by your Draft, commits here and elsewhere have diverged, a Harness has new Conflicts, or an Import check fails.</p>
         <ErrorNotice error={notifications.error || saveNotifications.error} />
       </div>
       <HarnessPanel revision={revision} editorId={preferred ?? editorData.data?.preferred_editor} changed={changed}

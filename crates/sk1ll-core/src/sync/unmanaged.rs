@@ -317,7 +317,7 @@ pub fn rollback(repo: &Repo, adoption: &Adoption, id: &crate::ItemId) -> Result<
         }
         return Ok(RolledBack::Removed);
     }
-    Ok(RolledBack::Kept("the harness copy it came from changed meanwhile"))
+    Ok(RolledBack::Kept("the Harness copy it came from changed meanwhile"))
 }
 
 pub(super) fn durable_tree(path: &Path) -> Result<()> {

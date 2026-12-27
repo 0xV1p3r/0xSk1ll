@@ -17,9 +17,10 @@ import { toast } from './toast';
 import { errorMessage } from './api';
 import { useMutation } from './hooks';
 import { matrixCheckbox } from './assignments';
-import { ago, statusLabels, statusTone, time } from './model';
+import { ago, statusHints, statusLabels, statusTone, time } from './model';
 import { scanDiff } from './textDiff';
 import type { MachineStatus } from './types';
+import { forApp } from './wording';
 
 const changeTone = { added: 'success', modified: 'info', deleted: 'destructive' } as const;
 const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted' };
@@ -118,11 +119,11 @@ export function DiffView({ diff, label, empty = 'No differences.', className }: 
     {diff.trim() ? <DiffLines diff={diff} /> : <span className="block px-3 py-2 font-sans text-muted-foreground">{empty}</span>}</pre>;
 }
 export function StatusBadge({ status }: { status: MachineStatus }) {
-  return <Badge variant={statusTone[status]}><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />{statusLabels[status]}</Badge>;
+  return <Badge variant={statusTone[status]} title={statusHints[status]}><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />{statusLabels[status]}</Badge>;
 }
 export function ErrorNotice({ error, title = 'Could not complete the request' }: { error?: string; title?: string }) {
   return error ? <Alert variant="destructive" role="alert"><CircleAlert /><AlertTitle>{title}</AlertTitle>
-    <AlertDescription className="break-words">{error}</AlertDescription></Alert> : null;
+    <AlertDescription className="break-words">{forApp(error)}</AlertDescription></Alert> : null;
 }
 const noticeIcons = { default: Info, success: CircleCheck, warning: TriangleAlert, destructive: CircleAlert };
 export function Notice({ title, children, tone = 'default', action }: { title: string; children: ReactNode; tone?: keyof typeof noticeIcons; action?: ReactNode }) {
@@ -198,9 +199,9 @@ export function Action({ label, action, onDone, disabled = false, variant = 'out
     {announceDone && <span role="status" className="sr-only">{done ? doneLabel : ''}</span>}
     <ErrorNotice error={mutation.error} /></div>;
 }
-export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, variant = 'destructive', triggerVariant = variant === 'destructive' ? 'destructive-outline' : variant, size = 'sm', failure }: {
+export function Confirm({ label, title, description, body, action, onDone, disabled = false, typed, ariaLabel, confirmLabel = label, cancelLabel = 'Cancel', variant = 'destructive', triggerVariant = variant === 'destructive' ? 'destructive-outline' : variant, size = 'sm', failure }: {
   label: string; title: string; description: ReactNode; body?: ReactNode; action: () => Promise<unknown>;
-  onDone: () => void; disabled?: boolean; typed?: string; ariaLabel?: string; confirmLabel?: string;
+  onDone: () => void; disabled?: boolean; typed?: string; ariaLabel?: string; confirmLabel?: string; cancelLabel?: string;
   variant?: 'destructive' | 'default'; triggerVariant?: 'destructive-outline' | 'default' | 'outline'; size?: 'sm' | 'default'; failure?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -214,7 +215,7 @@ export function Confirm({ label, title, description, body, action, onDone, disab
       {typed && <Field><FieldLabel htmlFor="confirm-machine">Type <code className="font-mono">{typed}</code> to confirm</FieldLabel>
         <Input id="confirm-machine" value={text} onChange={e => setText(e.target.value)} autoComplete="off" /></Field>}
       <ErrorNotice error={mutation.error} /><DialogFooter>
-        <Button variant="outline" disabled={mutation.pending} onClick={() => setOpen(false)}>Cancel</Button>
+        <Button variant="outline" disabled={mutation.pending} onClick={() => setOpen(false)}>{cancelLabel}</Button>
         <Button variant={variant} disabled={disabled || mutation.pending || (!!typed && typed !== text)}
           onClick={() => void mutation.run(action, () => { setOpen(false); onDone(); })}>
           <Pending pending={mutation.pending}>{confirmLabel}</Pending></Button>

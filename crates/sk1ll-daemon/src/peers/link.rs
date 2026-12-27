@@ -153,7 +153,7 @@ impl Dialed {
 fn diagnose(said: &str, code: Option<i32>, silence: String) -> PeerProblem {
     let says = |texts: &[&str]| texts.iter().any(|text| said.contains(text));
     let (step, hint) = if says(&["requires an additional check", "https://login.tailscale.com/"]) {
-        let hint = "Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action \"accept\" \
+        let hint = "Tailscale SSH wants its user to sign in again, which a Daemon can't do. Use the action \"accept\" \
                     for this Machine in the tailnet's SSH policy instead of \"check\"";
         (CheckStep::Login, hint.to_string())
     } else if says(&["tailnet policy does not permit", "tailscale: failed to"]) {
@@ -164,7 +164,7 @@ fn diagnose(said: &str, code: Option<i32>, silence: String) -> PeerProblem {
         let hint = "SSH can't verify the host: its key isn't in known_hosts, or is another one than before";
         (CheckStep::Host, hint.to_string())
     } else if says(&["Permission denied (", "Too many authentication failures"]) {
-        let hint = "SSH can't log in without asking: the daemon needs a dedicated key (`sk1ll peer key`), one without \
+        let hint = "SSH can't log in without asking: the Daemon needs a dedicated key (`sk1ll peer key`), one without \
                     a passphrase, or an agent it can reach";
         (CheckStep::Login, hint.to_string())
     } else if matches!(code, Some(126 | 127)) {
@@ -712,7 +712,7 @@ async fn pipe(socket: &Path) -> anyhow::Result<()> {
     let stream = match UnixStream::connect(socket).await {
         Ok(stream) => stream,
         Err(e) => {
-            let message = format!("the sk1ll daemon isn't running there ({}: {e})", socket.display());
+            let message = format!("the sk1ll Daemon isn't running there ({}: {e})", socket.display());
             let verdict = Verdict::Refused { reason: Refusal::NotRunning, message };
             return protocol::write(&mut stdout, &Answer { sk1ll_peer: PROTOCOL, hello: None, verdict }).await;
         }

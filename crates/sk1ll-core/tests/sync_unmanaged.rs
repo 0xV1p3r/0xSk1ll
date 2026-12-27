@@ -275,7 +275,7 @@ fn rollback_removes_only_the_uncommitted_copy_whose_source_still_matches() {
             }
             "source" => {
                 write(&source, "Edited in harness.\n");
-                (Kept("the harness copy it came from changed meanwhile"), Some("Original.\n"))
+                (Kept("the Harness copy it came from changed meanwhile"), Some("Original.\n"))
             }
             "unchanged" => (Removed, None),
             _ => unreachable!(),

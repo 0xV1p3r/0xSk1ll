@@ -21,7 +21,7 @@ export type Edit = { replace?: Record<string, HarnessAssignment>; changes: Toggl
 // Names a failed write by its one change, or by how many it had.
 function failureTitle(machine: string, { changes, replace }: Edit) {
   if (replace) return `Couldn't change the Assignment of ${machine} / ${Object.keys(replace).join(', ')}`;
-  if (changes.length !== 1) return `Couldn't change ${plural(changes.length, 'Assignment')} on ${machine}`;
+  if (changes.length !== 1) return `Couldn't make ${plural(changes.length, 'change')} on ${machine}`;
   const [{ kind, name, item_id, harness, enabled }] = changes;
   const what = kind === 'skill' || kind === 'rule' ? name ?? item_id : defaultName(kind), where = `in ${machine} / ${harness}`;
   return enabled === null ? `Couldn't use the default for ${what} ${where}` : `Couldn't turn ${enabled ? 'on' : 'off'} ${what} ${where}`;

@@ -175,8 +175,8 @@ async fn check_api_version(request: Request, next: Next) -> Response {
     match theirs {
         Some(v) if v != API_VERSION.to_string() => {
             let error = format!(
-                "the running daemon (sk1ll {}) speaks local API version {API_VERSION}, this client speaks {v}; \
-                 restart the daemon so it runs the installed sk1ll (systemctl --user restart sk1ll-daemon)",
+                "the running Daemon (sk1ll {}) speaks local API version {API_VERSION}, this client speaks {v}; \
+                 restart the Daemon so it runs the installed sk1ll (systemctl --user restart sk1ll-daemon)",
                 sk1ll_core::VERSION
             );
             (StatusCode::UPGRADE_REQUIRED, Json(sk1ll_proto::ErrorBody { error })).into_response()
@@ -355,7 +355,7 @@ pub(crate) async fn bind(path: &Path) -> anyhow::Result<PeerChecked> {
         ),
         Ok(_) => {
             if UnixStream::connect(path).await.is_ok() {
-                bail!("another daemon is already listening on {}", path.display());
+                bail!("another Daemon is already listening on {}", path.display());
             }
             std::fs::remove_file(path).with_context(|| format!("removing stale {}", path.display()))?;
         }

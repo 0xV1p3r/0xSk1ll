@@ -6,12 +6,13 @@ import { useResource } from './hooks';
 import { Notice } from './shared';
 import { plural } from './model';
 import type { ContentEntry, Finding } from './types';
+import { forApp } from './wording';
 
 type Level = 'error' | 'warning' | 'possible';
 const levels = {
   error: { icon: CircleAlert, badge: 'destructive', label: 'Error', tone: 'text-destructive-foreground', count: (n: number) => plural(n, 'error') },
   warning: { icon: TriangleAlert, badge: 'warning', label: 'Warning', tone: 'text-warning-foreground', count: (n: number) => plural(n, 'warning') },
-  possible: { icon: CircleHelp, badge: 'outline', label: 'Possible issue', tone: 'text-muted-foreground', count: (n: number) => plural(n, 'possible issue') },
+  possible: { icon: CircleHelp, badge: 'outline', label: 'Possible problem', tone: 'text-muted-foreground', count: (n: number) => plural(n, 'possible problem') },
 } as const;
 const levelOf = (finding: Finding): Level => finding.uncertain ? 'possible' : finding.severity;
 // The levels that occur, worst first.
@@ -24,7 +25,7 @@ export function FindingsBadge({ findings }: { findings: Finding[] }) {
   const [worst] = counted(findings);
   if (!worst) return null;
   const { icon: Icon, badge, count } = levels[worst.level];
-  return <Badge variant={badge} title={findingsLabel(findings)} className={worst.level === 'possible' ? 'border-dashed border-control-border text-muted-foreground' : undefined}><Icon aria-hidden />{worst.level === 'possible' && worst.count === 1 ? 'Possible issue' : count(worst.count)}</Badge>;
+  return <Badge variant={badge} title={findingsLabel(findings)} className={worst.level === 'possible' ? 'border-dashed border-control-border text-muted-foreground' : undefined}><Icon aria-hidden />{worst.level === 'possible' && worst.count === 1 ? 'Possible problem' : count(worst.count)}</Badge>;
 }
 
 const placeOf = (path: string, finding: Finding) => finding.line === null ? path : `${path}:${finding.line}`;
@@ -38,8 +39,8 @@ function fileIn(entry: ContentEntry, path: string): string | undefined {
 function FindingText({ finding }: { finding: Finding }) {
   const { icon: Icon, label, tone } = levels[levelOf(finding)];
   return <><Icon aria-hidden className={`mt-0.5 size-3.5 shrink-0 ${tone}`} />
-    <div className="min-w-0 flex-1 [overflow-wrap:anywhere]"><p><span className={`font-medium ${tone}`}>{label}</span> · {finding.message}</p>
-      {finding.action && <p className="mt-0.5 text-muted-foreground">{finding.action}</p>}</div></>;
+    <div className="min-w-0 flex-1 [overflow-wrap:anywhere]"><p><span className={`font-medium ${tone}`}>{label}</span> · {forApp(finding.message)}</p>
+      {finding.action && <p className="mt-0.5 text-muted-foreground">{forApp(finding.action)}</p>}</div></>;
 }
 
 export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; findings: Finding[]; open: (path: string, line: number | null) => void }) {
@@ -47,9 +48,9 @@ export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; f
   return <details open className="group/findings shrink-0 rounded-lg border text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
       <ChevronDown className="size-4 shrink-0 -rotate-90 text-muted-foreground transition-transform group-open/findings:rotate-0" />
-      <span className="font-medium">Diagnostics</span><span className="ml-auto text-muted-foreground">{findingsLabel(findings)}</span>
+      <span className="font-medium">Findings</span><span className="ml-auto text-muted-foreground">{findingsLabel(findings)}</span>
     </summary>
-    <ul aria-label="Diagnostics" className="max-h-64 divide-y overflow-y-auto border-t">{findings.map((finding, i) => {
+    <ul aria-label="Findings" className="max-h-64 divide-y overflow-y-auto border-t">{findings.map((finding, i) => {
       const file = fileIn(entry, finding.path);
       return <li key={i} className="flex flex-wrap items-start gap-x-2 gap-y-1 px-3 py-2"><FindingText finding={finding} />
         {file ? <Button variant="link" className="h-auto max-w-full p-0 font-mono text-xs whitespace-normal [overflow-wrap:anywhere]" aria-label={`Open ${placeOf(file, finding)}`} onClick={() => open(file, finding.line)}>{placeOf(file, finding)}</Button>
@@ -62,7 +63,7 @@ export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; f
 export function RepoFindings({ findings }: { findings: Finding[] }) {
   if (!findings.length) return null;
   const { level } = counted(findings)[0];
-  return <Notice title={level === 'possible' ? 'Possible issue in the skills repo' : `${plural(findings.length, 'issue')} in the skills repo`} tone={level === 'error' ? 'destructive' : level === 'warning' ? 'warning' : 'default'}>
+  return <Notice title={level === 'possible' ? 'Possible problem in the skills repo' : `${plural(findings.length, 'problem')} in the skills repo`} tone={level === 'error' ? 'destructive' : level === 'warning' ? 'warning' : 'default'}>
     <ul className="flex flex-col gap-2 text-xs">{findings.map((finding, i) => <li key={i} className="flex items-start gap-2"><FindingText finding={finding} />
       <code className="shrink-0 font-mono text-muted-foreground">{placeOf(finding.path, finding)}</code></li>)}</ul></Notice>;
 }

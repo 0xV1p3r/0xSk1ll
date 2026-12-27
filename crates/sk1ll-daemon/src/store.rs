@@ -269,7 +269,7 @@ impl AssignmentStore {
 
 fn known_harness(d: &Daemon, harness: &str) -> Result<()> {
     if !MachineConfig::load(&d.cfg.machine_config)?.harnesses().contains_key(harness) {
-        return Err(Error::BadRequest(format!("unknown harness `{harness}`")));
+        return Err(Error::BadRequest(format!("unknown Harness `{harness}`")));
     }
     Ok(())
 }

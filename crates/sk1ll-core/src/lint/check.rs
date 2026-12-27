@@ -163,7 +163,7 @@ impl Lint {
         {
             if let Some(problem) = problem {
                 let (message, line) = one_line(problem);
-                let action = format!("Fix {file}, or go back to the Baseline's with `sk1ll restore manifest`");
+                let action = format!("Fix {file}, or go back to the last commit's with `sk1ll restore manifest`");
                 self.push(code, Grade::Error, None, file, line, message, action);
             }
         }
@@ -181,7 +181,7 @@ impl Lint {
             TAGS_FILE,
             line,
             format!("{TAGS_FILE} can't be read, so no item shows its tags and none can be edited: {why}"),
-            format!("Fix {TAGS_FILE}, or go back to the Baseline's with `sk1ll restore other:{TAGS_FILE}`"),
+            format!("Fix {TAGS_FILE}, or go back to the last commit's with `sk1ll restore other:{TAGS_FILE}`"),
         );
     }
 
@@ -696,7 +696,7 @@ impl Lint {
                 path,
                 None,
                 format!("`{item}` has no Item ID yet, so it can't have an Assignment toggle"),
-                "Run `sk1ll sync`, or let the daemon do it: sk1ll writes one into the Draft",
+                "Run `sk1ll sync`, or let the Daemon do it: sk1ll writes one into the Draft",
             );
         }
         for (id, _) in &problems.shared {

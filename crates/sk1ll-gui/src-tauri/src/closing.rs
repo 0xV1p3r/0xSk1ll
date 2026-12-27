@@ -154,9 +154,12 @@ fn ask<R: Runtime>(window: &WebviewWindow<R>, question: Question) {
         Question::Unsaved => {
             ("Discard unsaved changes?", "The open file has changes that aren't saved.", "Discard", "Keep editing")
         }
-        Question::Saving => {
-            ("Discard unsaved changes?", "The latest changes are still being saved.", "Discard", "Keep editing")
-        }
+        Question::Saving => (
+            "Close before saving finishes?",
+            "The latest changes are still being saved and could be lost.",
+            "Close",
+            "Keep open",
+        ),
         Question::NotResponding => (
             "Close 0xSk1ll anyway?",
             "The window isn't responding, so any unsaved changes would be lost.",

@@ -13,6 +13,7 @@ import { useResource, type Resource } from './hooks';
 import { Action, Confirm, ErrorNotice, Loading, Nothing, Panel, PanelToolbar, SectionTitle, When } from './shared';
 import { InDraft } from './Conflicts';
 import { shortSha } from './model';
+import { forApp } from './wording';
 
 const localEdits = (message?: string) => message?.includes('locally modified imports:');
 
@@ -70,12 +71,12 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
   return <>
     <Panel label="Imports"><PanelToolbar><SectionTitle>Imports</SectionTitle>{data && <p className="text-xs text-muted-foreground">Last checked <When seconds={data.checked_at} /></p>}
       <Action size="default" label="Check now" failure="Import check failed" disabled={batchPending} action={async () => setData(await api.checkImports())} />
-      {(data?.updates.length ?? 0) >= 2 && <Action size="default" label="Update all into Draft" failure="Import update failed" disabled={batchPending} action={updateAll} />}
+      {(data?.updates.length ?? 0) >= 2 && <Action size="default" label="Update all" failure="Import update failed" disabled={batchPending} action={updateAll} />}
       <div className="ml-auto"><AddImport initiallyOpen={openAdd} changed={changed} reviewDraft={reviewDraft} /></div></PanelToolbar>
-    {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${result.error}` : 'Updated into Draft.'}</span></li>)}</ul>}
+    {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${forApp(result.error)}` : 'Updated.'}</span></li>)}</ul>}
     <InDraft {...updated} reviewDraft={reviewDraft} />
     <ErrorNotice error={error} />{loading && !data && <Loading rows={2} />}
-    {data && (!rows.length ? <Nothing className="rounded-none border-0" title="No Imports yet">Add an Import to bring Skills from a git source into the Draft.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
+    {data && (!rows.length ? <Nothing className="rounded-none border-0" title="No Imports yet">Add an Import to use Skills from another git repo and get their updates.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
       <TableHeader><TableRow>{['Import'].map(label => <TableHead key={label}>{label}</TableHead>)}<TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
       <TableBody>{rows.map(entry => {
         const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name);
@@ -90,26 +91,27 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
         return <TableRow className="h-14" key={entry.name}><TableCell className="whitespace-normal"><div className="flex flex-wrap items-center gap-2"><span className="font-medium">{entry.name}</span>{modified && <Badge variant="secondary">Modified locally</Badge>}{failure ? <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="destructive">Check failed</Badge><span className="break-words text-xs text-muted-foreground" title={failure.message}>{failure.message}</span></div>
             : update ? <div className="flex flex-wrap items-center gap-x-2 gap-y-1"><Badge variant="info">Update available</Badge><code className="font-mono text-xs text-muted-foreground">{shortSha(update.locked)} → {shortSha(update.upstream)}</code></div>
             : <Badge variant={data.checked_at === null ? 'secondary' : 'success'}>{data.checked_at === null ? 'Not checked' : 'Up to date'}</Badge>}</div>
-          <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Source: {entry.source} · Ref: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Locked commit: <code className="whitespace-nowrap" title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
+          <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Source: {entry.source} · Branch or tag: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Installed commit: <code className="whitespace-nowrap" title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
           {update && <UpstreamChanges key={`${update.locked}:${update.upstream}`} update={update} />}
-          {refusal && <p role="alert" className="mt-1 text-sm text-destructive">This Import has local edits. Fork it to keep them, or overwrite them with the upstream version.</p>}</TableCell>
-          <TableCell className="align-top"><div className="flex justify-end gap-2">{update && !refusal && <Action size="default" disabled={batchPending} label="Update into Draft" failure={`${entry.name} not updated`} ariaLabel={`Update ${entry.name} into Draft`} action={async () => {
-              try { await updateReviewed(entry.name, update.upstream); done(); toast({ title: `${entry.name} updated into Draft` }); }
+          {refusal && <p role="alert" className="mt-1 text-sm text-destructive">This Import has local edits. Fork it to keep them and stop getting updates, or replace them with the upstream version.</p>}</TableCell>
+          <TableCell className="align-top"><div className="flex justify-end gap-2">{update && !refusal && <Action size="default" disabled={batchPending} label="Update" failure={`${entry.name} not updated`} ariaLabel={`Update ${entry.name}`} action={async () => {
+              try { await updateReviewed(entry.name, update.upstream); done(); toast({ title: `${entry.name} updated`, description: 'It is live in your Harnesses. Review it in Draft, then commit.' }); }
               catch (e) {
                 if (!here.current || !localEdits(errorMessage(e))) throw e;
                 setRefused(previous => ({ ...previous, [entry.name]: update.locked }));
               }
             }} />}
             {(modified || refusal) &&
-              <Action size="default" disabled={batchPending} label="Fork to keep my edits" failure={`${entry.name} not forked`} action={async () => { await api.fork(entry.name); done(); toast({ title: `${entry.name} forked into Draft` }); }} />}
+              <Confirm size="default" variant="default" triggerVariant="outline" disabled={batchPending} label="Fork to keep my edits" confirmLabel="Fork" failure={`${entry.name} not forked`} title={`Fork ${entry.name}?`} description="This makes it a Personal Skill with your edits. It no longer gets updates from its source."
+                action={() => api.fork(entry.name)} onDone={() => { done(); toast({ title: `${entry.name} is now a Personal Skill` }); }} />}
             {refusal &&
-              <Confirm key={update?.upstream} size="default" disabled={batchPending} label="Overwrite my edits" failure={`${entry.name} not overwritten`} title={`Overwrite edits to ${entry.name}?`}
-                description={`This replaces your local edits with upstream commit ${shortSha(update?.upstream)} in this Machine’s Draft.`}
+              <Confirm key={update?.upstream} size="default" disabled={batchPending} label="Replace my edits" failure={`${entry.name} not updated`} title={`Replace your edits to ${entry.name}?`}
+                description={`This installs upstream commit ${shortSha(update?.upstream)} over your local edits, in this Machine's Harnesses too. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them.`}
                 action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />}
-            <Confirm key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Discard edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
-              ? 'This Import is marked as modified. Removing it discards its local files, including edits. Cancel and fork the Import to keep them.'
-              : `Removes ${entry.name} in this Machine's Draft. Review and Commit the removal to update the Baseline.`}
-              action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removal is in the Draft` }); changed(); }} /></div></TableCell></TableRow>;
+            <Confirm key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Delete edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
+              ? "This Import has local edits. Removing it deletes them, and removes it from this Machine's Harnesses now. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them."
+              : `This removes it from this Machine's Harnesses now. Until you commit, you can get it back by discarding the removal in Draft.`}
+              action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removed`, description: 'Commit to keep the removal, or discard it in Draft.' }); changed(); }} /></div></TableCell></TableRow>;
       })}</TableBody></Table></div>)}
     </Panel>
   </>;

@@ -275,7 +275,7 @@ fn a_blocked_machine_keeps_its_version_in_one_step() {
     assert!(read(&b.repo.root().join("instructions/git.md")).ends_with("b's rule\n"));
 
     let kept = run(&b, &["pull", "--keep", "pdf", "--keep", "git"]).unwrap();
-    assert!(kept.contains("baseline "), "{kept}");
+    assert!(kept.contains("moved from commit "), "{kept}");
     assert!(kept.contains("kept your version of skill:pdf, rule:git on top"), "{kept}");
     assert!(kept.contains("replaces the other change"), "{kept}");
     assert!(kept.contains("`sk1ll diff skill:pdf rule:git`"), "{kept}");
@@ -294,7 +294,7 @@ fn a_blocked_machine_keeps_its_version_in_one_step() {
     fs::write(b.repo.root().join("personal/pdf/SKILL.md"), "b again\n").unwrap();
     run(&b, &["pull", "--keep-all"]).unwrap();
     assert_eq!(skill(b.repo.root()), "b again\n");
-    assert!(run(&b, &["pull", "--keep", "pdf"]).unwrap().contains("already on the latest baseline"));
+    assert!(run(&b, &["pull", "--keep", "pdf"]).unwrap().contains("already on the latest commit"));
 }
 
 /// Commits on both sides leave everything as it is until `resolve` shows
@@ -315,7 +315,7 @@ fn histories_that_went_apart_are_integrated_as_the_user_settles_them() {
     assert!(error.contains("nothing was changed") && error.contains("`sk1ll resolve backup`"), "{error}");
     assert_eq!((b.repo.head(), skill(&b)), (before.clone(), "b's edit\n".into()));
     let status = run(&b, &["status"]).unwrap();
-    assert!(status.contains("integrate them with `sk1ll resolve backup`"), "{status}");
+    assert!(status.contains("merge them with `sk1ll resolve backup`"), "{status}");
     let error = run(&b, &["push"]).unwrap_err();
     assert!(error.contains("sk1ll resolve"), "{error}");
 
@@ -469,7 +469,7 @@ fn a_manifest_broken_in_head_can_be_fixed_with_a_commit() {
     repo.repo.commit_all("broken by hand");
     fs::write(repo.repo.root().join("sk1ll.toml"), &manifest).unwrap();
     run(&repo, &["commit", "manifest", "-m", "fix the manifest"]).unwrap();
-    assert_eq!(run(&repo, &["draft"]).unwrap(), "no draft: on the baseline\n");
+    assert_eq!(run(&repo, &["draft"]).unwrap(), "no Draft: everything is committed\n");
 }
 
 /// `sync` fails while harness conflicts are left alone, naming the exact
@@ -484,7 +484,7 @@ fn sync_fails_on_conflicts_and_force_says_where_the_edit_went() {
     assert!(error.contains("! h") && error.contains("1 conflict left alone: `sk1ll adopt h pdf`"), "{error}");
     for command in ["status", "conflicts"] {
         let out = run(&repo, &[command]).unwrap();
-        assert!(out.contains("edited by hand in the harness; `sk1ll adopt h pdf` it into the repo"), "{out}");
+        assert!(out.contains("edited by hand in the Harness; `sk1ll adopt h pdf` it into the repo"), "{out}");
     }
     let forced = run(&repo, &["sync", "--force"]).unwrap();
     assert!(forced.contains("kept in recovery as ") && forced.contains("h/pdf"), "{forced}");
@@ -664,5 +664,5 @@ fn draft_and_restore_use_the_exact_bytes_of_a_non_utf8_path() {
     let nested = sk1ll_testkit::SkillsRepo::init(m.repo.root().join("personal/cl"));
     let output = run(&m, &["restore", "--all", "--yes"]).unwrap();
     assert!(!file.exists() && nested.root().join(".git").is_dir());
-    assert!(output.contains("left in the draft: skill:cl") && !output.contains("to the baseline"), "{output}");
+    assert!(output.contains("left in the draft: skill:cl") && !output.contains("to the last commit"), "{output}");
 }

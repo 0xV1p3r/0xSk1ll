@@ -305,8 +305,8 @@ Content search is off on those systems and says its results are incomplete.
 
 All tags are in one file, `tags.toml`. If two Machines change tags before
 either has the other's, they clash there even when they tagged different
-items. A Draft change to tags is Blocked on `other:tags.toml`, and Keep mine
-keeps the whole file, so the other Machine's tag changes have to be added
+items. A Draft change to tags is Blocked on `other:tags.toml`, and keeping
+your version keeps the whole file, so the other Machine's tag changes have to be added
 again. Committed changes go through `sk1ll resolve`, which merges lines that
 don't touch each other. A deleted item's tags stay in the file.
 

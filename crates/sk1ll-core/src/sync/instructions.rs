@@ -7,7 +7,7 @@ use crate::instructions;
 use placed::{placement_path, read_placement, remove_if_there, write_record};
 use swap::{Displace, replace_file, replace_file_published, rule_identity};
 
-const BLOCK_EDITED: &str = "managed block edited by hand in the harness";
+const BLOCK_EDITED: &str = "managed block edited by hand in the Harness";
 
 pub(super) fn plan_instructions(
     hname: &str,
@@ -253,7 +253,7 @@ pub(crate) fn restore_instructions(
     if managed.as_ref().is_some_and(|b| b.edited()) {
         return Err(Error::Invalid(format!(
             "{}: the managed block is edited by hand (a conflict); move those edits into instructions/ or \
-             overwrite them with `sk1ll sync --force` first, then adopt displaced entry `{id}`",
+             overwrite them with `sk1ll sync --force` first, then adopt recovered copy `{id}`",
             dest.display()
         )));
     }
