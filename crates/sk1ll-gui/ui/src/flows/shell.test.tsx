@@ -129,7 +129,7 @@ it('keeps the palette highlight on its command while the list changes, and runs 
   await user.keyboard('{Escape}');
 
   let finish!: () => void;
-  daemon.override('pull', () => new Promise((_, reject) => { finish = () => reject({ message: 'no route to the Server' }); }));
+  daemon.override('pull', () => new Promise((_, reject) => { finish = () => reject({ message: 'no route to the backup' }); }));
   for (let i = 0; i < 2; i++) {
     await user.keyboard('{Control>}k{/Control}');
     input = await screen.findByRole('combobox', { name: 'Search commands' });
