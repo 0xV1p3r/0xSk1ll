@@ -59,13 +59,13 @@ function FailedCheck({ problem }: { problem: PeerProblem }) {
 
 /**
  * Installs the key dedicated to 0xSk1ll at a destination, with the login the user has. What SSH asks for that is
- * typed here once: a password, a passphrase or a code.
+ * typed here once: a password, a passphrase or a code. `machine`: the linked one that has to answer there.
  */
-function SetUpKey({ destination, done }: { destination: string; done: (checked: PeerCheck) => void }) {
+function SetUpKey({ destination, machine, done }: { destination: string; machine?: string; done: (checked: PeerCheck) => void }) {
   const [setup, setSetup] = useState<KeySetup>(), [answers, setAnswers] = useState<Record<string, string>>({}), [wrong, setWrong] = useState(false);
   const run = useMutation(undefined, 'Key not set up'), id = useId();
   const given = Object.entries(answers).filter(([, answer]) => answer).map(([question, answer]) => ({ question, answer }));
-  const start = () => void run.run(() => api.setUpKey({ destination, answers: given }), next => {
+  const start = () => void run.run(() => api.setUpKey({ destination, answers: given, machine }), next => {
     if (next.checked) { setAnswers({}); done(next.checked); return; }
     // A code is asked for after the password: that one was right. Otherwise all is asked anew.
     const news = next.asked.some(question => !setup?.asked.includes(question));
@@ -88,20 +88,20 @@ function SetUpKey({ destination, done }: { destination: string; done: (checked: 
     {setup?.line && <Collapsible className="w-full"><CollapsibleTrigger render={<Button type="button" variant="ghost" size="sm" className="group/line -ml-2" />}>
       <ChevronRight data-icon="inline-start" className="transition-transform group-data-panel-open/line:rotate-90" />Add it by hand</CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col items-start gap-2 pt-1"><p>Put this line into ~/.ssh/authorized_keys on the other Machine, then check again.</p><div className="w-full min-w-0"><CopyCommand command={setup.line} /></div>
-        <Button type="button" size="sm" variant="outline" disabled={run.pending} onClick={() => void run.run(async () => { const checked = await api.probePeer(destination); if (checked.offers_key) throw new Error("The other Machine doesn't take the key yet."); return checked; }, done)}>Check again</Button></CollapsibleContent></Collapsible>}
+        <Button type="button" size="sm" variant="outline" disabled={run.pending} onClick={() => void run.run(async () => { const checked = await api.probePeer(destination, machine); if (checked.offers_key) throw new Error("The other Machine doesn't take the key yet."); return checked; }, done)}>Check again</Button></CollapsibleContent></Collapsible>}
   </div>;
 }
 
 /** Why a check failed. If SSH has never seen the host, the user can trust its key here, and the check goes on. */
-function CheckResult({ checked, destination, recheck }: { checked: PeerCheck; destination: string; recheck: (checked: PeerCheck) => void }) {
+function CheckResult({ checked, destination, machine, recheck }: { checked: PeerCheck; destination: string; machine?: string; recheck: (checked: PeerCheck) => void }) {
   const { problem, host_key: key } = checked;
-  if (!key) return problem && <><FailedCheck problem={problem} />{checked.offers_key && <Notice title="Log in with a dedicated key"><SetUpKey destination={destination} done={recheck} /></Notice>}</>;
+  if (!key) return problem && <><FailedCheck problem={problem} />{checked.offers_key && <Notice title="Log in with a dedicated key"><SetUpKey destination={destination} machine={machine} done={recheck} /></Notice>}</>;
   return <Notice title={`Do you trust ${key.host}?`} tone="warning"><div className="flex flex-col items-start gap-2">
     <p>SSH has never connected to this host. Its {key.kind} key has the fingerprint</p>
     <code className="font-mono text-xs font-medium break-all">{key.fingerprint}</code>
     {key.known_as.length > 0 ? <p>You already trust the same key for {key.known_as.join(', ')}, so it is the same host.</p>
       : <><p>Compare it with what this prints on the other Machine:</p><CopyCommand command={`ssh-keygen -lf /etc/ssh/ssh_host_${key.kind.toLowerCase()}_key.pub`} /></>}
-    <Action variant="default" label="Trust and continue" failure="Host not trusted" action={async () => recheck(await api.trustHost({ destination, fingerprint: key.fingerprint }))} />
+    <Action variant="default" label="Trust and continue" failure="Host not trusted" action={async () => recheck(await api.trustHost({ destination, fingerprint: key.fingerprint, machine }))} />
   </div></Notice>;
 }
 
@@ -174,25 +174,27 @@ const syncText: Record<PeerSync, string> = {
 const linkText: Record<LinkState, string> = { connected: 'Connected', offline: 'Offline', waiting: 'Waiting for the other Machine', declined: 'Declined', removed: 'Link ended' };
 const Problem = ({ problem }: { problem: PeerProblem }) => <p className="text-sm [overflow-wrap:anywhere] text-warning-foreground">{forApp(problem.message)}</p>;
 /** Has the Daemon connect now, which also ends its wait before the next try. */
-function CheckConnection({ name, destination, known, only }: { name: string; destination: string; known?: PeerProblem; only: boolean }) {
+function CheckConnection({ machine, name, destination, known, only }: { machine: string; name: string; destination: string; known?: PeerProblem; only: boolean }) {
   const [checked, setChecked] = useState<PeerCheck>(), problem = checked?.problem, passed = !!checked && !problem;
-  const check = async () => { setChecked(undefined); setChecked(await api.probePeer(destination)); };
+  const check = async () => { setChecked(undefined); setChecked(await api.probePeer(destination, machine)); };
   return <div className="flex flex-col items-start gap-2">{!only && <code className="font-mono text-xs break-all">{destination}</code>}{known && !problem && !passed && <Problem problem={known} />}
     <Action label="Check connection" ariaLabel={only ? `Check the connection to ${name}` : `Check the connection to ${name} at ${destination}`} failure="Connection not checked" action={check} />
-    {checked && <CheckResult key={checked.host_key?.fingerprint} checked={checked} destination={destination} recheck={setChecked} />}{passed && <p role="status" className="text-sm text-muted-foreground">{name} answers. Connecting…</p>}</div>;
+    {checked && <CheckResult key={checked.host_key?.fingerprint} checked={checked} destination={destination} machine={machine} recheck={setChecked} />}{passed && <p role="status" className="text-sm text-muted-foreground">{name} answers. Connecting…</p>}</div>;
 }
 /** The ways to reach a Machine, in the order they are tried. */
 function Destinations({ peer, name, changed }: { peer: PeerView; name: string; changed: (view: PeersView) => void }) {
   const all = peer.destinations.map(to => to.destination);
   const set = (destinations: string[]) => async () => changed(await api.setPeerDestinations(peer.id, destinations));
-  const [keyFor, setKeyFor] = useState('');
+  const [keyFor, setKeyFor] = useState(''), [stopped, setStopped] = useState<{ at: string; checked: PeerCheck }>();
+  const keySet = (at: string) => (checked: PeerCheck) => { setKeyFor(''); setStopped(checked.problem && { at, checked }); };
   const row = ({ destination, in_use, own_key, problem }: PeerDestination, i: number) => <li key={destination} className="flex flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2"><code className="font-mono text-xs break-all">{destination}</code>
       {in_use && <Badge variant="success">In use</Badge>}{own_key && <Badge variant="info">Dedicated key</Badge>}
       {!own_key && keyFor !== destination && <Button variant="outline" size="xs" aria-label={`Use a dedicated key for ${destination}`} onClick={() => setKeyFor(destination)}>Use a dedicated key…</Button>}
       {i > 0 && <Action label="Try first" size="xs" ariaLabel={`Try ${destination} first`} failure="Order not changed" action={set([destination, ...all.filter(to => to !== destination)])} />}
       {(all.length > 1 || peer.link === 'connected' || peer.link === 'offline') && <Action label="Remove" size="xs" variant="ghost" ariaLabel={`Remove ${destination}`} failure="Destination not removed" action={set(all.filter(to => to !== destination))} />}</div>
-    {keyFor === destination && !own_key && <Notice title="Use a dedicated key?"><SetUpKey destination={destination} done={() => setKeyFor('')} /></Notice>}
+    {keyFor === destination && !own_key && <Notice title="Use a dedicated key?"><SetUpKey destination={destination} machine={peer.id} done={keySet(destination)} /></Notice>}
+    {stopped?.at === destination && keyFor !== destination && <CheckResult checked={stopped.checked} destination={destination} machine={peer.id} recheck={keySet(destination)} />}
     {problem && peer.link === 'connected' && <Problem problem={problem} />}</li>;
   return <div className="flex flex-col gap-1.5"><p>{all.length > 1 ? 'This Machine connects to the first of these that works:' : 'This Machine connects to:'}</p>
     <ol aria-label={`Destinations of ${name}`} className="flex flex-col gap-1.5">{peer.destinations.map(row)}</ol></div>;
@@ -220,7 +222,7 @@ function Peer({ peer, view, changed, removed, askAgain }: { peer: PeerView; view
       {peer.link === 'waiting' ? <>On {name}, open Machines and confirm the code <code className="font-mono text-foreground">{peer.code}</code></> : over ? <>
         {name}'s user {peer.link === 'declined' ? 'turned the link down' : 'ended the link'}. Nothing is sent there until you ask again.</> : <>
         {report && syncText[peer.sync]}{issues && ` · ${issues}`}{!connected && <>{report && ' · '}Last seen <When seconds={peer.last_contact ?? null} />{report && ', and shown as it was then'}</>}</>}</p>
-    {!connected && !over && (peer.destinations.length ? peer.destinations.map(to => <CheckConnection key={to.destination} name={name} destination={to.destination} known={to.problem} only={peer.destinations.length === 1} />) : peer.problem && <Problem problem={peer.problem} />)}
+    {!connected && !over && (peer.destinations.length ? peer.destinations.map(to => <CheckConnection key={to.destination} machine={peer.id} name={name} destination={to.destination} known={to.problem} only={peer.destinations.length === 1} />) : peer.problem && <Problem problem={peer.problem} />)}
     {agreed(peer) && !over && <label className="flex items-center gap-2 text-sm">
       <Checkbox checked={peer.may_manage} disabled={manage.pending} onCheckedChange={allow => void manage.run(() => api.letPeerManage(peer.id, allow), changed)} />
       Let {name} choose which Skills and Rules this Machine's Harnesses get</label>}

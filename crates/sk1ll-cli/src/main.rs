@@ -579,6 +579,10 @@ fn clone(cli: &Cli, root: &Path, url: &str) -> Result<()> {
 /// Clones `url`, after adding the config directories this environment
 /// points at on a Machine set up for the first time.
 fn take_repo(s: &Session, url: &str) -> Result<()> {
+    // `local_path` made one that exists absolute.
+    if sk1ll_core::source::without_cwd(url).is_none() {
+        bail!("there is no `{}` here; give a Git URL or the path of a repo", terminal_text(url));
+    }
     let config = s.block(s.client.call::<ep::MachineConfigPath>((), &()))?;
     if std::fs::symlink_metadata(&config).is_err() {
         harnesses::adopt_candidates(s)?;

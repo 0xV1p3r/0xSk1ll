@@ -368,7 +368,12 @@ fn a_backup_is_named_confirmed_and_cloned_from() {
     let mut b = Machine::new();
     let harness = b.harness("h");
     fs::remove_dir_all(b.repo.root()).unwrap();
-    let cloned = run(&b, &["clone", path(&bare)]).unwrap();
+    // A relative path means the user's working directory.
+    let clone = |url: &str| {
+        sk1ll_testkit::outcome(command(&b, &["clone", url]).current_dir(bare.parent().unwrap()).output().unwrap())
+    };
+    assert!(clone("./gone.git").unwrap_err().contains("there is no `./gone.git` here"));
+    let cloned = clone(&format!("./{}", bare.file_name().unwrap().to_str().unwrap())).unwrap();
     assert!(cloned.contains("cloned the skills repo into") && cloned.contains("sk1ll harnesses confirm"), "{cloned}");
     assert_eq!(b.repo.head(), a.repo.head());
     assert!(run(&b, &["sync", "--dry-run"]).unwrap().contains("pdf"));

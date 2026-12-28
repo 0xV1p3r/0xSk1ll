@@ -239,6 +239,17 @@ pub fn is_local_path(source: &str) -> bool {
     !source.contains("://") && !scp_like
 }
 
+/// `source` as git takes it from any directory: a URL as it is, a local path
+/// in full, with `~/` as the home directory. `None` for another relative
+/// path, which means a place only in the user's working directory.
+pub fn without_cwd(source: &str) -> Option<String> {
+    if !is_local_path(source) {
+        return Some(source.to_string());
+    }
+    let path = crate::expand_tilde(source);
+    path.is_absolute().then(|| path.to_string_lossy().into_owned())
+}
+
 /// Clones or fetches `source` into its cache repo (never checked out), and
 /// returns the cache's path. A relative local source is relative to `base`.
 ///

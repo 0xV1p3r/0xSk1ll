@@ -379,9 +379,14 @@ fn machines_golden() -> Value {
         "set_up_key_request": sample(SetUpKeyRequest {
             destination: "dev@laptop".into(),
             answers: vec![KeyAnswer { question: "dev@laptop's password: ".into(), answer: "secret".into() }],
+            machine: Some("m-laptop".into()),
         }),
         "check_step": by_tag("step", CheckStep::ALL.map(problem)),
-        "trust_host_request": sample(TrustHostRequest { destination: "dev@laptop".into(), fingerprint: "SHA256:0f1e".into() }),
+        "trust_host_request": sample(TrustHostRequest {
+            destination: "dev@laptop".into(),
+            fingerprint: "SHA256:0f1e".into(),
+            machine: Some("m-laptop".into()),
+        }),
         "add_peer_request": sample(AddPeerRequest { destination: "dev@laptop".into(), machine: "m-laptop".into() }),
     })
 }

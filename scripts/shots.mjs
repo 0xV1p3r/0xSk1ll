@@ -27,6 +27,8 @@ const states = {
   "machines": { scenario: "request", steps: [{ at: "nav button", text: "Machines", click: true }] },
   "machines-problems": { scenario: "unlinked", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Check the connection to homelab at dev@homelab"]', click: true }] },
+  "machines-mismatch": { scenario: "unlinked", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Check the connection to homelab at dev@homelab.lan"]', click: true }] },
   "machines-destinations": { scenario: "default", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of laptop"]', click: true }] },
   "machines-over": { scenario: "unlinked", steps: [

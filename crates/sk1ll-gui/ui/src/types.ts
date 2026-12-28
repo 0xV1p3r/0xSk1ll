@@ -67,10 +67,11 @@ export interface PeerRequest { id: string; machine: MachineName; code: string; a
 export interface PeersView { machine: MachineName; peers: PeerView[]; requests: PeerRequest[] }
 // The key of a host SSH has never seen. `known_as`: other hosts it already trusts with this very key.
 export interface HostKey { host: string; kind: string; fingerprint: string; known_as: string[] }
-export interface TrustHostRequest { destination: string; fingerprint: string }
+// `machine`: the identity of the linked Machine meant, so that another one that answers is a problem.
+export interface TrustHostRequest { destination: string; fingerprint: string; machine?: string }
 // `asked`: what SSH asks, in its words; an answer to one can be enough. `line`: what to add to authorized_keys by hand.
 export interface KeySetup { checked?: PeerCheck; asked: string[]; problem?: string; line?: string }
-export interface SetUpKeyRequest { destination: string; answers: { question: string; answer: string }[] }
+export interface SetUpKeyRequest { destination: string; answers: { question: string; answer: string }[]; machine?: string }
 // Where connecting stopped, or who answers. `offers_key`: the key dedicated to sk1ll could be set up there. With `host_key`, trusting that key goes on.
 export interface PeerCheck { problem?: PeerProblem; host_key?: HostKey; offers_key: boolean; found?: FoundMachine }
 // `brings_repo`: this Machine has no repo and gets its; `takes_repo`: the other way round.

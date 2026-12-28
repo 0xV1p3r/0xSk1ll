@@ -94,19 +94,20 @@ pub(crate) fn run(s: &Session, command: Option<PeerCmd>) -> Result<()> {
         Some(PeerCmd::Check { machine }) => {
             s.require_daemon()?;
             let view = peers()?;
-            let destinations: Vec<String> = match view.peers.iter().any(|p| p.id == machine || p.name == machine) {
-                false => vec![machine],
+            let linked = view.peers.iter().any(|p| p.id == machine || p.name == machine);
+            let (meant, destinations): (_, Vec<String>) = match linked {
+                false => (None, vec![machine]),
                 true => {
                     let peer = find(&view.peers, &machine)?;
                     if peer.destinations.is_empty() {
                         bail!("{machine} connects to this Machine, not the other way round; run the check there");
                     }
-                    peer.destinations.iter().map(|to| to.destination.clone()).collect()
+                    (Some(&*peer.id), peer.destinations.iter().map(|to| to.destination.clone()).collect())
                 }
             };
             let mut failed = Vec::new();
             for destination in &destinations {
-                match check(s, destination, true) {
+                match check(s, destination, meant, true) {
                     Ok(found) => {
                         let version = terminal_text(&found.version);
                         println!("{} answers, sk1ll {version}", terminal_text(&found.machine.name));
@@ -140,7 +141,7 @@ pub(crate) fn run(s: &Session, command: Option<PeerCmd>) -> Result<()> {
         }
         Some(PeerCmd::Key { destination }) => {
             s.require_daemon()?;
-            set_up_key(s, destination.trim())?;
+            set_up_key(s, destination.trim(), None)?;
             println!("sk1ll now logs in there with its dedicated key, which can do nothing else");
         }
         Some(PeerCmd::Tailnet) => {
@@ -209,10 +210,12 @@ fn answer(request: &PeerRequestView, accept: bool) -> AnswerPeerRequest {
     AnswerPeerRequest { request: request.id.clone(), accept }
 }
 
-/// Has the daemon connect to `destination`. Prints how far that got if it
-/// failed, or always if `verbose`.
-fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> {
-    let probe = ProbePeerRequest { destination: destination.into() };
+/// Has the daemon connect to `destination`, where the linked Machine with the
+/// identity `meant` has to answer, or any if `None`. Prints how far that got
+/// if it failed, or always if `verbose`.
+fn check(s: &Session, destination: &str, meant: Option<&str>, verbose: bool) -> Result<FoundMachine> {
+    let machine = meant.map(String::from);
+    let probe = ProbePeerRequest { destination: destination.into(), machine: machine.clone() };
     let mut checked = s.block(s.client.call::<ep::ProbePeer>((), &probe))?;
     // Once for each host on the way there. `--yes` is no answer to this.
     while let Some(key) = checked.host_key.as_ref().filter(|_| std::io::stdin().is_terminal()) {
@@ -227,14 +230,18 @@ fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> 
         if !confirm("trust this host?")? {
             bail!("not connected: the host isn't trusted");
         }
-        let trust = TrustHostRequest { destination: destination.into(), fingerprint: key.fingerprint.clone() };
+        let trust = TrustHostRequest {
+            destination: destination.into(),
+            fingerprint: key.fingerprint.clone(),
+            machine: machine.clone(),
+        };
         checked = s.block(s.client.call::<ep::TrustHost>((), &trust))?;
     }
     let refused = checked.problem.as_ref().is_some_and(|problem| problem.step == CheckStep::Login);
     if refused && checked.offers_key && std::io::stdin().is_terminal() {
         println!("SSH can't log in to {} without asking you", terminal_text(destination));
         if confirm("add a key there that can only be used by sk1ll?")? {
-            checked = set_up_key(s, destination)?;
+            checked = set_up_key(s, destination, meant)?;
         }
     }
     if verbose || checked.problem.is_some() {
@@ -245,7 +252,7 @@ fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> 
                 Some(std::cmp::Ordering::Equal) => "FAILED",
                 Some(std::cmp::Ordering::Greater) => "-",
             };
-            println!("  {mark:<7} {}", describe_step(step));
+            println!("  {mark:<7} {}", describe_step(step, meant.is_some()));
         }
     }
     match (checked.problem, checked.found) {
@@ -256,10 +263,14 @@ fn check(s: &Session, destination: &str, verbose: bool) -> Result<FoundMachine> 
 }
 
 /// Installs the dedicated key at `destination`, passing on what SSH asks.
-fn set_up_key(s: &Session, destination: &str) -> Result<PeerCheck> {
+fn set_up_key(s: &Session, destination: &str, meant: Option<&str>) -> Result<PeerCheck> {
     let mut answers: Vec<KeyAnswer> = Vec::new();
     loop {
-        let request = SetUpKeyRequest { destination: destination.into(), answers: answers.clone() };
+        let request = SetUpKeyRequest {
+            destination: destination.into(),
+            answers: answers.clone(),
+            machine: meant.map(String::from),
+        };
         let setup = s.block(s.client.call::<ep::SetUpKey>((), &request))?;
         if let Some(checked) = setup.checked {
             return Ok(checked);
@@ -335,7 +346,7 @@ pub(crate) fn terminal_lines(text: &str) -> String {
     text.lines().map(|line| terminal_text(line.trim_end())).collect::<Vec<_>>().join("\n")
 }
 
-fn describe_step(step: CheckStep) -> &'static str {
+fn describe_step(step: CheckStep, linked: bool) -> &'static str {
     match step {
         CheckStep::Reach => "the host is reachable over SSH",
         CheckStep::Host => "its host key is verified",
@@ -343,6 +354,7 @@ fn describe_step(step: CheckStep) -> &'static str {
         CheckStep::Program => "sk1ll starts there",
         CheckStep::Protocol => "both speak the same protocol",
         CheckStep::Daemon => "the daemon runs there",
+        CheckStep::Machine if linked => "it is the linked Machine",
         CheckStep::Machine => "it is another Machine",
         CheckStep::Repo => "the skills repos fit together",
     }
@@ -361,7 +373,7 @@ fn manage(s: &Session, view: &PeersView, machine: &str, allow: bool) -> Result<(
 pub(crate) fn add(s: &Session, destination: &str, yes: bool, for_repo: bool) -> Result<String> {
     s.require_daemon()?;
     let destination = destination.trim().to_string();
-    let found = check(s, &destination, false)?;
+    let found = check(s, &destination, None, false)?;
     let name = terminal_text(&found.machine.name).into_owned();
     println!("{} answers as {name} ({}), sk1ll {}", destination, found.machine.id, terminal_text(&found.version));
     let request = AddPeerRequest { destination: destination.clone(), machine: found.machine.id.clone() };

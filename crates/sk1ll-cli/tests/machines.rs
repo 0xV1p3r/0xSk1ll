@@ -168,6 +168,22 @@ fn two_machines_are_linked_and_managed_from_the_command_line() {
     until(&|| on_desktop(&["peer"]).unwrap().contains("connected"));
     assert!(on_desktop(&["peer", "tailnet"]).unwrap_err().contains("Tailscale isn't installed here"));
 
+    // Another Machine answers there by now, one that could be linked as well.
+    let tower = named("tower");
+    fs::remove_dir_all(tower.repo.root()).unwrap();
+    let stray = rt.block_on(RunningDaemon::start(&tower, tower.repo.root()));
+    ssh_to(&desktop, &tower);
+    let error = on_desktop(&["peer", "check", "laptop"]).unwrap_err();
+    assert!(
+        error.contains("another Machine answers at laptop: tower (") && error.contains(", not laptop ("),
+        "{error}"
+    );
+    assert!(error.contains("FAILED  it is the linked Machine") && !error.contains("tower answers"), "{error}");
+    let whoever = on_desktop(&["peer", "check", "tower.lan"]).unwrap();
+    assert!(whoever.contains("tower answers") && !whoever.contains("FAILED"), "{whoever}");
+    ssh_to(&desktop, &laptop);
+    drop(stray);
+
     let off = ["assign", "lab", "skill", "pdf", "off", "--machine", "laptop"];
     let error = on_desktop(&off).unwrap_err();
     assert!(error.contains("`sk1ll peer allow desktop`"), "{error}");

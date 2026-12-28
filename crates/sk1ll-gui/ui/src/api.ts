@@ -92,7 +92,8 @@ export const api = {
   },
   setAssignment: (changes: T.AssignmentChanges) => invoke<T.AssignmentUpdate>('set_assignment', { changes }),
   peers: () => invoke<T.PeersView>('peers'),
-  probePeer: (destination: string) => invoke<T.PeerCheck>('probe_peer', { destination }),
+  // `machine`: the identity of the linked Machine that has to answer there; without it, whoever does.
+  probePeer: (destination: string, machine?: string) => invoke<T.PeerCheck>('probe_peer', { destination, machine }),
   trustHost: (request: T.TrustHostRequest) => invoke<T.PeerCheck>('trust_host', { request }),
   setUpKey: (request: T.SetUpKeyRequest) => invoke<T.KeySetup>('set_up_key', { request }),
   addPeer: (request: T.AddPeerRequest) => invoke<T.PeersView>('add_peer', { request }),

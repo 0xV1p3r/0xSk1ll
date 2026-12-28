@@ -213,8 +213,16 @@ impl Daemon {
     /// `POST /clone`: takes the repo from a Git remote. Nothing goes into a
     /// Harness until the user confirmed them ([`Daemon::confirm_harnesses`]).
     pub(crate) async fn clone_repo(self: &Arc<Self>, req: CloneRequest) -> Result<()> {
+        let url = req.url.trim();
+        let source = sk1ll_core::source::without_cwd(url).ok_or_else(|| {
+            Error::BadRequest(format!(
+                "`{}` is neither a URL nor a full path; for a repo on this Machine, give its path from / or ~/, such as \
+                 ~/skills.git",
+                crate::auth::redact(url)
+            ))
+        })?;
         self.blocking(|d, _| d.require_no_repo()).await?;
-        self.network(move |d| Ok(plumbing::clone(d.repo_root(), &req.url, true)?)).await?;
+        self.network(move |d| Ok(plumbing::clone(d.repo_root(), &source, true)?)).await?;
         self.blocking(|d, eng| {
             let root = d.repo_root();
             let has = plumbing::backed_up(root)?;
