@@ -1,5 +1,5 @@
 //! Records the commit the binaries were built from (`SK1LL_COMMIT`): taken
-//! from the environment if set (release and Docker builds), else from git.
+//! from the environment if set (release builds), else from git.
 
 use std::path::Path;
 use std::process::Command;
