@@ -41,7 +41,8 @@ async fn peer(of: &DaemonMachine, name: &str) -> Option<PeerView> {
 }
 
 async fn check(from: &DaemonMachine, destination: &str) -> PeerCheck {
-    from.client.call::<ep::ProbePeer>((), &ProbePeerRequest { destination: destination.into() }).await.unwrap()
+    let probe = ProbePeerRequest { destination: destination.into(), machine: None };
+    from.client.call::<ep::ProbePeer>((), &probe).await.unwrap()
 }
 
 /// Who answers at `destination`, which must work.
@@ -675,7 +676,7 @@ async fn a_failed_connection_says_which_step_failed() {
         assert!(problem.message.contains(message), "{said} {then}: {problem:?}");
         assert_eq!(problem.lasting, !matches!(step, S::Reach | S::Daemon));
     }
-    let bad = ProbePeerRequest { destination: "-oProxyCommand=id".into() };
+    let bad = ProbePeerRequest { destination: "-oProxyCommand=id".into(), machine: None };
     assert_eq!(a.client.call::<ep::ProbePeer>((), &bad).await.unwrap_err().status, Some(400));
 }
 
@@ -751,6 +752,42 @@ async fn a_machine_is_reached_at_the_best_destination_that_works() {
     b.reaches("alpha", &a);
     reach(&b, "alpha", &["alpha"]).await.unwrap();
     connected(&a, &b).await;
+}
+
+/// The check of a linked Machine passes only where that one answers, as its
+/// link does: neither one it could be linked to nor one with another repo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_check_of_a_linked_machine_tells_another_one_apart() {
+    let (a, b) = two().await;
+    let id = peer(&a, "beta").await.unwrap().id;
+    let probe = async |destination: &str, machine: &str| {
+        let probe = ProbePeerRequest { destination: destination.into(), machine: Some(machine.into()) };
+        a.client.call::<ep::ProbePeer>((), &probe).await
+    };
+    assert_eq!(probe("beta", &id).await.unwrap().found.unwrap().machine.id, id);
+    assert_eq!(probe("beta", "gone").await.unwrap_err().status, Some(404));
+
+    a.reaches("beta.lan", &b);
+    reach(&a, "beta", &["beta", "beta.lan"]).await.unwrap();
+    let mut empty = machine("gamma");
+    empty.start().await;
+    let (unrelated, _) = with_repo("delta").await;
+    for other in [&empty, &unrelated] {
+        a.cut("beta");
+        a.reaches("beta", other);
+        let checked = probe("beta", &id).await.unwrap();
+        assert_eq!((&checked.found, checked.offers_key), (&None, false));
+        let problem = checked.problem.unwrap();
+        assert_eq!((problem.step, problem.lasting), (CheckStep::Machine, true), "{problem:?}");
+        assert!(problem.message.contains(&format!("answers at beta: {} (", other.id)), "{problem:?}");
+        assert!(problem.message.contains(&format!("not beta ({id})")), "{problem:?}");
+        // Its other destination is as good as before.
+        assert_eq!(probe("beta.lan", &id).await.unwrap().problem, None);
+        over(&a, "beta", "beta.lan").await;
+    }
+    // Asked who is there, it still says so.
+    a.reaches("gamma", &empty);
+    assert_eq!(found(&a, "gamma").await.machine.name, "gamma");
 }
 
 /// Nobody has to notice that a preferred destination works again.
@@ -1133,6 +1170,13 @@ async fn a_clone_of_the_backup_restores_committed_content_after_a_review() {
 
     let mut b = machine("beta");
     b.start().await;
+    // The daemon's working directory is none of the user's.
+    for relative in ["./backup.git", "../backup.git", "backup.git", "~someone/backup.git", ""] {
+        let error = b.client.call::<ep::Clone>((), &CloneRequest { url: relative.into() }).await.unwrap_err();
+        assert_eq!(error.status, Some(400), "{relative}: {error}");
+        assert!(error.message.contains("neither a URL nor a full path"), "{relative}: {error}");
+    }
+    assert!(!b.repo().exists());
     b.client.call::<ep::Clone>((), &CloneRequest { url: url.clone() }).await.unwrap();
     let s = b.status().await;
     assert_eq!((s.report.baseline.as_deref(), s.review_harnesses), (Some(first.as_str()), true));
@@ -1143,12 +1187,13 @@ async fn a_clone_of_the_backup_restores_committed_content_after_a_review() {
     assert!(!b.repo().join("personal/private").exists(), "a Draft is in no backup");
     assert!(b.client.call::<ep::Clone>((), &CloneRequest { url }).await.is_err(), "never over a repo");
 
-    let empty = a.home.path().join("empty.git");
-    sk1ll_testkit::git::init_bare(&empty);
     let mut c = machine("gamma");
+    let empty = c.home.path().join("empty.git");
+    sk1ll_testkit::git::init_bare(&empty);
     c.start().await;
-    c.client.call::<ep::Clone>((), &CloneRequest { url: empty.to_str().unwrap().into() }).await.unwrap();
-    assert!(!c.status().await.review_harnesses);
+    c.client.call::<ep::Clone>((), &CloneRequest { url: "~/empty.git".into() }).await.unwrap();
+    let s = c.status().await;
+    assert_eq!((s.review_harnesses, s.backup.unwrap().url.as_str()), (false, empty.to_str().unwrap()));
     c.write_repo("personal/x/SKILL.md", "x\n");
     c.commit_all().await;
     assert!(c.client.push().await.unwrap().pushed);
@@ -1434,7 +1479,8 @@ async fn a_new_host_is_trusted_by_the_fingerprint_that_was_shown() {
     let listed = String::from_utf8(listed.unwrap().stdout).unwrap();
     let real = listed.split_whitespace().nth(1).unwrap();
     let trust = async |destination: &str, fingerprint: &str| {
-        let trust = TrustHostRequest { destination: destination.into(), fingerprint: fingerprint.into() };
+        let trust =
+            TrustHostRequest { destination: destination.into(), fingerprint: fingerprint.into(), machine: None };
         a.client.call::<ep::TrustHost>((), &trust).await
     };
 
@@ -1547,7 +1593,7 @@ async fn a_dedicated_key_is_installed_with_the_users_own_login() {
     let before = sk1ll_testkit::read(&authorized);
     let set_up = async |answers: &[(&str, &str)]| {
         let answers = answers.iter().map(|(q, a)| KeyAnswer { question: q.to_string(), answer: a.to_string() });
-        let request = SetUpKeyRequest { destination: "laptop".into(), answers: answers.collect() };
+        let request = SetUpKeyRequest { destination: "laptop".into(), answers: answers.collect(), machine: None };
         a.client.call::<ep::SetUpKey>((), &request).await
     };
 

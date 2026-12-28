@@ -105,16 +105,19 @@ impl Daemon {
     /// Who answers at an SSH destination, for the user to confirm, or what
     /// stands in the way. The daemon connects, not the caller: what counts is
     /// whether it can, with its own environment and nobody there to answer.
-    pub(crate) async fn probe_peer(self: &Arc<Self>, destination: &str) -> Result<PeerCheck> {
+    /// With `machine`, the identity of a linked one, only that one will do.
+    pub(crate) async fn probe_peer(self: &Arc<Self>, destination: &str, machine: Option<&str>) -> Result<PeerCheck> {
         self.require_writer()?;
         link::check_destination(destination)?;
-        let mut probed = link::probe(self, destination).await;
+        let no_link = |id| Error::NotFound(format!("no linked Machine `{id}`"));
+        let meant = machine.map(|id| self.peers.link(id).ok_or_else(|| no_link(id))).transpose()?;
+        let mut probed = link::probe(self, destination, meant.as_ref()).await;
         let refused = probed.as_ref().is_err_and(link::needs_key);
         let mut offers_key = false;
         if (probed.is_ok() || refused) && key::options(&self.cfg, destination).is_empty() {
             offers_key = !key::recognized(&self.cfg, destination).await;
             if refused && !offers_key {
-                probed = link::probe(self, destination).await;
+                probed = link::probe(self, destination, meant.as_ref()).await;
             }
         }
         // It was installed there, and was removed since.
@@ -175,7 +178,7 @@ impl Daemon {
         }
         match key::set_up(&self.cfg, &self.machine_id, destination, &req.answers).await? {
             key::Setup::Done => {
-                let checked = Some(self.probe_peer(destination).await?);
+                let checked = Some(self.probe_peer(destination, req.machine.as_deref()).await?);
                 self.event(Event::Peers);
                 Ok(KeySetup { checked, asked: Vec::new(), problem: None, line: None })
             }
@@ -189,14 +192,19 @@ impl Daemon {
 
     /// Trusts the host key the user saw at `destination`, and goes on with
     /// the check. If another key answers by now, the check shows that one.
-    pub(crate) async fn trust_host(self: &Arc<Self>, destination: &str, fingerprint: &str) -> Result<PeerCheck> {
+    pub(crate) async fn trust_host(
+        self: &Arc<Self>,
+        destination: &str,
+        fingerprint: &str,
+        machine: Option<&str>,
+    ) -> Result<PeerCheck> {
         self.require_writer()?;
         link::check_destination(destination)?;
         if !hostkey::is_fingerprint(fingerprint) {
             return Err(Error::BadRequest(format!("`{fingerprint}` is no fingerprint of a host key")));
         }
         let said = hostkey::trust(&self.cfg, destination, fingerprint).await?;
-        let checked = self.probe_peer(destination).await?;
+        let checked = self.probe_peer(destination, machine).await?;
         if checked.host_key.as_ref().is_some_and(|key| key.fingerprint == fingerprint) {
             return Err(Error::Internal(anyhow::anyhow!("SSH didn't keep the host key: {said}")));
         }
@@ -210,7 +218,7 @@ impl Daemon {
         let destination = req.destination.trim().to_string();
         self.require_writer()?;
         link::check_destination(&destination)?;
-        let found = link::probe(self, &destination).await.map_err(|problem| match problem.step {
+        let found = link::probe(self, &destination, None).await.map_err(|problem| match problem.step {
             CheckStep::Machine | CheckStep::Repo => Error::Conflict(problem.message),
             _ => Error::Unavailable(problem.message),
         })?;

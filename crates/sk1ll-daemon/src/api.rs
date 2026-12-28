@@ -256,14 +256,14 @@ async fn probe_peer(
     State(d): St,
     Json(req): Json<crate::local_api::ProbePeerRequest>,
 ) -> Result<Json<crate::local_api::PeerCheck>> {
-    Ok(Json(d.probe_peer(req.destination.trim()).await?))
+    Ok(Json(d.probe_peer(req.destination.trim(), req.machine.as_deref()).await?))
 }
 
 async fn trust_host(
     State(d): St,
     Json(req): Json<crate::local_api::TrustHostRequest>,
 ) -> Result<Json<crate::local_api::PeerCheck>> {
-    Ok(Json(d.trust_host(req.destination.trim(), &req.fingerprint).await?))
+    Ok(Json(d.trust_host(req.destination.trim(), &req.fingerprint, req.machine.as_deref()).await?))
 }
 
 async fn set_up_key(

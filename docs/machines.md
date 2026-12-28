@@ -57,7 +57,7 @@ The daemon connects the way it always does and shows how far it got, one step af
 | It is the right Machine | The destination leads to this Machine, or to another one than you linked. |
 | The skills repos fit together | They don't share their first commit. |
 
-For a linked Machine with [several destinations](#several-ways-to-one-machine), it checks each.
+For a linked Machine, the check fails if another Machine answers, and names it. With [several destinations](#several-ways-to-one-machine), it checks each. For an SSH destination, it says which Machine is there.
 
 In the app, **Check connection** does the same for a linked Machine, and **Find Machine** shows the steps when it fails.
 
@@ -222,6 +222,8 @@ sk1ll harnesses confirm                    # after a look at what goes where
 | Item IDs, so an old `assignment.json` you kept still fits | Assignments, `machine.toml` |
 | | Links to other Machines and this Machine's identity |
 | | Recovery |
+
+The remote can be a repo on this Machine, such as one on a drive. In the app, give its path from `/` or `~/`. `sk1ll clone` also takes one relative to the current directory.
 
 `sk1ll clone` needs a Machine without a skills repo. It never replaces one.
 

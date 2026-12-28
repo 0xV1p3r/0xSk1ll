@@ -1128,7 +1128,8 @@
         "question": "dev@laptop's password: "
       }
     ],
-    "destination": "dev@laptop"
+    "destination": "dev@laptop",
+    "machine": "m-laptop"
   },
   "tailnet_view": {
     "down": {
@@ -1214,6 +1215,7 @@
   },
   "trust_host_request": {
     "destination": "dev@laptop",
-    "fingerprint": "SHA256:0f1e"
+    "fingerprint": "SHA256:0f1e",
+    "machine": "m-laptop"
   }
 }

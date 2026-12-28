@@ -339,7 +339,7 @@ is missing. Regular updates use `POST /imports/{name}/update` and can take
 | Endpoint | What it does |
 |---|---|
 | `GET /peers` | This Machine's identity, the linked Machines and the requests to be linked. Unless `link` is `connected`, a Machine's `report` and `assignment` are as of `last_contact` |
-| `POST /peers/probe` | Who answers at an SSH `destination`. Changes nothing |
+| `POST /peers/probe` | Who answers at an SSH `destination`. With `machine`, a linked Machine's identity, any other Machine there is a `problem`. Changes nothing |
 | `POST /peers` | Asks the `machine` that answered at `destination` to be linked. Refused if another one answers now |
 | `POST /peers/{id}/answer` | `{"accept": true}` agrees to a request, `false` turns it down |
 | `POST /peers/{id}/manage` | `{"allow": true}` lets a linked Machine change this one's Assignment |
@@ -349,7 +349,7 @@ is missing. Regular updates use `POST /imports/{name}/update` and can take
 | `POST /push`, `POST /pull` | Sends commits to the backup; applies newer ones from it |
 | `GET /divergence?source=backup` | A preview of merging that history. `source` is `backup` or a linked Machine's identity |
 | `POST /divergence/resolve` | Commits the merge as `settled`. Refused if either commit of the preview moved |
-| `POST /clone` | Takes the repo from a Git URL, only where there is none |
+| `POST /clone` | Takes the repo from a Git URL or a local path, only where there is none. The path starts with `/` or `~/`; any other relative one gets a 400 |
 | `POST /harnesses/confirm` | Ends the review of a repo that came from elsewhere |
 
 The `peers` event says that `GET /peers` changed.

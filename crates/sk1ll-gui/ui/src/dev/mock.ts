@@ -87,6 +87,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const hostKey: T.HostKey = { host: 'nas.tail1234.ts.net (100.64.0.9)', kind: 'ED25519', fingerprint: 'SHA256:uNiVztksCsDhcc0u9e8BrRJLT3vYtYKlQcV2zZ8bT5Q', known_as: [] };
   const noRoute = (host: string): T.PeerProblem => ({ step: 'reach', message: `ssh: connect to host ${host} port 22: No route to host`, lasting: false });
   const tailscaleCheck: T.PeerProblem = { step: 'login', lasting: true, message: `Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action "accept" for this Machine in the tailnet's SSH policy instead of "check"` };
+  const elsewhere: T.PeerProblem = { step: 'machine', lasting: true, message: 'another Machine answers at dev@homelab.lan: printer (peer-printer), not homelab (peer-homelab). If that is intended, take this destination from the link and add that Machine' };
   const peers: T.PeersView = { machine: { id: 'peer-workstation', name: 'workstation' },
     requests: scenario === 'request' ? [{ id: 'request-tablet', machine: { id: 'peer-tablet', name: 'tablet' }, code: '482 913', at: now - 20, brings_repo: false }] : [],
     peers: alone ? [] : [
@@ -494,7 +495,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         return delay({ state: 'updated', from, to: local.baseline } satisfies T.PullResult, 500);
       }
       case 'peers': return delay(peers, 60);
-      case 'probe_peer': return delay((a.destination === 'dev@homelab' ? { problem: tailscaleCheck, offers_key: false } : a.destination === 'nas.tail1234.ts.net' ? { problem: { step: 'host', message: 'Host key verification failed.', lasting: true }, host_key: hostKey, offers_key: false }
+      case 'probe_peer': return delay((a.machine && a.destination === 'dev@homelab.lan' ? { problem: elsewhere, offers_key: false } : a.destination === 'dev@homelab' ? { problem: tailscaleCheck, offers_key: false } : a.destination === 'nas.tail1234.ts.net' ? { problem: { step: 'host', message: 'Host key verification failed.', lasting: true }, host_key: hostKey, offers_key: false }
         : a.destination === 'attic.tail1234.ts.net' && !keyInstalled ? { problem: { step: 'login', message: "SSH can't log in without asking. dev@attic: Permission denied (publickey,password).", lasting: true }, offers_key: true } : { found, offers_key: !keyInstalled }) satisfies T.PeerCheck, 500);
       case 'trust_host': return delay({ found, offers_key: !keyInstalled } satisfies T.PeerCheck, 500);
       case 'set_up_key': {

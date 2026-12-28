@@ -194,7 +194,7 @@ export function SetupWizard({ status, peers, onDone }: { status: StatusView; pee
   return <Frame wide step="Step 2 of 3" title="Copy from a Git remote" description="Clones the repo and keeps the remote as this Machine's Git backup. You choose the Harnesses next.">
     <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); void run.run(() => api.cloneRepo(url.trim()), onDone); }}>
       <Field><FieldLabel htmlFor="clone-url">Git remote</FieldLabel><Input id="clone-url" required autoComplete="off" spellCheck={false} placeholder="git@github.com:me/skills.git" value={url} disabled={run.pending} aria-describedby="clone-url-hint" onChange={event => setUrl(event.target.value)} />
-        <FieldDescription id="clone-url-hint">Any URL or path that <code className="font-mono">git clone</code> takes. It brings the committed Skills and Rules, not another Machine's Draft, Assignment or Harness settings.</FieldDescription></Field>
+        <FieldDescription id="clone-url-hint">Any URL that <code className="font-mono">git clone</code> takes, or the full path of a repo on this Machine, such as <code className="font-mono">~/skills.git</code>. It brings the committed Skills and Rules, not another Machine's Draft, Assignment or Harness settings.</FieldDescription></Field>
       <ErrorNotice error={run.error} title="Could not clone the repo" />
       <div className="flex gap-2">{back}<Button type="submit" disabled={run.pending}><Pending pending={run.pending}>Clone</Pending></Button></div>
     </form>

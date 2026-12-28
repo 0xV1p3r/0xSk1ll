@@ -260,8 +260,9 @@ fn refusal(reason: Refusal, message: String) -> PeerProblem {
     PeerProblem::at(step, message)
 }
 
-/// Asks who answers at `destination`, and changes nothing.
-pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str) -> Result<Hello, PeerProblem> {
+/// Asks who answers at `destination`, and changes nothing. If that is to be
+/// the Machine of `link`, another one is a problem.
+pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str, link: Option<&Link>) -> Result<Hello, PeerProblem> {
     let broken = |e: anyhow::Error| PeerProblem::at(CheckStep::Reach, format!("{e:#}"));
     let hello = d.our_hello(Purpose::Probe, "").await.map_err(broken)?;
     let mut dialed = dial(d, destination).map_err(broken)?;
@@ -280,6 +281,10 @@ pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str) -> Result<Hello, P
     }
     if theirs.machine.id == hello.machine.id {
         return Err(PeerProblem::at(CheckStep::Machine, format!("{destination} is this Machine")));
+    }
+    // Before the repos: those of another Machine say nothing about the link.
+    if let Some(link) = link.filter(|link| link.id != theirs.machine.id) {
+        return Err(another(destination, &theirs, link));
     }
     if !same_repo(&hello.roots, &theirs.roots, None) {
         return Err(PeerProblem::at(CheckStep::Repo, OTHER_REPO));
@@ -454,9 +459,8 @@ async fn better(d: &Arc<Daemon>, link: &Link, to: &str) -> String {
         }
         let destinations = d.peers.link(&link.id).map(|link| link.destinations).unwrap_or_default();
         for preferred in destinations.iter().take_while(|at| *at != to) {
-            match probe(d, preferred).await {
-                Ok(theirs) if theirs.machine.id == link.id => return preferred.clone(),
-                Ok(theirs) => problem(d, link, preferred, another(preferred, &theirs, link)),
+            match probe(d, preferred, Some(link)).await {
+                Ok(_) => return preferred.clone(),
                 Err(why) => problem(d, link, preferred, why),
             }
         }

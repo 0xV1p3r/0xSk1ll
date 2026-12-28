@@ -129,7 +129,7 @@ command!(
 command!(assignment() => Assignment((), &()));
 command!(set_assignment(changes: AssignmentChanges) => SetAssignment((), &changes));
 command!(peers() => Peers((), &()));
-command!(probe_peer(destination: String) => ProbePeer((), &ProbePeerRequest { destination }));
+command!(probe_peer(destination: String, machine: Option<String>) => ProbePeer((), &ProbePeerRequest { destination, machine }));
 command!(set_peer_destinations(id: String, destinations: Vec<String>) => SetPeerDestinations(&id, &SetPeerDestinations { destinations }));
 command!(tailnet() => Tailnet((), &()));
 command!(trust_host(request: TrustHostRequest) => TrustHost((), &request));

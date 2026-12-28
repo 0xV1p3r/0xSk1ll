@@ -154,6 +154,8 @@ pub enum BackupChange {
 /// backup.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CloneRequest {
+    /// A Git URL, or a local path in full or from `~/`. Any other relative
+    /// path is refused: the caller's working directory isn't known.
     pub url: String,
 }
 
@@ -322,6 +324,10 @@ pub struct PeerRequestView {
 pub struct ProbePeerRequest {
     /// An SSH destination.
     pub destination: String,
+    /// The identity of the linked Machine meant: another one that answers is
+    /// a problem. `None`: whoever is there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// The key of a host that isn't in `known_hosts`.
@@ -343,6 +349,9 @@ pub struct TrustHostRequest {
     pub destination: String,
     /// The [`HostKey::fingerprint`] they saw: no other key is trusted.
     pub fingerprint: String,
+    /// As in [`ProbePeerRequest::machine`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// `POST /peers/key`: installs the dedicated key at a destination, with the
@@ -353,6 +362,9 @@ pub struct SetUpKeyRequest {
     pub destination: String,
     #[serde(default)]
     pub answers: Vec<KeyAnswer>,
+    /// As in [`ProbePeerRequest::machine`], for the check with the new key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 /// A password, passphrase or code. Used for one login and kept nowhere.

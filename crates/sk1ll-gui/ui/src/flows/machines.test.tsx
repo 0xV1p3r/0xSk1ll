@@ -145,6 +145,11 @@ it('offers a linked Machine a dedicated key, and says why one is of no use', asy
   daemon.override('set_up_key', () => Promise.reject({ message: 'SSH there lets this Machine in without any key', status: 409 }));
   await user.click(machine('ci-runner').getByRole('button', { name: 'Set up a dedicated key' }));
   expect(await machine('ci-runner').findByText(/without any key/)).toBeTruthy();
+  // The key is in use now, but at another Machine.
+  daemon.override('set_up_key', () => Promise.resolve({ asked: [], checked: { problem: { step: 'machine', message: 'another Machine answers at dev@ci-runner', lasting: true }, offers_key: false } }));
+  await user.click(machine('ci-runner').getByRole('button', { name: 'Set up a dedicated key' }));
+  expect(await machine('ci-runner').findByText('another Machine answers at dev@ci-runner')).toBeTruthy();
+  expect(daemon.sent('set_up_key').at(-1)).toEqual({ request: { destination: 'dev@ci-runner', answers: [], machine: 'peer-ci-runner' } });
 });
 
 it('says nothing of a tailnet where there is none', async () => {
@@ -193,7 +198,13 @@ it('says what keeps a Machine away and checks it on request, and asks again only
   expect(machine('homelab').getByText(/connect to host homelab.lan/)).toBeTruthy();
   await user.click(machine('ci-runner').getByRole('button', { name: 'Check the connection to ci-runner' }));
   expect(await machine('ci-runner').findByText('ci-runner answers. Connecting…')).toBeTruthy();
-  expect(daemon.sent('probe_peer')).toEqual([{ destination: 'dev@homelab' }, { destination: 'dev@ci-runner' }]);
+  // Another Machine answers at the first destination: that is no connection to homelab.
+  await user.click(machine('homelab').getByRole('button', { name: 'Check the connection to homelab at dev@homelab.lan' }));
+  expect(await machine('homelab').findByText(/another Machine answers at dev@homelab.lan: printer/)).toBeTruthy();
+  expect(machine('homelab').getAllByText('It is the right Machine').map(step => step.textContent)).toEqual(['It is the right Machine: failed', 'It is the right Machine: not checked']);
+  expect(machine('homelab').queryByText(/homelab answers/)).toBeNull();
+  expect(daemon.sent('probe_peer')).toEqual([{ destination: 'dev@homelab', machine: 'peer-homelab' },
+    { destination: 'dev@ci-runner', machine: 'peer-ci-runner' }, { destination: 'dev@homelab.lan', machine: 'peer-homelab' }]);
 
   expect(machine('old-laptop').getByText(/ended the link/)).toBeTruthy();
   expect(machine('tablet').getByText(/turned the link down/)).toBeTruthy();
