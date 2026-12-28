@@ -112,7 +112,7 @@ If you use Tailscale SSH, allow the login with an `accept` rule:
 
 With the action `check`, Tailscale asks you to sign in again in a browser, every 12 hours by default. A daemon can't do that, so the link goes down each time. `sk1ll peer check` says when this is the reason.
 
-In both cases the policy must let the connecting Machine reach port 22 of the other. The reverse direction isn't needed. Turning Tailscale SSH on or off can change that key.
+In both cases the policy must let the connecting Machine reach port 22 of the other. The reverse direction isn't needed. Turning Tailscale SSH on or off can change the host key SSH sees at that address.
 
 ### A dedicated key
 
@@ -152,7 +152,7 @@ A commit is complete once it is in this Machine's history. Linked Machines that 
 | Is the same | Nothing. |
 | Is older | Nothing here. The other one asks for the newer commits. |
 | Is newer | Moves onto it and carries the Draft along. If the Draft changes the same items, it becomes [Blocked](#blocked). |
-| Went another way | Keeps both and waits for you to [resolve it](#histories-that-went-apart). |
+| Went another way | Keeps both and waits for you to [resolve it](#diverged-histories). |
 
 `sk1ll peer` lists the linked Machines, whether each is connected, when it was last seen, what keeps it from connecting, and where its commit stands against yours. What it shows for an offline Machine is that Machine's last report.
 
@@ -294,7 +294,7 @@ To take the other version, restore the clashing items (`sk1ll restore <items>` k
 
 These work without a network when a linked Machine's commit is what blocked you, since the commit is here already.
 
-Committing a clashing item instead gives this Machine a commit the other side lacks, so the two histories have [gone apart](#histories-that-went-apart), and you merge them.
+Committing a clashing item instead gives this Machine a commit the other side lacks, so the two histories have [gone apart](#diverged-histories), and you merge them.
 
 An interrupted keep (a crash, a stop, or an error once a file moved) puts nothing back, because what you did since can't be told. Your versions stay in Recovery. The next pull, or the daemon's next reconcile, finishes the pull and saves a report of each kept version still in Recovery, with its `sk1ll recover adopt <id>`. `sk1ll status`, every `sk1ll pull` and the app's Draft screen show the report until you have adopted or discarded each version in it. Notes in the report, with nothing to adopt, stay until you dismiss them with `sk1ll recover dismiss-notes` (see [known limitations](known-limitations.md#an-interrupted-keep-mine)).
 

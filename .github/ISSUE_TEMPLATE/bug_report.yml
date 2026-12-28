@@ -14,7 +14,7 @@ body:
     attributes:
       label: Version
       description: The output of `sk1ll --version`, on each Machine if several are involved
-      placeholder: sk1ll 0.5.1 (1a2b3c4d5e)
+      placeholder: sk1ll 1.0.0 (1a2b3c4d5e)
     validations:
       required: true
   - type: dropdown
