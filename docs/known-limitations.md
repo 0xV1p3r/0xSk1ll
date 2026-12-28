@@ -180,8 +180,8 @@ run's staging, and saves a report of each version still in recovery, with
 its `sk1ll recover adopt <id>`. `sk1ll status`, every `sk1ll pull` and the
 app's Draft screen show that report until you have adopted or discarded each
 version in it. Its notes (a deletion of yours, say) have nothing to adopt: they stay
-until you dismiss them with `sk1ll recover dismiss-notes` or **Dismiss notes**
-in the app. Staging at a kept path is left as it is.
+until you dismiss them with `sk1ll recover dismiss-notes` or **Dismiss**
+on the app's Draft screen. Staging at a kept path is left as it is.
 
 ## A deletion during keep mine's settlement
 

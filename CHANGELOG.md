@@ -2,10 +2,10 @@
 
 All notable changes to 0xSk1ll are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/). Before 1.0, a minor version may
+[Semantic Versioning](https://semver.org/). Before 1.0, a minor version could
 break compatibility.
 
-## [0.5.1] - 2026-12-27
+## [1.0.0] - 2026-12-28
 
 ### Upgrading
 
@@ -52,6 +52,10 @@ break compatibility.
   without a push.
 - Pull and Push never rebase or un-commit. A backup or Machine with other commits
   is Diverged, not Blocked, and waits for `sk1ll resolve`.
+- The app says what each action does to your content. **Sync now** is now **Update
+  Harnesses**, Restore is **Discard changes**, and a conflict offers **Keep Harness
+  version** or **Use Draft version**. The `sk1ll` commands keep their names.
+- The app asks before it forks an Import, since a fork gets no more updates.
 
 ### Removed
 
@@ -682,7 +686,7 @@ daemon and fleets; the CLI also builds elsewhere in standalone mode.
 - `--version` on every binary, `/healthz` and the app's Diagnostics name the
   release and the commit it was built from.
 
-[0.5.1]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.5.0...v0.5.1
+[1.0.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.5.0...v1.0.0
 [0.5.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/0xV1p3r/0xSk1ll/compare/v0.2.0...v0.3.0

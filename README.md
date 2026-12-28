@@ -116,7 +116,7 @@ The backup is a plain Git remote, and nothing depends on it. `sk1ll clone <url>`
 
 The desktop app installed from the Debian package checks for updates at startup. Turn this off in **Settings → App updates**. The CLI reports new releases in `sk1ll status` unless you set `SK1LL_NO_UPDATE_CHECK=1`.
 
-Keep linked machines on the same release. See the [changelog](CHANGELOG.md) for what changed.
+Keep linked machines on the same release. See the [changelog](CHANGELOG.md) for what changed. If you ran a `sk1ll-server` with 0.5.0 or older, read its upgrade notes first, because 1.0.0 removes the server and migrates nothing from it.
 
 ## Documentation
 
