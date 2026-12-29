@@ -1,8 +1,13 @@
 //! In-process local API tests. Each runtime owns its core paths and git environment.
 #![cfg(feature = "failpoints")]
 
+mod activity;
+mod assignment_history;
 mod explain;
+mod history;
+mod portable;
 mod races;
+mod recovery;
 
 use std::path::PathBuf;
 use std::time::Duration;

@@ -26,6 +26,7 @@ mod restore;
 
 pub use integrate::{CommitInfo, MergePreview, Overlap, Settlement};
 pub use keep::{Keep, KeptPull, Unkept, report_text};
+pub(crate) use pull::item;
 
 /// The optional Git remote the repo is backed up to (ADR 0011).
 pub const REMOTE: &str = "origin";
@@ -322,6 +323,7 @@ impl Repo {
         self.on_repo_branch()?;
         // It would move the branch a pull that stopped half-way still has to move.
         self.require_no_pending_pull()?;
+        item::require_none(self)?;
         let (selected, st) = self.select(items, "committed")?;
         self.refuse_nested_repos(&selected, "committed")?;
         self.check_id_transitions(st.head.as_deref(), items, "commit")?;
@@ -508,6 +510,7 @@ impl Repo {
         user_staged: Option<&BTreeSet<PathBuf>>,
         record: &mut dyn FnMut(keep::Event) -> Result<()>,
     ) -> Result<Restored> {
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Restore);
         let (selected, st) = self.select(items, "restored")?;
         self.refuse_nested_repos(&selected, "restored")?;
         if selected.iter().any(|d| d.item == ItemRef::Manifest) && !st.head_paths.contains(Path::new(MANIFEST_FILE)) {
@@ -918,6 +921,7 @@ impl Repo {
     /// repo supports none. No pull, nor finishing one, runs a filter driver.
     pub fn apply_incoming(&self, lock: &crate::EngineLock, incoming: &str) -> Result<PullOutcome> {
         lock.check_for(self.root())?;
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Pull);
         let pulled = pull::run(self, Some(incoming));
         self.check_pulled_ids(pulled)
     }
@@ -951,6 +955,7 @@ impl Repo {
     /// and the first push creates it.
     pub fn pull_fetched(&self, lock: &crate::EngineLock) -> Result<PullOutcome> {
         lock.check_for(self.root())?;
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Pull);
         let pulled = pull::run(self, self.remote_tip()?.as_deref());
         self.check_pulled_ids(pulled)
     }
@@ -1023,6 +1028,7 @@ impl Repo {
     /// commits and Draft checked for duplicate Item IDs.
     pub fn finish_pull(&self, lock: &crate::EngineLock) -> Result<Option<PullOutcome>> {
         lock.check_for(self.root())?;
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Pull);
         match pull::finish(self) {
             Ok(None) => Ok(None),
             Ok(Some(outcome)) => self.check_pulled_ids(Ok(outcome)).map(Some),
@@ -1039,6 +1045,7 @@ impl Repo {
     /// the command that finishes by hand.
     pub fn apply_keeping(&self, lock: &crate::EngineLock, incoming: &str, keep: &Keep) -> Result<KeptPull> {
         lock.check_for(self.root())?;
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Pull);
         keep::run(self, lock, incoming, keep)
     }
 
@@ -1349,6 +1356,12 @@ pub(crate) fn pull_journal_exists(git_dir: &Path) -> Result<bool> {
 pub(crate) fn adopt_displaced(repo: &Repo, entry: &crate::recovery::Record, lock: &crate::EngineLock) -> Result<()> {
     lock.check_for(repo.root())?;
     pull::adopt(repo, entry)
+}
+
+/// Whether [`adopt_displaced`] would take each of `entries` now: whether its
+/// path is vacant, or why it is refused. Changes nothing.
+pub(crate) fn check_adopt_displaced(repo: &Repo, entries: &[&crate::recovery::Record]) -> Result<Vec<Result<bool>>> {
+    pull::check_adopt(repo, entries)
 }
 
 /// The paths `git status` reports as changed under `pathspec` (everything

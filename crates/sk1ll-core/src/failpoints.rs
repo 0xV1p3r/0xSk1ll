@@ -117,6 +117,12 @@ points! {
     RecoveryRename => fault,
     /// Hard-linking a file into the recovery area. Path: where it goes.
     RecoveryLink => fault,
+    /// Exporting recovered copies: before each file or directory is copied.
+    /// Path: the source.
+    ExportCopy => fault,
+    /// The export is staged; it is renamed into place next. Path: where it
+    /// goes.
+    ExportPublish => fault,
 
     // Hashing.
     /// Once a file's length is taken, before its bytes are read. Path: the file.
@@ -203,6 +209,16 @@ points! {
     /// The restored files are in recovery; the Baseline's go in next. Path:
     /// the repo.
     RestorePlace,
+    /// An item restore's journal is written; its files are staged next.
+    /// Path: the repo.
+    ItemRestoreStage,
+    /// Every file of an item restore is staged and journaled; this one goes
+    /// in (or out) next. Path: the file.
+    ItemRestoreFile,
+    /// The item's files are restored; the index is next. Path: the repo.
+    ItemRestoreIndex,
+    /// All of an item restore is done; its journal goes next. Path: the repo.
+    ItemRestoreDone,
     /// The fork's content was moved out of the visible repo. Path: the stage.
     ForkStaged,
     /// The fork's Item ID was written. Path: the stage.
@@ -236,6 +252,12 @@ points! {
     /// The machine-local assignment store: before a write is swapped in.
     /// Path: the store file.
     DaemonStoreBeforeSwap,
+    /// The store: the file is written, its revision record is next. Path:
+    /// the store file.
+    DaemonStoreBeforeRecord,
+    /// The store: the file and its record are written, the Assignment's
+    /// history is next. Path: the history file.
+    DaemonStoreBeforeHistory => fault,
 }
 
 /// What a callback has the operation do at a point.

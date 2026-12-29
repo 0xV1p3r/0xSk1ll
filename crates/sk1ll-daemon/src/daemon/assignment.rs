@@ -5,7 +5,7 @@ use sk1ll_core::harness_rename::RenameIntent;
 use sk1ll_proto::{AssignmentSnapshot, AssignmentUpdate};
 
 use crate::error::{Error, Result};
-use crate::local_api::Event;
+use crate::local_api::{AssignmentOrigin, Event};
 use crate::store::AssignmentWrite;
 
 impl Daemon {
@@ -18,10 +18,11 @@ impl Daemon {
     /// reconcile.
     pub(crate) fn refresh_assignment(&self) -> Result<()> {
         self.require_writer()?;
-        self.store.finish_interrupted_rename()?;
+        let renamed = self.store.finish_interrupted_rename()?;
         let applied = self.applied();
-        let snap = self.store.settle_after(Some(&applied))?;
+        let snap = self.store.settle_after(&applied, renamed.as_ref())?;
         if *applied != snap {
+            self.record_assignment(&applied, &snap, &AssignmentOrigin::HandEdit);
             self.publish_assignment(snap);
         }
         Ok(())
@@ -37,8 +38,12 @@ impl Daemon {
 
     /// Writes the Assignment ([`crate::store`]): made, saved and applied in
     /// one step under the engine mutex.
-    pub(crate) async fn write_assignment(self: &Arc<Self>, write: AssignmentWrite) -> Result<AssignmentUpdate> {
-        self.blocking(move |d, eng| d.store.write(d, eng, &write)).await
+    pub(crate) async fn write_assignment(
+        self: &Arc<Self>,
+        write: AssignmentWrite,
+        origin: AssignmentOrigin,
+    ) -> Result<AssignmentUpdate> {
+        self.blocking(move |d, eng| d.store.write(d, eng, &write, &origin)).await
     }
 
     /// Gives this Machine's Harness `to` the Assignment of its Harness

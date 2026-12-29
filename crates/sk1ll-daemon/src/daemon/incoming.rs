@@ -196,11 +196,15 @@ impl Daemon {
                         PullState::Blocked { source, baseline, items },
                     ),
                 };
+                if let PullResult::Updated { to, .. } = &result {
+                    self.record_incoming(Some(&Source::Backup), None, to);
+                }
                 self.note(|lc| lc.set_pull(pull));
                 return Ok((result, Vec::new()));
             }
         }
         let head = plumbing::rev(&root, "HEAD")?;
+        let by = source.clone();
         let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict(format!("{} is not locked", root.display())))?;
         let mut kept = Vec::new();
         let outcome = match keep {
@@ -246,8 +250,9 @@ impl Daemon {
             }
             Err(e) => return Err(e.into()),
         };
-        if let PullResult::Updated { to, .. } = &result {
+        if let PullResult::Updated { from, to } = &result {
             tracing::info!("baseline is now {to}");
+            self.record_incoming(by.as_ref(), from.as_deref(), to);
         }
         self.note(|lc| lc.set_pull(pull));
         Ok((result, kept))
@@ -284,6 +289,9 @@ impl Daemon {
             let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict("the repo is not locked".into()))?;
             let merged = repo.confirm_merge(lock, &req.ours, &req.theirs, &req.settled, &message, author.as_deref());
             let pending = repo.pull_pending()?;
+            if let Some(to) = plumbing::rev(root, "HEAD")?.filter(|to| !pending && *to != req.ours) {
+                d.record_incoming(None, Some(&req.ours), &to);
+            }
             d.reconcile(eng)?;
             Ok(match merged {
                 Ok(PullOutcome::Updated { from, to }) => PullResult::Updated { from: Some(from), to },

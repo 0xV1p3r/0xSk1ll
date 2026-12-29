@@ -147,7 +147,7 @@ pub fn apply_taken_out(
 }
 
 /// The part of `old` that no harness in `after` syncs into any more.
-fn left_part(old: &Harness, after: &BTreeMap<String, Harness>) -> Harness {
+pub(crate) fn left_part(old: &Harness, after: &BTreeMap<String, Harness>) -> Harness {
     let skills = old.skills_dir().map(|p| real(&p));
     let instructions = old.instructions_file().map(|p| (real(&p), old.instructions_format));
     let still = |h: &Harness| -> (Option<PathBuf>, Option<(PathBuf, InstructionsFormat)>) {

@@ -199,18 +199,28 @@ fn adopt_entry(
     displaced.map_or(Ok(target.path), Err)
 }
 
-/// See [`super::discard`].
-pub(super) fn discard(resolver: &Resolver, id: &str) -> Result<()> {
-    let root = store::root()?;
-    let entry = store::get(id)?;
-    resolver.check_repo(&entry)?;
+/// Refuses to discard an entry of another repo, and one of a pending pull.
+pub(super) fn check_discard(resolver: &Resolver, entry: &Record) -> Result<()> {
+    resolver.check_repo(entry)?;
     if entry.kind == Kind::Draft
         && let Some(git_dir) = entry.path.ancestors().nth(4)
         && crate::draft::pull_journal_exists(git_dir)?
     {
         return Err(Error::Invalid("pull pending. Finish the pull before discarding Draft recovery content".into()));
     }
-    let dir = locate(&root, id).expect("an entry just loaded");
+    Ok(())
+}
+
+/// See [`super::discard`].
+pub(super) fn discard(resolver: &Resolver, id: &str) -> Result<()> {
+    check_discard(resolver, &store::get(id)?)?;
+    delete(id)
+}
+
+/// Deletes the entry `id`, whatever it holds.
+pub(super) fn delete(id: &str) -> Result<()> {
+    let root = store::root()?;
+    let Some(dir) = locate(&root, id) else { return Ok(()) };
     match fs::remove_dir_all(&dir) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e).at(&dir),
         _ => {}

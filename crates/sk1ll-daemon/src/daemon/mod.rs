@@ -54,32 +54,38 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, RwLock, TryLockError};
 
 use anyhow::Context;
-use sk1ll_core::{Assignment, EngineLock, MachineConfig, Repo};
+use sk1ll_core::{Assignment, EngineLock, HarnessChoice, MachineConfig, Repo};
 use sk1ll_proto::{AssignmentSnapshot, MachineReport};
 use tokio::sync::{Notify, broadcast, watch};
 
+use crate::activity::ActivityLog;
 use crate::error::{Error, Result};
 use crate::lifecycle::{Lifecycle, Standing};
-use crate::local_api::{Event, StatusView};
+use crate::local_api::{AssignmentOrigin, Event, StatusView};
 use crate::peers::Peers;
 use crate::state::{self, PullRecord, RepoIdentity};
 use crate::store::AssignmentStore;
 use crate::watch::WatchRoot;
 use crate::{Config, MachineLock};
 
+mod activity;
 mod adopt;
 mod assignment;
+mod assignment_history;
 mod content;
 mod explain;
 mod harness_rename;
 mod harnesses;
+mod history;
 mod import;
 mod incoming;
 mod peers;
 mod placement;
+mod portable;
 mod pull;
 mod read;
 mod reconcile;
+mod recovery;
 mod snapshot;
 mod views;
 
@@ -119,6 +125,11 @@ pub(crate) struct Daemon {
     pub(crate) store: AssignmentStore,
     /// The Machines linked to this one.
     pub(crate) peers: Peers,
+    /// What happened on this Machine ([`Daemon::record`]).
+    activity: ActivityLog,
+    /// The harnesses as `machine.toml` last had them, to record what changes
+    /// ([`Daemon::note_harnesses`]). Locked briefly, after any of the others.
+    harnesses_seen: Mutex<Vec<HarnessChoice>>,
     /// Held for the engine's life; `None` for a read-only one, which may
     /// change nothing (see [`Access`]).
     machine_lock: Option<MachineLock>,
@@ -193,7 +204,9 @@ impl Daemon {
             Access::Daemon(lock) | Access::OnDemand(lock) => Some(lock),
             Access::ReadOnly => None,
         };
-        let machine_id = MachineConfig::load(&cfg.machine_config)?.id;
+        let machine = MachineConfig::load(&cfg.machine_config)?;
+        let (machine_id, harnesses_seen) = (machine.id.clone(), Mutex::new(machine.choices()));
+        let activity = ActivityLog::new(cfg.activity_path(), now());
         let repo = crate::locate_repo(cfg.repo.as_deref(), false)?;
         let record = state::load_record(&cfg.state, &repo).unwrap_or_else(|e| {
             tracing::warn!("{e:#}; starting without a remembered Baseline");
@@ -217,6 +230,7 @@ impl Daemon {
         let store = AssignmentStore::new(&cfg, old_assignment);
         // Only an engine that holds the machine lock records what it loads,
         // and only what changed (see `AssignmentStore::settle`).
+        let recorded = state::load_snapshot(&cfg.assignment_revision_path()).ok().flatten();
         let snapshot = if machine_lock.is_some() { store.settle()? } else { store.load()? };
         let mut view = StatusView {
             machine_id: machine_id.clone(),
@@ -241,12 +255,14 @@ impl Daemon {
             },
         };
         lifecycle.apply(&mut view);
-        Ok(Arc::new(Self {
+        let d = Arc::new(Self {
             cfg,
             machine_id,
             repo,
             store,
             peers,
+            activity,
+            harnesses_seen,
             machine_lock,
             applied: RwLock::new(Arc::new(snapshot)),
             snapshot: watch::channel(Snapshot::initial()).0,
@@ -262,7 +278,11 @@ impl Daemon {
             wakeups: Notify::new(),
             hashes: sk1ll_core::hash::HashCache::with_racy_window(racy),
             draft_moved: AtomicBool::new(false),
-        }))
+        });
+        if let Some(recorded) = recorded {
+            d.record_assignment(&recorded, &d.applied(), &AssignmentOrigin::HandEdit);
+        }
+        Ok(d)
     }
 
     pub(crate) fn init(&self, eng: &mut Engine) -> Result<()> {

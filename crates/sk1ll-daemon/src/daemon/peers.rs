@@ -7,8 +7,9 @@ use sk1ll_core::git::exchange;
 use sk1ll_proto::AssignmentUpdate;
 
 use crate::local_api::{
-    AddPeerRequest, AssignmentChanges, CheckStep, CopyAssignmentRequest, FoundMachine, KeySetup, MachineName,
-    PeerCheck, PeerRequestView, PeerSync, PeerView, PeersView, SetUpKeyRequest, TailnetView,
+    ActivityAction, AddPeerRequest, AssignmentChanges, AssignmentOrigin, CheckStep, CopyAssignmentRequest,
+    FoundMachine, KeySetup, MachineName, PeerCheck, PeerRequestView, PeerSync, PeerView, PeersView, SetUpKeyRequest,
+    TailnetView,
 };
 use crate::peers::protocol::Outcome;
 use crate::peers::{self, Command, Link, Stage, hostkey, key, link, ssh, tailnet};
@@ -273,6 +274,7 @@ impl Daemon {
             // A link of its own to that Machine keeps how to reach it.
             let before = self.peers.link(id);
             self.peers.remove(id)?;
+            let name = request.machine.name.clone();
             self.peers.put(Link {
                 id: request.machine.id,
                 name: request.machine.name,
@@ -284,6 +286,7 @@ impl Daemon {
                 last_contact: None,
                 state: None,
             })?;
+            self.record_link(ActivityAction::LinkAdded, id, &name);
         }
         // If it left meanwhile, it finds the answer when it is back.
         let _ = request.answer.send(accept);
@@ -297,6 +300,10 @@ impl Daemon {
         let link = self.find_peer(peer)?;
         self.blocking(move |d, eng| {
             d.peers.remove(&link.id)?;
+            // One that was only asked was never linked, and one the other side ended is recorded already.
+            if link.stage == Stage::Linked {
+                d.record_link(ActivityAction::LinkRemoved, &link.id, &link.name);
+            }
             if d.require_repo().is_ok() {
                 d.lock_repo(eng)?;
                 exchange::forget_peer(d.repo_root(), &link.id)?;
@@ -407,7 +414,9 @@ impl Daemon {
         };
         match req.to.machine {
             Some(peer) => self.set_peer_assignment(&peer, changes).await,
-            None => self.write_assignment(crate::store::AssignmentWrite::Changes(changes)).await,
+            None => {
+                self.write_assignment(crate::store::AssignmentWrite::Changes(changes), AssignmentOrigin::Local).await
+            }
         }
     }
 

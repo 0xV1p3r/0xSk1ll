@@ -1,0 +1,94 @@
+{
+  "activity_action": {
+    "assignment_changed": "assignment_changed",
+    "assignment_restored": "assignment_restored",
+    "backup_failed": "backup_failed",
+    "backup_succeeded": "backup_succeeded",
+    "commit_created": "commit_created",
+    "commits_received": "commits_received",
+    "config_exported": "config_exported",
+    "config_restored": "config_restored",
+    "harness_added": "harness_added",
+    "harness_changed": "harness_changed",
+    "harness_disabled": "harness_disabled",
+    "harness_enabled": "harness_enabled",
+    "harness_removed": "harness_removed",
+    "harness_renamed": "harness_renamed",
+    "import_added": "import_added",
+    "import_forked": "import_forked",
+    "import_removed": "import_removed",
+    "import_updated": "import_updated",
+    "item_restored": "item_restored",
+    "link_added": "link_added",
+    "link_removed": "link_removed",
+    "recovery_adopted": "recovery_adopted",
+    "recovery_discarded": "recovery_discarded",
+    "recovery_exported": "recovery_exported",
+    "recovery_kept": "recovery_kept"
+  },
+  "activity_failure": {
+    "other": "other",
+    "out_of_step": "out_of_step",
+    "refused": "refused",
+    "unreachable": "unreachable",
+    "unrelated": "unrelated"
+  },
+  "activity_page": {
+    "actions": [
+      "commits_received",
+      "config_exported"
+    ],
+    "entries": [
+      {
+        "action": "commits_received",
+        "at": 1700000000,
+        "commit": "c0ffee",
+        "count": 2,
+        "failure": "unreachable",
+        "harnesses": [
+          "claude"
+        ],
+        "id": 7,
+        "items": [
+          {
+            "id": "id-pdf",
+            "item": "skill:pdf"
+          },
+          {
+            "item": "other:file"
+          }
+        ],
+        "machine": {
+          "id": "peer-1",
+          "name": "laptop"
+        },
+        "revision": 3
+      },
+      {
+        "action": "config_exported",
+        "at": 1600000000,
+        "id": 6
+      }
+    ],
+    "machine": {
+      "id": "peer-0",
+      "name": "workstation"
+    },
+    "machines": [
+      {
+        "id": "peer-1",
+        "name": "laptop"
+      }
+    ],
+    "next": 6
+  },
+  "activity_query": {
+    "action": "commit_created,commits_received",
+    "before": 8,
+    "from": 1600000000,
+    "item": "skill:pdf",
+    "limit": 50,
+    "machine": "peer-1",
+    "to": 1700000000
+  }
+}

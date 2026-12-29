@@ -1,0 +1,189 @@
+{
+  "blocker_kind": {
+    "in_the_way": "in_the_way",
+    "name_taken": "name_taken",
+    "pull_pending": "pull_pending",
+    "staged": "staged",
+    "unchanged": "unchanged",
+    "unsupported": "unsupported"
+  },
+  "compare_query": {
+    "from": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "item": "skill:deploy",
+    "to": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607"
+  },
+  "comparison": {
+    "after": null,
+    "before": "skill:ship",
+    "diff": "@@ -1 +0,0 @@\n-Ship it.\n",
+    "too_large": [
+      "model.bin"
+    ]
+  },
+  "deleted_item": [
+    {
+      "deleted": {
+        "at": 1760000000,
+        "author": "sk1ll",
+        "change": "deleted",
+        "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+        "email": "sk1ll@laptop",
+        "item": "skill:deploy",
+        "machine": {
+          "name": "laptop",
+          "source": "author"
+        },
+        "matched_by": "id",
+        "merge": false,
+        "previous": null,
+        "subject": "commit deploy from laptop",
+        "type": "personal"
+      },
+      "id": "01J0DEPLOY",
+      "in_draft": false,
+      "item": "skill:deploy",
+      "key": "01J0DEPLOY",
+      "last_commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+      "type": "personal"
+    },
+    {
+      "deleted": null,
+      "id": null,
+      "in_draft": true,
+      "item": "skill:deploy",
+      "key": "01J0DEPLOY",
+      "last_commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+      "type": "personal"
+    }
+  ],
+  "history_query": {
+    "after": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "item": "skill:deploy",
+    "limit": 50
+  },
+  "item_history": [
+    {
+      "ambiguous": false,
+      "draft": true,
+      "exists": true,
+      "id": "01J0DEPLOY",
+      "item": "skill:deploy",
+      "key": "01J0DEPLOY",
+      "next": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+      "revisions": [
+        {
+          "at": 1760000000,
+          "author": "sk1ll",
+          "change": "renamed",
+          "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+          "email": "sk1ll@laptop",
+          "item": "skill:deploy",
+          "machine": {
+            "name": "laptop",
+            "source": "author"
+          },
+          "matched_by": "id",
+          "merge": false,
+          "previous": "skill:ship",
+          "subject": "commit deploy from laptop",
+          "type": "personal"
+        },
+        {
+          "at": 1760000000,
+          "author": "sk1ll",
+          "change": "modified",
+          "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+          "email": "sk1ll@laptop",
+          "item": "skill:deploy",
+          "machine": null,
+          "matched_by": "path",
+          "merge": true,
+          "previous": null,
+          "subject": "commit deploy from laptop",
+          "type": "personal"
+        }
+      ],
+      "total": 9,
+      "type": "personal"
+    },
+    {
+      "ambiguous": true,
+      "draft": false,
+      "exists": false,
+      "id": null,
+      "item": "rule:style",
+      "key": "path:instructions/style",
+      "next": null,
+      "revisions": [],
+      "total": 0,
+      "type": "rule"
+    }
+  ],
+  "machine_source": {
+    "author": "author",
+    "message": "message"
+  },
+  "matched_by": {
+    "id": "id",
+    "path": "path"
+  },
+  "restore_preview": {
+    "added": [
+      "SKILL.md"
+    ],
+    "blockers": [
+      {
+        "kind": "name_taken",
+        "message": "The name `deploy-again` is taken. Give it another"
+      }
+    ],
+    "changed": [
+      "run.sh"
+    ],
+    "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "deleted": true,
+    "diff": "@@ -0,0 +1 @@\n+Ship it.\n",
+    "fingerprint": "sha256:1f2e",
+    "id": "01J0DEPLOY",
+    "import_entry": false,
+    "item": "skill:deploy-again",
+    "removed": [
+      "old.md"
+    ],
+    "replaces_draft": true,
+    "too_large": [
+      "model.bin"
+    ],
+    "type": "personal",
+    "was": "skill:deploy"
+  },
+  "restore_revision": {
+    "as": "deploy-again",
+    "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "item": "01J0DEPLOY"
+  },
+  "restore_revision_request": {
+    "as": "deploy-again",
+    "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "fingerprint": "sha256:1f2e",
+    "item": "01J0DEPLOY",
+    "replace_draft": true
+  },
+  "restored_revision": {
+    "commit": "9f3c2a17d4e1b8a05c6d7e8f90a1b2c3d4e5f607",
+    "id": "01J0DEPLOY",
+    "item": "skill:deploy-again",
+    "left": [
+      "SKILL.md"
+    ],
+    "recovered": [
+      "r-1"
+    ]
+  },
+  "revision_change": {
+    "added": "added",
+    "deleted": "deleted",
+    "modified": "modified",
+    "renamed": "renamed"
+  }
+}

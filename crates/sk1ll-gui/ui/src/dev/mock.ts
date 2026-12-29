@@ -2,7 +2,12 @@
 // the UI flow tests (`src/flows`), which drive the real App against it.
 import { mockIPC } from '@tauri-apps/api/mocks';
 import type * as T from '../types';
+import { assignmentHistoryMock } from './assignmentHistoryMock';
+import { historyMock } from './historyMock';
 import { cellState, harnessOf, own, uniformHarness } from '../model';
+import { activityMock } from './activityMock';
+import { portableMock } from './portableMock';
+import { recoveryAnswer, recoveryScenario, type RecoveryMock } from './recoveryMock';
 
 export interface MockOptions {
   // Multiplies every simulated Daemon latency; tests pass 0.
@@ -155,7 +160,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   }
   function assignmentChanged(id: string) {
     assignments[id].revision++;
-    if (id === 'here') status.assignment_revision = assignments[id].revision;
+    if (id === 'here') { status.assignment_revision = assignments[id].revision; assignmentHistory.record(); }
     const machine = members().find(m => m.id === id);
     if (machine?.connected) syncPlacements(machine);
   }
@@ -389,6 +394,15 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     }
     return { item, tags };
   };
+  const history = historyMock({ content, items, draft, drafts: () => local.drafts, diffs, now, repo: status.repo ?? '', read: item => fileText(item, mainFile(item)), blocked: () => !!status.stopped,
+    write: (item, text) => { editedFiles.set(JSON.stringify([item, mainFile(item)]), { text, fingerprint: `file-${++fileRevision}` }); } });
+  const activity = activityMock({ empty, alone, machine: peers.machine, now });
+  const assignmentHistory = assignmentHistoryMock({ current: assignments.here, items, active: () => local.harnesses.map(h => h.name), now, seeded: !empty && !alone,
+    changed: () => assignmentChanged('here') });
+  const portable = portableMock({ harnesses: setupHarnesses, here: assignments.here, path: machineConfig,
+    notifications: () => notificationsEnabled, setNotifications: on => { notificationsEnabled = on; } });
+  const recoveryState: RecoveryMock = { recovered, draft, operations: {}, sizes: {} };
+  if (scenario === 'recovery') recoveryScenario(recoveryState);
   const latency = options.latency ?? 1;
   // Answers are copies, as if they crossed the wire: later changes to the mock's state don't reach what the App holds.
   // As the Daemon: only a Harness that isn't synced into yet takes another's Assignment with its change.
@@ -859,6 +873,19 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const { ids } = a.request as T.DiscardRecoveredRequest;
         for (let i = recovered.length - 1; i >= 0; i--) if (ids.includes(recovered[i].id!)) recovered.splice(i, 1);
         return delay({ left: [] } satisfies T.DiscardRecoveredResult, 500);
+      }
+      case 'item_history': case 'deleted_items': case 'compare_revisions': case 'preview_restore_revision': case 'restore_revision': return delay(history(cmd, a));
+      case 'activity': return delay(activity(a.query as T.ActivityQuery));
+      case 'assignment_history': case 'assignment_change': case 'compare_assignments': case 'named_assignments': case 'save_named_assignment':
+      case 'rename_named_assignment': case 'delete_named_assignment': case 'preview_assignment_restore': case 'restore_assignment':
+        return assignmentHistory.answer(cmd, a)!.then(answer => delay(answer));
+      case 'export_config': case 'save_config_file': case 'open_config_file': case 'preview_restore_config': case 'restore_config': {
+        const answer = portable(cmd, a);
+        return 'refused' in answer ? Promise.reject(answer.refused) : delay(answer.value);
+      }
+      case 'recovery': case 'preview_recovery_restore': case 'restore_recovered': case 'preview_recovery_discard': case 'discard_reviewed': case 'export_recovered': {
+        const answer = recoveryAnswer(cmd, a, recoveryState) as { reject?: unknown };
+        return answer.reject ? Promise.reject(answer.reject) : delay(answer, 150);
       }
       default: return Promise.reject({ message: `Unhandled mock command: ${cmd}` });
     }

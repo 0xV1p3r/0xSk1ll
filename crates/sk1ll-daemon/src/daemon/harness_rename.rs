@@ -20,11 +20,13 @@ impl Daemon {
             d.refresh_assignment()?;
             let base = d.applied();
             let config = &d.cfg.machine_config;
+            let (from, to) = (request.from.clone(), request.to.clone());
             let intent = RenameIntent::prepare(&d.cfg.state_dir, config, d.repo_root(), request, &base.assignment)?;
             intent.apply(config, d.store.file())?;
             // The revision after `base`, recorded by a compare-and-swap
             // against the file as the rename left it.
-            let snap = d.store.settle_after(Some(&base))?;
+            let snap = d.store.settle_after(&base, Some(&intent.request))?;
+            d.record_harness_rename(&from, &to, (snap.revision > base.revision).then_some(snap.revision));
             let (revision, assignment) = (snap.revision, snap.assignment.clone());
             let errors = d.install_assignment(eng, (revision > base.revision).then_some(snap));
             let update = AssignmentUpdate { revision, assignment, errors };

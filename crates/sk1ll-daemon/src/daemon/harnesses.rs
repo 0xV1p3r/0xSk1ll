@@ -10,9 +10,9 @@ use std::sync::Arc;
 
 use crate::error::{Error, Result};
 use crate::local_api::{
-    AdoptCandidatesRequest, AdoptedCandidate, CandidateOutcome, CandidateSelection, Event, HarnessApplied,
-    HarnessCandidate, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings, HarnessTakenOut,
-    HarnessView, InstanceRequest, InstanceSuggestion, PlacementView,
+    AdoptCandidatesRequest, AdoptedCandidate, AssignmentOrigin, CandidateOutcome, CandidateSelection, Event,
+    HarnessApplied, HarnessCandidate, HarnessChangeRequest, HarnessChoice, HarnessPreview, HarnessSettings,
+    HarnessTakenOut, HarnessView, InstanceRequest, InstanceSuggestion, PlacementView,
 };
 
 impl Daemon {
@@ -50,6 +50,7 @@ impl Daemon {
             return Err(Error::NotFound(format!("no Harness `{name}`")));
         }
         MachineConfig::set_enabled(&self.cfg.machine_config, name, enabled, self.repo_root())?;
+        self.note_harnesses();
         self.setup_harnesses()
     }
 
@@ -138,6 +139,7 @@ impl Daemon {
             };
             adopted.push(AdoptedCandidate { candidate, outcome });
         }
+        self.note_harnesses();
         // Kept, but no longer offered: added meanwhile, say, or its directory is gone.
         for (k, candidate) in reviewed {
             let reason = format!("{} at {} is no longer offered; review it again", k.var, k.home);
@@ -339,7 +341,7 @@ impl Daemon {
             })
             .await?;
         let write = crate::store::AssignmentWrite::Harness { harness: name.clone(), enabled: false };
-        let mut errors = self.write_assignment(write).await?.errors;
+        let mut errors = self.write_assignment(write, AssignmentOrigin::Local).await?.errors;
         // From here on the Assignment is changed: every outcome says so.
         self.blocking(move |d, eng| {
             if let Err(e) = d.reconcile(eng).map(|failed| errors.extend(failed)) {

@@ -1,0 +1,195 @@
+{
+  "destination": {
+    "committed": "committed",
+    "draft": "draft",
+    "harness": "harness",
+    "vacant": "vacant"
+  },
+  "discard_plan": {
+    "entries": [
+      {
+        "fingerprint": "ab12",
+        "harness": "claude",
+        "id": "1760000000000-claude-notes",
+        "item": "skill:notes",
+        "only_copy": true,
+        "refused": "pull pending",
+        "state": "changed",
+        "usage": {
+          "bytes": 12288,
+          "shared": 4096,
+          "unknown": 1
+        }
+      }
+    ],
+    "only_copies": 1,
+    "usage": {
+      "bytes": 12288,
+      "shared": 4096,
+      "unknown": 1
+    }
+  },
+  "discard_reviewed": {
+    "entries": [
+      {
+        "fingerprint": "ab12",
+        "id": "x"
+      }
+    ],
+    "only_copies": true
+  },
+  "discarded": [
+    {
+      "error": "it was written to",
+      "id": "x"
+    }
+  ],
+  "export_recovered": {
+    "dest": "/home/dev/recovered",
+    "select": {
+      "all": false,
+      "ids": [
+        "x"
+      ]
+    }
+  },
+  "reason": {
+    "adopt": "adopt",
+    "forced_sync": "forced_sync",
+    "item_restore": "item_restore",
+    "pull": "pull",
+    "restore": "restore",
+    "sync": "sync",
+    "unknown": "unknown"
+  },
+  "recovery_export": {
+    "dest": "/home/dev/recovered",
+    "entries": [
+      {
+        "displaced_at": 1760000000,
+        "harness": "claude",
+        "id": "1760000000000-claude-notes",
+        "item": "skill:notes",
+        "item_id": "01J0NOTES",
+        "kind": "skill",
+        "left_out": [
+          "1760000000000-claude-notes/notes/socket"
+        ],
+        "operation": "01K7OPERATION",
+        "original_path": "~/.claude/skills/notes",
+        "path": "1760000000000-claude-notes/notes",
+        "reason": "sync",
+        "state": "changed"
+      }
+    ]
+  },
+  "recovery_groups": {
+    "groups": [
+      {
+        "at": 1760000000,
+        "entries": [
+          {
+            "adoptable": true,
+            "changed": true,
+            "dest": "/home/dev/.codex/skills/code-review",
+            "displaced_at": 1760000000,
+            "harness": "codex",
+            "id": "1760000000000-claude-notes",
+            "item": "skill:code-review",
+            "item_id": "01J0NOTES",
+            "items": [
+              "skill:code-review"
+            ],
+            "kind": "displaced",
+            "name": "code-review",
+            "path": "/home/dev/.claude/skills/.sk1ll-tmp/displaced/1760000000000-claude-notes/content",
+            "reason": "SKILL.md was edited in the Harness after the last sync.",
+            "source": "harness",
+            "state": "changed",
+            "usage": {
+              "bytes": 12288,
+              "shared": 4096,
+              "unknown": 1
+            }
+          }
+        ],
+        "harnesses": [
+          "claude"
+        ],
+        "hidden": 1,
+        "id": "01K7OPERATION",
+        "items": [
+          "skill:notes"
+        ],
+        "reason": "sync",
+        "usage": {
+          "bytes": 12288,
+          "shared": 4096,
+          "unknown": 1
+        }
+      }
+    ],
+    "total": 2,
+    "total_usage": {
+      "bytes": 12288,
+      "shared": 4096,
+      "unknown": 1
+    },
+    "unreadable": 1,
+    "usage": {
+      "bytes": 12288,
+      "shared": 4096,
+      "unknown": 1
+    }
+  },
+  "recovery_query": {
+    "fresh": false,
+    "item": "skill:notes",
+    "needs_user": true,
+    "reason": "pull",
+    "since": 1760000000,
+    "sizes": true,
+    "until": 1760086400
+  },
+  "recovery_selection": {
+    "all": false,
+    "groups": [
+      "01K7OPERATION"
+    ],
+    "ids": [
+      "1760000000000-claude-notes"
+    ]
+  },
+  "restore_plan": {
+    "entries": [
+      {
+        "changed_since": true,
+        "harness": "claude",
+        "holds": "draft",
+        "id": "1760000000000-claude-notes",
+        "item": "skill:notes",
+        "refused": "skill:notes has Draft changes",
+        "same_place": [
+          "1760000000001-codex-notes"
+        ],
+        "target": "/home/dev/skills/personal/notes"
+      }
+    ],
+    "fingerprint": "ab12"
+  },
+  "restore_recovered": {
+    "fingerprint": "ab12",
+    "ids": [
+      "x"
+    ]
+  },
+  "restored": [
+    {
+      "error": "skill:notes has Draft changes",
+      "id": "1760000000000-claude-notes",
+      "item": "skill:notes",
+      "kept": true,
+      "target": "/home/dev/skills/personal/notes"
+    }
+  ]
+}

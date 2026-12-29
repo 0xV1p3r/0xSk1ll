@@ -85,12 +85,23 @@ mod unix {
         holder: PathBuf,
         /// Where replacements are staged.
         stage: PathBuf,
+        /// What it replaces is an edit the user chose to overwrite (an item
+        /// restore), not one a pull found in its way.
+        overwrites: bool,
     }
 
     impl Worktree {
         /// Pins the worktree at `root`. Its git directory `git_dir` must be
         /// on the same file system: pull links and renames between them.
         pub(in super::super) fn open(root: &Path, git_dir: &Path) -> Result<Self> {
+            let tree = Self::look(root, git_dir)?;
+            recovery::reindex(&tree.holder)?;
+            Ok(tree)
+        }
+
+        /// [`open`](Self::open) for a preview, which only [reads](Self::read):
+        /// it doesn't list recovery entries the index lost again.
+        pub(in super::super) fn look(root: &Path, git_dir: &Path) -> Result<Self> {
             let root = root.canonicalize().at(root)?;
             let holder = git_dir.canonicalize().at(git_dir)?;
             if fs::metadata(&root).at(&root)?.dev() != fs::metadata(&holder).at(&holder)?.dev() {
@@ -100,9 +111,42 @@ mod unix {
                     root.display()
                 )));
             }
-            recovery::reindex(&holder)?;
             let stage = holder.join("sk1ll-pull-stage");
-            Ok(Self { dir: Directory::open(&root, false).at(&root)?, root, holder, stage })
+            Ok(Self { dir: Directory::open(&root, false).at(&root)?, root, holder, stage, overwrites: false })
+        }
+
+        /// [`open`](Self::open) for restoring an item: with a staging
+        /// directory of its own, so neither ever stops the other.
+        pub(in super::super) fn for_item(root: &Path, git_dir: &Path) -> Result<Self> {
+            let mut tree = Self::open(root, git_dir)?;
+            tree.stage = tree.holder.join("sk1ll-item-stage");
+            tree.overwrites = true;
+            Ok(tree)
+        }
+
+        /// Only to [`read`](Self::read): it changes nothing, not even the
+        /// recovery index.
+        pub(in super::super) fn peek(root: &Path, git_dir: &Path) -> Result<Self> {
+            let root = root.canonicalize().at(root)?;
+            let dir = Directory::open(&root, false).at(&root)?;
+            Ok(Self { dir, root, holder: git_dir.into(), stage: git_dir.join("unused"), overwrites: false })
+        }
+
+        /// Calls off an operation that was prepared and never applied.
+        pub(in super::super) fn cancel(&self, i: usize, operation: &Operation) -> Result<()> {
+            if let Operation::Remove { recovery } | Operation::Replace { recovery, .. } = operation {
+                SetAside::resume(&self.holder, recovery)?.abandon();
+            }
+            remove_file(&self.slot(i))
+        }
+
+        /// Removes the staged files of a restore that stopped before any of
+        /// them could go in.
+        pub(in super::super) fn clear_slots(&self) -> Result<()> {
+            match fs::remove_dir_all(&self.stage) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e).at(&self.stage),
+                _ => Ok(()),
+            }
         }
 
         pub(in super::super) fn read(&self, path: &Path) -> Result<Node> {
@@ -248,6 +292,7 @@ mod unix {
                     held
                 }
             };
+            let completed = if self.overwrites { completed.chosen() } else { completed };
             Ok(Some(Outcome::Done(completed.finish()?)))
         }
 
@@ -609,7 +654,22 @@ mod other {
         pub(in super::super) fn open(_: &Path, _: &Path) -> Result<Self> {
             Err(Error::Invalid("pull can only change files on Unix".into()))
         }
+        pub(in super::super) fn look(root: &Path, git_dir: &Path) -> Result<Self> {
+            Self::open(root, git_dir)
+        }
         pub(in super::super) fn read(&self, _: &Path) -> Result<Node> {
+            unreachable!()
+        }
+        pub(in super::super) fn for_item(root: &Path, git_dir: &Path) -> Result<Self> {
+            Self::open(root, git_dir)
+        }
+        pub(in super::super) fn peek(root: &Path, git_dir: &Path) -> Result<Self> {
+            Self::open(root, git_dir)
+        }
+        pub(in super::super) fn cancel(&self, _: usize, _: &Operation) -> Result<()> {
+            unreachable!()
+        }
+        pub(in super::super) fn clear_slots(&self) -> Result<()> {
             unreachable!()
         }
         pub(in super::super) fn preflight(&self, _: &[Change]) -> Result<()> {

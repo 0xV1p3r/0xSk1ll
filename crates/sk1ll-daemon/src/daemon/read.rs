@@ -202,7 +202,7 @@ impl Daemon {
             draft: self.draft(),
             items: Daemon::items(root),
             conflicts,
-            recovered: recovered.map(|entries| entries.into_iter().map(recovered_view).collect()),
+            recovered,
         })
     }
 

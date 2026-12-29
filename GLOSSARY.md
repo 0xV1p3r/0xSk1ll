@@ -27,6 +27,14 @@ _Avoid_: UUID, key
 A label the user gives a Skill, Import or Rule to find it in the Library. Tags are kept by Item ID in `tags.toml`, not in the item, and are part of the Draft like any other file.
 _Avoid_: Label, category
 
+**Item history**:
+The commits that changed one item, found by its Item ID through renames, merges and a fork, and by path in commits older than the ID. It is read from Git, and sk1ll adds nothing to commits for it.
+_Avoid_: Version history, log
+
+**Revision**:
+An item as one commit of its history has it. **Restoring a revision** puts it into the Draft with the same Item ID and makes no commit (`sk1ll history restore`, **Restore into Draft** in the GUI). Plain **Restore** discards the Draft instead.
+_Avoid_: Version (a release of sk1ll, or any copy of an item)
+
 **Finding**:
 One problem `sk1ll lint` or the Library reports in a Skill or Rule: an error, or a warning. It is **uncertain** when the text may mean something else, such as a path that is only an example.
 _Avoid_: Diagnostic, issue
@@ -48,6 +56,18 @@ _Avoid_: Target
 **Assignment**:
 Which skills and rules are enabled in which harness on a machine. Each Machine holds its own; it is not part of the repo, so it has no draft. Another Machine shows a copy of it, and may change it only where this one allows that.
 _Avoid_: Profile, selection, enablement
+
+**Configuration file**:
+A Machine's Harness settings, Assignment, notification setting and app preferences in one file, made by an **export** and read back by a **restore**, on the same Machine or another. It has no credentials and nothing of the Machine's identity, links or Backup.
+_Avoid_: Backup, profile, snapshot; `machine.toml` (the file sk1ll reads its settings from)
+
+**Assignment history**:
+The recorded changes of this Machine's Assignment, each with its revision, time, origin and the Assignment before and after it. **Undo** takes back one of them; going back to a whole earlier Assignment is to **restore** it. Local to the Machine and bounded.
+_Avoid_: Log, audit trail
+
+**Assignment snapshot**:
+An Assignment the user kept under a name. It stays until they delete it, also when the history has dropped the revision it came from.
+_Avoid_: Snapshot alone (the daemon's published view), profile, preset
 
 **Backup**:
 The Git remote the user chose for the repo's history, reached with their own Git credentials. Optional, and independent of linked Machines.
@@ -106,6 +126,14 @@ _Avoid_: Import (reserved for external git sources), take in
 **Recovery**:
 Where sk1ll sets aside content it moves out of a harness, out of the way of a Pull or out of the draft on Restore, so nobody's edit is lost. Each entry comes from a Harness or from the skills repo (a Pull or a Restore), and is unchanged, changed (it holds something only the user can decide on) or overwritten (an edit the user chose to replace, by a forced sync or a Restore). An unchanged entry is pruned after a grace period; the others stay until Adopted or discarded. The GUI calls it **Recovered content**, and discarding an entry **Delete copy**.
 _Avoid_: Displaced, backup (reserved for the Git remote), trash
+
+**Activity**:
+What happened on this Machine: commits made and received, and changes to the Assignment, Imports, harnesses, links, backup and recovery. The engine keeps it in a log that never leaves the Machine and holds names, not content.
+_Avoid_: History (the repo's commits), audit log (it is bounded and can miss entries)
+
+**Recovery group**:
+The entries in Recovery that one operation set aside, such as one Restore or one Pull, with the operation's reason ([ADR 0016](docs/adr/0016-recovery-operations.md)). An entry from before sk1ll recorded operations is a group of its own.
+_Avoid_: Batch, operation (for the entries)
 
 **Daemon**:
 The background process on each machine that keeps its harnesses matching its draft and assignment, connects to linked Machines and makes automatic backups. Its endpoint for the CLI and the GUI is the **local API**.

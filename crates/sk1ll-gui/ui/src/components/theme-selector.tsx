@@ -37,6 +37,8 @@ export function setMode(mode: Mode) {
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 
+export const currentMode = stored;
+
 export function ThemeSelector() {
   const mode = useSyncExternalStore(subscribe, stored);
   useEffect(() => {

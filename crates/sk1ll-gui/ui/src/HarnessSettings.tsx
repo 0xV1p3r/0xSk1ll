@@ -235,7 +235,7 @@ export function ChangeDialog({ change, preset = false, copyFrom, onClose, onBack
 
 const kindLabel: Record<PlacementView['kind'], string> = { create: 'Add', update: 'Update', remove: 'Remove', conflict: 'Edited by hand' };
 
-function Placements({ rows, placed = false }: { rows: PlacementView[]; placed?: boolean }) {
+export function Placements({ rows, placed = false }: { rows: PlacementView[]; placed?: boolean }) {
   return <ul className="mt-2 flex flex-col gap-1.5">{rows.map(p => <li key={`${p.kind}:${p.dest}`} className="flex flex-wrap items-baseline gap-x-2 text-sm">
     <Badge variant={p.kind === 'conflict' ? 'outline' : 'secondary'}>{placed && p.kind === 'remove' ? 'Placed' : kindLabel[p.kind]}</Badge>
     <span>{p.item === 'instructions' ? `Instructions${p.name ? ` (${p.name})` : ''}` : `${p.item === 'skill' ? 'Skill' : 'Rule'} ${p.name}`}</span>

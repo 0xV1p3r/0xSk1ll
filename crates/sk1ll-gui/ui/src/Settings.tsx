@@ -10,6 +10,7 @@ import { BackupPanel } from './Backup';
 import { toast } from './toast';
 import { InstructionsDialog } from './SyncDialogs';
 import { HarnessPanel, Path } from './HarnessSettings';
+import { ConfigurationPanel } from './Portable';
 import { api } from './api';
 import { useMutation, useResource } from './hooks';
 import { Action, Details, ErrorNotice, Loading, Panel, PanelToolbar, SectionTitle } from './shared';
@@ -71,6 +72,8 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
     <Panel label="App updates"><PanelToolbar><SectionTitle>App updates</SectionTitle></PanelToolbar>
       <div className="p-3.5"><AppUpdateSettings canLeave={canLeave} /></div>
     </Panel>
+    <ConfigurationPanel preferredEditor={preferred ?? editorData.data?.preferred_editor} editors={editorData.data?.editors}
+      changed={() => { setPreferred(undefined); changed(); }} />
     <Panel label="Diagnostics"><PanelToolbar><SectionTitle>Diagnostics</SectionTitle>
       <div className="ml-auto"><Action label="Copy diagnostics" doneLabel="Copied" action={() => navigator.clipboard.writeText(
         [...diagnostics, ...(status.last_error ? [['Last error', status.last_error]] : [])].map(([label, value]) => `${label}: ${value}`).join('\n')

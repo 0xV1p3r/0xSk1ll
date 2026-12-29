@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use super::super::{quote_path, unquote_path};
 use super::{Change, Entry, Pull};
 use crate::git::path_bytes;
+use crate::recovery::Mark;
 use crate::{Error, IoExt, Result};
 
 /// The journal's file name in the worktree's git directory.
@@ -45,6 +46,10 @@ pub(super) struct Journal {
     pub(super) target: String,
     pub(super) changes: Vec<Change>,
     pub(super) operations: BTreeMap<usize, Operation>,
+    /// The recovery operation of the pull: whichever process finishes it,
+    /// what it replaces is one group. `None` for a journal an older version
+    /// wrote.
+    pub(super) recovery: Option<Mark>,
 }
 
 /// [`Journal`] as stored. Paths are git-quoted, so any bytes round-trip.
@@ -55,6 +60,8 @@ struct Stored {
     target: String,
     changes: Vec<StoredChange>,
     operations: BTreeMap<usize, Operation>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::recovery::lenient_mark")]
+    recovery: Option<Mark>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,8 +103,8 @@ impl Journal {
                 Ok(Change { path: crate::git::path_from_bytes(&raw), old: c.old, new: c.new })
             })
             .collect::<Result<_>>()?;
-        let Stored { branch, old, target, operations, .. } = stored;
-        Ok(Some(Self { branch, old, target, changes, operations }))
+        let Stored { branch, old, target, operations, recovery, .. } = stored;
+        Ok(Some(Self { branch, old, target, changes, operations, recovery }))
     }
 
     /// Anchors the target, then writes the journal where none is: another
@@ -126,6 +133,7 @@ impl Journal {
             old: self.old.clone(),
             target: self.target.clone(),
             operations: self.operations.clone(),
+            recovery: self.recovery.clone(),
             changes: self
                 .changes
                 .iter()

@@ -228,6 +228,11 @@ fn new_rename_and_delete_personal_items() {
     let count = run(&repo, &["recover", "list"]).unwrap().lines().count();
     let prompt = decline_on_a_terminal(command(&repo, &["recover", "discard", "--all"]));
     assert!(prompt.contains("kept when you restored it") && prompt.contains("for good?"), "{prompt}");
+    // Of a group with edits that are nowhere else, only when the word is spelled out.
+    let groups = run(&repo, &["recover", "list", "--reason", "restore"]).unwrap();
+    let group = groups.split_whitespace().next().unwrap();
+    let prompt = decline_on_a_terminal(command(&repo, &["recover", "discard", "--group", group]));
+    assert!(prompt.contains("exists nowhere else") && prompt.contains("Type `delete`"), "{prompt}");
     assert_eq!(run(&repo, &["recover", "list"]).unwrap().lines().count(), count, "declined");
     let discarded = run(&repo, &["recover", "discard", "--all", "--yes"]).unwrap();
     assert!(discarded.contains(&format!("discarded {count} entr")), "{discarded}");

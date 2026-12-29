@@ -181,6 +181,11 @@ impl Config {
         self.state.with_file_name("assignment-revision.json")
     }
 
+    /// The Assignment's history and named snapshots, next to the state file.
+    pub fn assignment_history_path(&self) -> PathBuf {
+        self.state.with_file_name("assignment-history.json")
+    }
+
     /// This Machine's identity towards others, next to the state file.
     pub fn identity_path(&self) -> PathBuf {
         self.state.with_file_name("machine-identity.json")
@@ -227,6 +232,24 @@ impl Config {
         self.state.with_extension("notifications.json")
     }
 
+    /// What happened on this Machine, next to the state file
+    /// ([`crate::activity`]).
+    pub fn activity_path(&self) -> PathBuf {
+        self.state.with_extension("activity.jsonl")
+    }
+
+    /// `machine.toml` as it was before the last configuration restore, next
+    /// to the state file.
+    pub fn config_copy(&self) -> PathBuf {
+        self.state.with_file_name("machine-before-restore.toml")
+    }
+
+    /// The same of a restore that isn't done: one is there only while it runs,
+    /// or after it stopped half-way.
+    pub fn pending_config_copy(&self) -> PathBuf {
+        self.state.with_file_name("machine-before-restore.pending.toml")
+    }
+
     /// Every file an engine for this Machine may write, outside the repo,
     /// the harness directories (which have locks of their own) and
     /// [`Config::state_dir`]: what the machine lock covers
@@ -239,7 +262,11 @@ impl Config {
             self.machine_config.clone(),
             self.assignment.clone(),
             self.assignment_revision_path(),
+            self.assignment_history_path(),
             self.notifications_path(),
+            self.activity_path(),
+            self.config_copy(),
+            self.pending_config_copy(),
             self.identity_path(),
             self.peers_path(),
             self.socket_note_path(),

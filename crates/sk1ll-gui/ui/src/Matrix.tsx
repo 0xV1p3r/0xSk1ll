@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Info, LoaderCircle, Lock, MoreHorizontal, RotateCcw } from 'lucide-react';
+import { ChevronDown, ChevronRight, History, Info, LoaderCircle, Lock, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Switch } from '@base-ui/react/switch';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -9,6 +9,7 @@ import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGro
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { AssignmentHistory } from './AssignmentHistory';
 import { CopyAssignment } from './CopyAssignment';
 import { api } from './api';
 import { ago, cellState, harnessOf, itemStateLabel, mergeAssignments, own, plural, searchScore, splitItem, terms } from './model';
@@ -122,6 +123,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
   const { data, error, loading, refresh, accept } = useMatrix(revision, latestStatus);
   const { pending, write, assignment } = useAssignmentWrites({ assignments: data?.assignments, accept, refresh });
   const [copyTarget, setCopyTarget] = useState<{ machine: string; harness: string }>();
+  const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => {
     if (!target || visited.current === target || !destination.current) return;
     visited.current = target;
@@ -266,6 +268,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
         .map(harness => ({ machine: machine.key, harness, label: `${machine.name} / ${harness}`, assignment: harnessOf(assignment(machine.key), harness),
           note: machine.local || machine.connected ? undefined : `As ${machine.name} last reported it, ${ago(machine.lastContact).toLowerCase()}.` })))}
       items={data.items} close={() => setCopyTarget(undefined)} copy={from => { setCopyTarget(undefined); void copy(copyTarget, from); }} />}
+    {historyOpen && <AssignmentHistory revision={revision} linked={linked} changed={() => void refresh()} close={() => setHistoryOpen(false)} />}
 
     <PanelToolbar>
       <Input aria-label="Search items" placeholder={terms.search} value={search} onChange={event => setSearch(event.target.value)} className="h-8 w-52" />
@@ -283,6 +286,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
             return checked ? [...current, machine.key] : current.filter(id => id !== machine.key);
           })}>{machine.name}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup></DropdownMenuContent>
       </DropdownMenu>}
+      <Button variant="outline" className="bg-card" onClick={() => setHistoryOpen(true)}><History data-icon="inline-start" />History</Button>
       {/* A fixed slot: saving must not wrap the toolbar and move the table. */}
       <span role="status" className="inline-flex size-4 shrink-0">{saving.length > 0 && <><LoaderCircle aria-hidden className="size-4 animate-spin" /><span className="sr-only">Saving Assignment for {saving.join(', ')}…</span></>}</span>
       <div className="ml-auto flex flex-wrap items-center gap-3 text-xs text-muted-foreground">

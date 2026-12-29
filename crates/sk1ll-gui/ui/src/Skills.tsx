@@ -18,6 +18,7 @@ import { FilterBar, MatchRow, harnessesOf, isFiltered, noFilters, typeLabels, us
 import { FindingsBadge, ItemFindings, RepoFindings, findingsLabel } from './Diagnostics';
 import { RowTags, TagEditor } from './Tags';
 import { Usage } from './Usage';
+import { DeletedItems, HistoryView } from './ItemHistory';
 import { SkillFile, canLeaveFile, type FileEditState, type FileLinks, type FileTarget } from './SkillFile';
 import { unifiedDiff } from './textDiff';
 import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, PeersView, StatusView } from './types';
@@ -195,7 +196,8 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         {contents.searching && <LoaderCircle aria-hidden className="pointer-events-none absolute top-1/2 right-7 size-3.5 w-3.5! -translate-y-1/2 animate-spin text-muted-foreground" />}
         <span role="status" className="sr-only">{contents.searching ? 'Searching file contents' : search.trim() ? `${plural(visible.length, 'item')} found` : ''}</span></Field>
       <FilterBar filters={filters} change={changeFilters} tags={tags} harnesses={harnesses} withDiagnostics={entries.filter(value => findingsOf(value).length > 0).length} clear={() => clear(false)} />
-      <DropdownMenu><DropdownMenuTrigger render={<Button className="ml-auto" />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu>
+      <div className="ml-auto flex flex-wrap gap-2"><DeletedItems revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
+      <DropdownMenu><DropdownMenuTrigger render={<Button />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu></div>
     </PanelToolbar>
     {contents.error && <LibraryNote retry={contents.retry}>Could not search file contents: {contents.error} Names, descriptions and tags are still searched.</LibraryNote>}
     {contents.results?.truncated && <LibraryNote>The search stopped at its limit, so some file contents may be missing. Search for something more specific.</LibraryNote>}
@@ -347,6 +349,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
   const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
   const [comparing, setComparing] = useState(false);
+  const [inHistory, setInHistory] = useState(false);
   const [selectedPath, setPath] = useState(initialPath);
   const [target, setTarget] = useState<FileTarget | undefined>(initialLine ? { line: initialLine } : undefined);
   const setSelectedPath = (path: string, line?: number | null) => { setPath(path); setTarget(line ? { line } : undefined); };
@@ -354,7 +357,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
   const openFile = (path: string, line: number | null) => {
     // Staying in the open file keeps its edits.
     if (path !== (selectedPath || (entry.type === 'rule' ? `${entry.name}.md` : 'SKILL.md')) && !canLeave()) return;
-    setComparing(false); setSelectedPath(path, line);
+    setComparing(false); setInHistory(false); setSelectedPath(path, line);
     requestAnimationFrame(() => {
       // The editor has put its cursor on the line.
       if (!files.current?.contains(document.activeElement)) files.current?.focus({ preventScroll: true });
@@ -493,7 +496,12 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
         <Button size="default" variant={comparing ? 'ghost' : 'secondary'} aria-pressed={!comparing} onClick={() => setComparing(false)}>Files</Button>
         <Button size="default" variant={comparing ? 'secondary' : 'ghost'} aria-pressed={comparing} onClick={() => setComparing(true)}>Compare variants</Button>
       </div>}
-      {comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
+      {entry.item && entry.type !== 'unmanaged' && <div className="flex flex-wrap items-center gap-1" role="group" aria-label="View">
+        <Button size="default" variant={inHistory ? 'ghost' : 'secondary'} aria-pressed={!inHistory} onClick={() => setInHistory(false)}>Files</Button>
+        <Button size="default" variant={inHistory ? 'secondary' : 'ghost'} aria-pressed={inHistory} onClick={() => { if (canLeave()) setInHistory(true); }}>History</Button>
+      </div>}
+      {inHistory && entry.item ? <HistoryView key={entry.id ?? entry.item} item={entry.id ?? entry.item} revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
+        : comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
         : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
     </div>
     <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent busy={rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>The new name takes effect in this Machine's Harnesses now.{!!peers.data?.peers.length && ' Linked Machines get it after you commit.'} It stays on or off where it is now.</DialogDescription></DialogHeader>

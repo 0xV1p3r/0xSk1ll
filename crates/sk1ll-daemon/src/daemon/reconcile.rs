@@ -269,8 +269,11 @@ impl Daemon {
         self.lock_repo(eng)?;
         let machine = MachineConfig::load(&self.cfg.machine_config)?;
         let harnesses = machine.harnesses();
+        self.note_harness_choices(machine.choices());
         let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict(format!("{} is not locked", root.display())))?;
         let mut outcome = ReconcileOutcome::default();
+        let stopped = repo.pending_pull_baseline().ok().flatten();
+        let head = if stopped.is_some() { plumbing::rev(&root, "HEAD")? } else { None };
         let finish = repo.finish_pull(lock);
         let pending = repo.pull_pending()?;
         let finished = match finish {
@@ -283,6 +286,9 @@ impl Daemon {
             }
             Ok(Some(_)) | Err(sk1ll_core::Error::Displaced { .. }) if !pending => {
                 tracing::info!("finished a pull that had stopped half-way");
+                if let Some(to) = &stopped {
+                    self.record_incoming(self.source_of(to).as_ref(), head.as_deref().or(Some(to)), to);
+                }
                 Some(PullState::Clear)
             }
             Err(e) => {
@@ -294,6 +300,19 @@ impl Daemon {
         let journal =
             if pending { Some(repo.pending_pull_baseline().ok().flatten().unwrap_or_default()) } else { None };
         let pull = self.pull_after_reconcile(&root, finished, journal);
+        // An item restore that stopped half-way is finished before anything
+        // reads the item: part of one is no version of it, so until that
+        // works nothing here changes the repo or goes into a Harness.
+        let mut whole = true;
+        if !pending {
+            match self.finish_item_restore(&repo, lock) {
+                Ok(()) => {}
+                Err(e) => {
+                    outcome.errors.push(format!("item restore: {e}"));
+                    whole = false;
+                }
+            }
+        }
         // A "keep mine" that stopped half-way becomes its saved report;
         // nothing of it is adopted. The report is read on every reconcile.
         if !pending && let Err(e) = repo.finish_keeping(lock) {
@@ -306,9 +325,11 @@ impl Daemon {
                 None
             }
         };
+        // What this run replaces in the Harnesses is one group in recovery.
+        let _operation = recovery::Operation::begin(recovery::Reason::Sync);
         // Sync waits for every item to have an Item ID; the report doesn't.
-        let mut ids_ready = true;
-        if !pending && reviewed.is_none() {
+        let mut ids_ready = whole;
+        if !pending && whole && reviewed.is_none() {
             sync::recover(Some(lock), &harnesses)?;
             Self::recover_imports(&root)?;
             // After the pull is finished: a pending pull's tree is partial, and
@@ -405,6 +426,7 @@ impl Daemon {
         // Machine's Conflict status) counts it, while
         // the Snapshot lists it with the rest of the recovery area only.
         let recovered = recovery::entries(&root)?;
+        self.note_recovery(&recovered);
         // An edit the user chose to overwrite is kept, but needs no one.
         for entry in recovered.iter().filter(|entry| entry.state.needs_user()) {
             let c = ConflictRef { item: entry.item.clone(), harness: entry.harness.clone() };
@@ -439,7 +461,7 @@ impl Daemon {
             draft: Ok(draft),
             items: Daemon::items(&root),
             conflicts: conflict_views,
-            recovered: Ok(recovered.into_iter().map(recovered_view).collect()),
+            recovered: Ok(recovered),
         }));
         // A refused push stands until `HEAD` moves on.
         let head = plumbing::rev(&root, "HEAD").ok().flatten();

@@ -5,6 +5,35 @@ All notable changes to 0xSk1ll are listed here. The format follows
 [Semantic Versioning](https://semver.org/). Before 1.0, a minor version could
 break compatibility.
 
+## [Unreleased]
+
+### Added
+
+- Item history. **History** in a Library item and `sk1ll history` list the
+  commits that changed a Skill, Import or Rule, across renames, and compare any
+  two of them or one with the Draft. **Restore into Draft** brings an old version
+  back, and **Deleted items** finds the ones that are gone. A restored item keeps
+  its Assignment and tags.
+- **Activity**, a new screen and `sk1ll activity`, lists what happened on this
+  Machine: commits made and received, Assignment, Import and Harness changes,
+  backups, links and Recovery. Filter it by Machine, item, action and date. The
+  log stays on this Machine and holds names, not content.
+- **Assignment history.** sk1ll records every change of this Machine's Assignment,
+  with when it was made and by whom. Compare any two points, undo one change or
+  restore an earlier Assignment, and keep Assignments under names. It is in
+  **History** on the Assignment screen and in `sk1ll assignments`. The history
+  starts with the first run after the upgrade.
+- Export this Machine's Harnesses, Assignment, notification setting and app
+  preferences to a file, and restore it here or on another Machine, in Settings or
+  with `sk1ll config export` and `sk1ll config restore`. You see every change, and
+  can map paths, before anything is applied. See
+  [Export and restore](docs/configuration.md#export-and-restore).
+- Recovered content is grouped by what set it aside. Under **Conflicts** in the
+  app, or with `sk1ll recover list --groups`, filter it by date, item or reason,
+  see what it takes on disk, and bring back, delete or export a group or a
+  selection. Each change is previewed first. `sk1ll recover export` copies
+  entries into a new directory and leaves them in recovery.
+
 ## [1.0.0] - 2026-12-28
 
 ### Upgrading

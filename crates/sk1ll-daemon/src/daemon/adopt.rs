@@ -8,13 +8,16 @@ use sk1ll_core::{ItemRef, MachineConfig, Repo};
 use sk1ll_proto::AssignmentUpdate;
 
 use crate::error::{Error, Result};
-use crate::local_api::{ConflictKind, ConflictTarget, DiscardRecoveredResult, Event, Undiscarded};
+use crate::local_api::{
+    ActivityAction, AssignmentOrigin, ConflictKind, ConflictTarget, DiscardRecoveredResult, Event, Undiscarded,
+};
 use crate::store::AssignmentWrite;
 
 impl Daemon {
     pub(crate) fn resolve_displaced(&self, eng: &mut Engine, id: &str, adopt: bool) -> Result<Option<PathBuf>> {
         self.require_repo()?;
         self.lock_repo(eng)?;
+        let entry = recovery::entry(self.repo_root(), id).ok();
         let result = if adopt {
             let root = self.repo_root();
             let lock = eng.lock.as_ref().ok_or_else(|| Error::Conflict(format!("{} is not locked", root.display())))?;
@@ -22,6 +25,10 @@ impl Daemon {
         } else {
             recovery::discard(&Repo::open_git_only(self.repo_root())?, id).map(|()| None)
         };
+        if result.is_ok() {
+            let action = if adopt { ActivityAction::RecoveryAdopted } else { ActivityAction::RecoveryDiscarded };
+            self.record(self.recovered(action, &entry));
+        }
         self.reconcile(eng)?;
         self.event(Event::Status);
         if adopt {
@@ -35,7 +42,13 @@ impl Daemon {
     pub(crate) fn discard_recovered(&self, eng: &mut Engine, ids: &[String]) -> Result<DiscardRecoveredResult> {
         self.require_repo()?;
         self.lock_repo(eng)?;
+        let entries = recovery::entries(self.repo_root())?;
         let left = recovery::discard_each(&Repo::open_git_only(self.repo_root())?, ids);
+        let gone = |id: &String| ids.contains(id) && !left.iter().any(|(left, _)| left == id);
+        let gone: Vec<_> = entries.iter().filter(|entry| gone(&entry.id)).collect();
+        if !gone.is_empty() {
+            self.record(self.recovered(ActivityAction::RecoveryDiscarded, gone));
+        }
         self.reconcile(eng)?;
         self.event(Event::Status);
         let left = left.into_iter().map(|(id, e)| Undiscarded { id, error: e.to_string() }).collect();
@@ -71,7 +84,8 @@ impl Daemon {
         }
         self.blocking(move |d, eng| {
             let Some(pending) = d.adopt_locally(eng, t)? else { return Ok(()) };
-            let written = d.store.write(d, eng, &AssignmentWrite::Changes(pending.changes.clone()));
+            let written =
+                d.store.write(d, eng, &AssignmentWrite::Changes(pending.changes.clone()), &AssignmentOrigin::Local);
             d.finish_adoption(eng, pending, written)
         })
         .await?;
@@ -206,8 +220,11 @@ impl Daemon {
                 t.name, t.harness
             )));
         }
-        for a in fixes {
-            sync::apply(&repo, a)?;
+        {
+            let _operation = recovery::Operation::begin(recovery::Reason::ForcedSync);
+            for a in fixes {
+                sync::apply(&repo, a)?;
+            }
         }
         tracing::info!("overwrote {} in {}", t.name, t.harness);
         self.reconcile(eng).map(drop)

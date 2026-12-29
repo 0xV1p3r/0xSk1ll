@@ -285,3 +285,153 @@ export interface RemoveImportRequest { name: string; force: boolean }
 // A newer app release (sk1ll-gui/src-tauri/src/updates.rs). `notes`: its CHANGELOG section; `date`: RFC 3339.
 export interface AvailableUpdate { version: string; current_version: string; notes: string | null; date: string | null }
 export type UpdateProgress = { stage: 'downloading'; percent: number | null } | { stage: 'installing' | 'restarting_daemon' | 'relaunching' };
+
+// `item` in a request: an Item ID, an ItemRef, or the `key` of a history. Commits are full ids, newest first.
+export type RevisionChange = 'added' | 'modified' | 'renamed' | 'deleted';
+// `source`: what the commit says it by; a commit that says nothing has no known Machine.
+export interface CommitMachine { name: string; source: 'author' | 'message' }
+export interface Revision {
+  commit: string; at: number; subject: string; author: string; email: string; machine: CommitMachine | null; change: RevisionChange;
+  // The name it had then, and before a rename.
+  item: ItemRef; type: ContentType; previous: ItemRef | null;
+  // `path`: the commit is older than the Item ID, and has the item at the same path.
+  matched_by: 'id' | 'path'; merge: boolean;
+}
+export interface HistoryQuery { item: string; after?: string; limit?: number }
+// `next`: the `after` of the next page. `ambiguous`: older commits that several items could continue are left out.
+export interface ItemHistory {
+  key: string; id: ItemId | null; item: ItemRef; type: ContentType; exists: boolean; draft: boolean; total: number;
+  revisions: Revision[]; next: string | null; ambiguous: boolean;
+}
+// `deleted` is null while only the Draft deletes it (`in_draft`).
+export interface DeletedItem { key: string; id: ItemId | null; item: ItemRef; type: ContentType; in_draft: boolean; deleted: Revision | null; last_commit: string }
+// Without `to`: the Draft.
+export interface CompareQuery { item: string; from: string; to?: string }
+export interface Comparison { before: ItemRef | null; after: ItemRef | null; diff: string; too_large: string[] }
+// `as`: the name for a deleted item.
+export interface RestoreRevision { item: string; commit: string; as?: string }
+export type BlockerKind = 'pull_pending' | 'name_taken' | 'in_the_way' | 'staged' | 'unsupported' | 'unchanged';
+export interface Blocker { kind: BlockerKind; message: string }
+export interface RestorePreview {
+  item: ItemRef; type: ContentType; id: ItemId | null; commit: string; was: ItemRef; deleted: boolean;
+  added: string[]; changed: string[]; removed: string[]; import_entry: boolean; diff: string; too_large: string[];
+  replaces_draft: boolean; blockers: Blocker[]; fingerprint: string;
+}
+export interface RestoreRevisionRequest extends RestoreRevision { fingerprint: string; replace_draft: boolean }
+// `recovered`: the copies of what was replaced. `left`: files someone wrote meanwhile, which stay.
+export interface RestoredRevision { item: ItemRef; id: ItemId | null; commit: string; recovered: string[]; left: string[] }
+// What happened on this Machine (sk1ll-daemon/src/local_api/activity.rs), newest first.
+export type ActivityAction = 'commit_created' | 'commits_received' | 'assignment_changed' | 'assignment_restored' | 'import_added' | 'import_updated' | 'import_removed' | 'import_forked'
+  | 'harness_added' | 'harness_changed' | 'harness_enabled' | 'harness_disabled' | 'harness_removed' | 'harness_renamed' | 'backup_succeeded' | 'backup_failed' | 'link_added' | 'link_removed'
+  | 'recovery_kept' | 'recovery_adopted' | 'recovery_discarded' | 'recovery_exported' | 'item_restored' | 'config_exported' | 'config_restored';
+export type ActivityFailure = 'unreachable' | 'refused' | 'out_of_step' | 'unrelated' | 'other';
+export interface ActivityItem { item: ItemRef; id?: ItemId }
+export interface ActivityEntry {
+  id: number; at: number; action: ActivityAction;
+  // The linked Machine it came from or is about; absent: this one alone.
+  machine?: MachineName; items?: ActivityItem[]; harnesses?: string[]; commit?: string; revision?: number; count?: number; failure?: ActivityFailure;
+}
+// `action`: names separated by commas; `from` inclusive, `to` exclusive (Unix seconds); `before`: `next` of the page before.
+export interface ActivityQuery { machine?: string; item?: string; action?: string; from?: number; to?: number; before?: number; limit?: number }
+// `machines` and `actions`: those in the whole log, whatever the query.
+export interface ActivityPage { entries: ActivityEntry[]; next?: number; machine: MachineName; machines: MachineName[]; actions: ActivityAction[] }
+export type AssignmentOrigin = { by: 'local' | 'hand_edit' | 'restore' | 'machine_config' } | { by: 'peer'; machine: MachineName } | { by: 'undo'; revision: number };
+export type AssignmentOriginKind = AssignmentOrigin['by'] | 'unknown';
+export interface AssignmentHistoryQuery { before?: number; limit?: number; origin?: AssignmentOriginKind; harness?: string; item?: string }
+export interface HarnessRenamed { from: string; to: string }
+// `item` null: no item in the repo has this ID now.
+export interface AssignedItem { id: ItemId; item: ItemRef | null }
+// `previous` null: the history starts here. `origin` null: not recorded. `values`: how many toggles and defaults it changed.
+export interface AssignmentChange {
+  revision: number; previous: number | null; at: number; origin: AssignmentOrigin | null; renamed: HarnessRenamed | null;
+  harnesses: string[]; items: AssignedItem[]; values: number; complete: boolean;
+}
+// `revision`: the Assignment's now. `problem`: why some of the history can't be shown.
+export interface AssignmentHistory { changes: AssignmentChange[]; more: boolean; revision: number; problem: string | null }
+export type AssignmentPoint = { at: 'now' } | { at: 'revision'; revision: number } | { at: 'snapshot'; name: string };
+export interface CompareAssignmentsRequest { from: AssignmentPoint; to: AssignmentPoint }
+export interface DefaultChange { before: boolean; after: boolean }
+// `before`, `after`: the explicit toggle, or null where it follows the default. `on_…`: whether it is on either way.
+export interface ItemToggleChange extends AssignedItem { kind: ToggleKind; before: boolean | null; after: boolean | null; on_before: boolean; on_after: boolean }
+// `here`: sk1ll syncs into it now. `own_…`: it has an entry; without one it has the default for new Harnesses.
+export interface HarnessComparison {
+  harness: string; here: boolean; own_before: boolean; own_after: boolean;
+  new_skills_default: DefaultChange | null; new_rules_default: DefaultChange | null; items: ItemToggleChange[];
+}
+export interface AssignmentComparison { from: number; to: number; renamed: HarnessRenamed[]; new_harnesses_default: DefaultChange | null; harnesses: HarnessComparison[] }
+export interface AssignmentChangeDetails { change: AssignmentChange; comparison: AssignmentComparison | null }
+export interface NamedAssignment { name: string; at: number; revision: number }
+export type RestoreTarget = { what: 'undo'; revision: number } | { what: 'revision'; revision: number } | { what: 'snapshot'; name: string };
+export interface AssignmentToggle { harness: string; kind: ToggleKind; id: ItemId }
+// `include`: toggles changed again since that an undo takes back too. `fingerprint`: the preview's, which a restore needs.
+export interface RestoreAssignmentRequest { target: RestoreTarget; include?: AssignmentToggle[]; fingerprint?: string }
+export interface ChangedSince extends AssignedItem { harness: string; kind: ToggleKind; before: boolean | null; now: boolean | null; included: boolean }
+// `placements`: what the sync does because of it; null if that can't be told now.
+export interface AssignmentRestorePreview {
+  fingerprint: string; changes: AssignmentComparison; changed_since: ChangedSince[];
+  missing_harnesses: string[]; new_harnesses: string[]; placements: PlacementView[] | null;
+}
+// The app's own preferences in a configuration file. The Daemon only carries them; one left out was never set.
+export type ThemePreference = 'system' | 'light' | 'dark';
+export interface AppPreferences { theme?: ThemePreference; sidebar?: boolean; editor?: string; check_updates?: boolean }
+export interface ExportConfigRequest { app: AppPreferences | null }
+export interface ExportedConfig { text: string; warnings: string[] }
+export interface ConfigFile { path: string; text: string }
+export interface RestoreParts { harnesses: boolean; assignment: boolean; notifications: boolean }
+// Paths in the file at `from`, or inside it, are at `to` here.
+export interface PathMapping { from: string; to: string }
+// `fingerprint`: the preview's, to restore; 409 if what it was made from changed since.
+export interface RestoreConfigRequest { document: string; parts: RestoreParts; mappings: PathMapping[]; fingerprint?: string | null }
+export type HarnessEffect = 'added' | 'changed' | 'enabled' | 'disabled' | 'unchanged';
+// `before` null: no Harness here has that name. `after` null: `problem` keeps it from being restored.
+export interface HarnessRestore { name: string; effect: HarnessEffect; before: HarnessChoice | null; after: HarnessChoice | null; problem: string | null }
+// `portable`: inside the home directory. `suggested`: a `to` that probably fits better.
+export interface PathReview { from: string; to: string; harnesses: string[]; exists: boolean; portable: boolean; suggested: string | null }
+export interface Switched { before: boolean; after: boolean }
+// Only what differs. `synced` false: no such Harness is in use here, and its Assignment is kept for when one is.
+export interface HarnessAssignmentRestore { harness: string; synced: boolean; new_skills_default: Switched | null; new_rules_default: Switched | null; on: ItemRef[]; off: ItemRef[] }
+// `missing`: items this repo doesn't have; their toggles are kept and do nothing until it does.
+export interface AssignmentRestore { changed: boolean; new_harnesses_default: Switched | null; harnesses: HarnessAssignmentRestore[]; missing: { kind: ToggleKind; id: ItemId; name: string | null }[] }
+// `contents`: the parts the file has. `kept`: Harnesses only this Machine has, left alone. `not_detected`: built-in ones that
+// were on there because their folder was found, and aren't here. `unfinished`: an earlier restore stopped half-way.
+export interface RestoreConfigPreview {
+  fingerprint: string; path: string; contents: RestoreParts; harnesses: HarnessRestore[]; kept: string[]; not_detected: string[];
+  paths: PathReview[]; assignment: AssignmentRestore | null; notifications: Switched | null; app: AppPreferences | null;
+  placed: PlacementView[]; sync: PlacementView[]; problems: string[]; warnings: string[]; unfinished: boolean;
+}
+// `complete` false: the Assignment is restored, machine.toml is not, and `paused` Harnesses are off. `previous`: a copy of
+// machine.toml as it was.
+export interface RestoredConfig { complete: boolean; paused: string[]; previous: string | null; errors: string[] }
+// Why content was set aside: a sync, a sync or **Use Draft version** over a hand edit, an Adopt, newer commits, discarded
+// Draft changes, an earlier revision brought back; `unknown`: an older sk1ll didn't record it.
+export type RecoveryReason = 'sync' | 'forced_sync' | 'adopt' | 'pull' | 'restore' | 'item_restore' | 'unknown';
+// Bytes on disk. `shared`: of these, what other hard links keep on disk; `unknown`: entries whose size isn't known, not in `bytes`.
+export interface StorageUsage { bytes: number; shared: number; unknown: number }
+// `since`, `until`: Unix seconds, both inclusive. `item`: an Item ID, `kind:name` or a bare name, followed across renames.
+export interface RecoveryQuery { since?: number; until?: number; item?: string; reason?: RecoveryReason; needs_user?: boolean; sizes?: boolean; fresh?: boolean }
+export type RecoveredEntry = ConflictView & { item_id?: string; usage?: StorageUsage };
+// What one operation set aside. `hidden`: its entries the query left out.
+export interface RecoveryGroup { id: string; reason: RecoveryReason; at: number; harnesses: string[]; items: ItemRef[]; entries: RecoveredEntry[]; hidden: number; usage?: StorageUsage }
+// `total`, `total_usage`: all of Recovery, whatever the query. `unreadable`: entries kept that can't be read.
+export interface RecoveryGroups { groups: RecoveryGroup[]; total: number; unreadable: number; usage?: StorageUsage; total_usage?: StorageUsage }
+export interface RecoverySelection { ids?: string[]; groups?: string[]; all?: boolean }
+export type RestoreDestination = 'vacant' | 'committed' | 'draft' | 'harness';
+// `holds`: what is there now. `refused`: why it can't be brought back. `same_place`: selected entries that go to the same place;
+// none of them does until the user picks one.
+export interface RestoreStep { id: string; item: ItemRef; harness: string; target?: string; holds?: RestoreDestination; changed_since?: boolean; refused?: string; same_place?: string[] }
+export interface RestorePlan { entries: RestoreStep[]; fingerprint: string }
+export interface RestoreRecovered { ids: string[]; fingerprint: string }
+// Without `target` it wasn't brought back, and `error` says why. `kept`: it is still in Recovery.
+export interface Restored { id: string; item: ItemRef; target?: string; error?: string; kept?: boolean }
+// `only_copy`: it may hold a change that exists nowhere else.
+export interface DiscardStep { id: string; item: ItemRef; harness: string; state: RecoveryState; only_copy: boolean; usage: StorageUsage; refused?: string; fingerprint: string }
+// `usage`, `only_copies`: without the refused ones.
+export interface DiscardPlan { entries: DiscardStep[]; usage: StorageUsage; only_copies: number }
+export interface DiscardReviewed { entries: { id: string; fingerprint: string }[]; only_copies: boolean }
+export interface Discarded { id: string; error?: string }
+export interface ExportRecovered { select: RecoverySelection; dest: string }
+export interface ExportedEntry {
+  id: string; item: ItemRef; item_id?: string; kind: 'skill' | 'rule' | 'instructions' | 'draft'; harness: string; reason: RecoveryReason; operation?: string;
+  displaced_at: number; state: RecoveryState; original_path: string; path: string; left_out?: string[];
+}
+export interface RecoveryExport { dest: string; entries: ExportedEntry[] }

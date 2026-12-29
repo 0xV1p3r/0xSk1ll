@@ -4,7 +4,9 @@ use std::time::Duration;
 use sk1ll_core::failpoints::{self, Action, Point};
 use sk1ll_core::{Assignment, HarnessChange, MachineConfig};
 use sk1ll_daemon::local_api::endpoints as ep;
-use sk1ll_daemon::local_api::{ConflictDiffRequest, HarnessChangeRequest, SyncPreviewQuery, SyncRequest};
+use sk1ll_daemon::local_api::{
+    AssignmentOrigin, ConflictDiffRequest, HarnessChangeRequest, SyncPreviewQuery, SyncRequest,
+};
 use sk1ll_daemon::{Config, state};
 use sk1ll_testkit::{Machine, MachineToml, Skill, child, read, write};
 
@@ -160,6 +162,14 @@ fn assignment_store_retries_on_a_newer_hand_edit_and_keeps_the_record_in_step() 
             assert_eq!(applied, base + if operation == "toggle" { 2 } else { 1 }, "{operation}");
             let snapshot = state::load_snapshot(&record).unwrap().unwrap();
             assert_eq!((snapshot.revision, snapshot.assignment), (applied, saved), "{operation}");
+            // The edit and the toggle are changes of their own in the history.
+            let history = c.call::<ep::AssignmentHistory>(&Default::default(), &()).await.unwrap().changes;
+            let origins: Vec<_> = history.iter().map(|c| (c.revision, c.origin.clone())).collect();
+            let mut expected = vec![(base + 1, Some(AssignmentOrigin::HandEdit)), (base, None)];
+            if operation == "toggle" {
+                expected.insert(0, (applied, Some(AssignmentOrigin::Local)));
+            }
+            assert_eq!(origins, expected, "{operation}");
         });
     }
 }
@@ -350,37 +360,94 @@ fn child_runtime(config: &Config) -> tokio::runtime::Runtime {
     runtime(sk1ll_core::paths::Dirs { state: config.state_dir.clone(), cache: config.cache_dir.clone() })
 }
 
+/// A history that can't be written fails no write; the next one that can
+/// notes what is missing.
 #[test]
-fn a_crash_before_the_assignment_swap_keeps_the_previous_revision() {
+fn an_unwritable_history_fails_no_assignment_write_and_leaves_a_gap() {
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let base = c.status().await.unwrap().assignment_revision;
+        let history = cfg.assignment_history_path();
+        let full = failpoints::install_shared(move |point, path| match point {
+            Point::DaemonStoreBeforeHistory if path == history => Action::Fail(std::io::ErrorKind::StorageFull),
+            _ => Action::Continue,
+        });
+        for enabled in [false, true, false] {
+            assert!(c.set_harness_assignment("agent", enabled).await.unwrap().errors.is_empty());
+        }
+        drop(full);
+        c.set_harness_assignment("agent", true).await.unwrap();
+        let changes = c.call::<ep::AssignmentHistory>(&Default::default(), &()).await.unwrap().changes;
+        let origins: Vec<_> = changes.iter().map(|c| (c.revision, c.previous, c.origin.clone())).collect();
+        let local = Some(AssignmentOrigin::Local);
+        assert_eq!(origins, [(base + 4, Some(base + 3), local), (base + 3, Some(base), None), (base, None, None)]);
+    });
+}
+
+/// A write that stops before the file changes made no revision. One that
+/// stops after it did: the next engine counts the file as a change it found,
+/// or, if the revision is recorded too, as one of unknown origin.
+#[test]
+fn a_crash_during_an_assignment_write_leaves_a_whole_revision_and_an_honest_history() {
+    const POINT: &str = "SK1LL_TEST_POINT";
+    let points = [
+        (Point::DaemonStoreBeforeSwap, false, None),
+        (Point::DaemonStoreBeforeRecord, true, Some(AssignmentOrigin::HandEdit)),
+        (Point::DaemonStoreBeforeHistory, true, None),
+    ];
     if child::dir().is_some() {
         let config = Config::from_env().unwrap();
+        let name = std::env::var(POINT).unwrap();
+        let point = points.iter().find(|(point, ..)| point.name() == name).unwrap().0;
+        let path = match point {
+            Point::DaemonStoreBeforeHistory => config.assignment_history_path(),
+            _ => config.assignment.clone(),
+        };
         child_runtime(&config).block_on(async {
             let engine = writer(&config);
-            let _crash = exit_at(Point::DaemonStoreBeforeSwap, &config.assignment);
+            let _crash = exit_at(point, &path);
             engine.client().set_harness_assignment("agent", true).await.unwrap();
         });
         panic!("the store reached no failpoint");
     }
-    let (m, cfg) = fixture();
-    let _home = m.home.enter();
-    let mut original = Assignment::default();
-    original.set_harness("agent", false);
-    original.save(&cfg.assignment).unwrap();
-    let run = runtime(m.home.dirs());
-    let revision = run.block_on(async { writer(&cfg).client().status().await.unwrap().assignment_revision });
-    let output = replay_child("races::a_crash_before_the_assignment_swap_keeps_the_previous_revision", &m, &cfg)
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(child::CRASHED), "{}", sk1ll_testkit::text(&output));
-    assert_eq!(Assignment::load(&cfg.assignment).unwrap(), original);
-    run.block_on(async {
-        let engine = writer(&cfg);
-        let c = engine.client();
-        assert_eq!(c.status().await.unwrap().assignment_revision, revision);
-        let next = c.set_harness_assignment("agent", true).await.unwrap();
-        assert_eq!(next.revision, revision + 1);
-        assert_eq!(Assignment::load(&cfg.assignment).unwrap(), next.assignment);
-    });
+    for (point, written, origin) in points {
+        let (m, cfg) = fixture();
+        let _home = m.home.enter();
+        let mut original = Assignment::default();
+        original.set_harness("agent", false);
+        original.save(&cfg.assignment).unwrap();
+        let run = runtime(m.home.dirs());
+        let base = run.block_on(async { writer(&cfg).client().status().await.unwrap().assignment_revision });
+        let test = "races::a_crash_during_an_assignment_write_leaves_a_whole_revision_and_an_honest_history";
+        let output = replay_child(test, &m, &cfg).env(POINT, point.name()).output().unwrap();
+        assert_eq!(output.status.code(), Some(child::CRASHED), "{}", sk1ll_testkit::text(&output));
+        let mut changed = original.clone();
+        changed.set_harness("agent", true);
+        let left = if written { &changed } else { &original };
+        assert_eq!(&Assignment::load(&cfg.assignment).unwrap(), left, "{point:?}");
+        run.block_on(async {
+            let engine = writer(&cfg);
+            let c = engine.client();
+            let revision = c.status().await.unwrap().assignment_revision;
+            assert_eq!(revision, base + u64::from(written), "{point:?}");
+            let history = async || c.call::<ep::AssignmentHistory>(&Default::default(), &()).await.unwrap().changes;
+            let changes = history().await;
+            assert_eq!(changes.len(), 1 + usize::from(written), "{point:?}: {changes:?}");
+            if written {
+                assert_eq!((changes[0].previous, &changes[0].origin), (Some(base), &origin), "{point:?}");
+                assert!(changes[0].complete && changes[0].harnesses == ["agent"], "{point:?}: {changes:?}");
+            }
+            // What the stop left is a revision like any other: the next follows it.
+            let next = c.set_harness_assignment("agent", !written).await.unwrap();
+            assert_eq!(next.revision, revision + 1);
+            assert_eq!(Assignment::load(&cfg.assignment).unwrap(), next.assignment);
+            let changes = history().await;
+            assert_eq!((changes[0].previous, &changes[0].origin), (Some(revision), &Some(AssignmentOrigin::Local)));
+        });
+    }
 }
 
 /// An edit saved between the check of what was reviewed and git reading the

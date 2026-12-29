@@ -13,7 +13,7 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
   const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await screen.findByLabelText('Preferred editor');
-  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'App updates', 'Diagnostics']);
+  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'App updates', 'Export and restore', 'Diagnostics']);
   expect(screen.getByText('/run/user/1000/sk1ll/daemon.sock')).toBeTruthy();
   expect(screen.getAllByText('Repository')).toHaveLength(1);
   expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when an update is blocked by your Draft/).id);

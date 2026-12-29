@@ -7,6 +7,8 @@
 
 use std::sync::Arc;
 
+use sk1ll_core::recovery::Entry;
+
 use crate::error::{Error, Result};
 use crate::local_api::{ConflictTarget, ConflictView, DraftEntry, ItemView};
 
@@ -21,7 +23,7 @@ pub(crate) struct Snapshot {
     /// The plan's conflicts: Harness content that differs from the Draft.
     pub(crate) conflicts: Part<Vec<ConflictView>>,
     /// Every recovery entry.
-    pub(crate) recovered: Part<Vec<ConflictView>>,
+    pub(crate) recovered: Part<Vec<Entry>>,
 }
 
 impl Snapshot {
@@ -66,6 +68,11 @@ impl Snapshot {
     }
 
     pub(crate) fn recovered(&self) -> Result<Vec<ConflictView>> {
+        Ok(self.recovered_entries()?.into_iter().map(super::views::recovered_view).collect())
+    }
+
+    /// [`Self::recovered`], with the operation each entry is from.
+    pub(crate) fn recovered_entries(&self) -> Result<Vec<Entry>> {
         read(&self.recovered)
     }
 }

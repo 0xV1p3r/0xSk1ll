@@ -215,6 +215,7 @@ impl SetAside {
             // Marked now only where the intent completes the entry;
             // otherwise once the swap is done (see `finish`).
             overwritten: keep == Keep::Overwritten && intent,
+            operation: super::Operation::current(),
         };
         let expected = meta.expected.clone();
         let held = Self { id, root, dir, kind, dest: dest.to_path_buf(), expected, held: None, keep, intent };
@@ -250,6 +251,16 @@ impl SetAside {
             keep,
             intent: false,
         })
+    }
+
+    /// The user chose to overwrite what this resumed entry takes: unless it
+    /// is what the last commit has, it ends as [`Keep::Overwritten`].
+    #[cfg(unix)]
+    pub(crate) fn chosen(mut self) -> Self {
+        if self.keep == (Keep::Pulled { committed: false }) {
+            self.keep = Keep::Overwritten;
+        }
+        self
     }
 
     #[cfg(unix)]

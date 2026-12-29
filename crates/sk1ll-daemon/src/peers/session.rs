@@ -23,7 +23,7 @@ use super::protocol::{self, MAX_BUNDLE, Message, Outcome, PeerState};
 use super::{Command, Link};
 use crate::daemon::{Daemon, now};
 use crate::error::Error;
-use crate::local_api::{Event, MachineName};
+use crate::local_api::{AssignmentOrigin, Event, MachineName};
 use crate::store::AssignmentWrite;
 
 /// A side with nothing to say pings this often.
@@ -390,9 +390,11 @@ impl Session {
             .await?;
         tracing::info!("received {tip} from {name}");
         if seeded {
+            let (source, tip) = (crate::local_api::Source::Peer(self.id.clone()), tip.clone());
             self.d
-                .blocking(|d, eng| {
+                .blocking(move |d, eng| {
                     d.lock_repo(eng)?;
+                    d.record_incoming(Some(&source), None, &tip);
                     d.reconcile(eng).map(drop)
                 })
                 .await?;
@@ -435,13 +437,15 @@ impl Session {
     /// allowed it: against the revision it saw, in this Machine's own Engine.
     async fn set_assignment(&self, changes: crate::local_api::AssignmentChanges) -> anyhow::Result<Outcome> {
         let refused = |stale, message: String| Ok(Outcome::Refused { stale, message });
-        if !self.link()?.may_manage {
+        let link = self.link()?;
+        if !link.may_manage {
             return refused(false, format!("{} doesn't let this Machine change its Assignment", self.d.machine_id));
         }
         if changes.expected.is_none() {
             return refused(false, "the change names no revision".into());
         }
-        Ok(match self.d.write_assignment(AssignmentWrite::Changes(changes)).await {
+        let origin = AssignmentOrigin::Peer { machine: MachineName { id: link.id, name: link.name } };
+        Ok(match self.d.write_assignment(AssignmentWrite::Changes(changes), origin).await {
             Ok(update) => Outcome::Changed { update },
             Err(Error::Conflict(message)) => Outcome::Refused { stale: true, message },
             Err(e) => Outcome::Refused { stale: false, message: crate::auth::redact(&e.to_string()) },

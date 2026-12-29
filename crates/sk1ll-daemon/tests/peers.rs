@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddPeerRequest, AnswerPeerRequest, BackupChange, BackupState, CheckStep, CloneRequest, CopyAssignmentRequest,
-    DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage, LinkState, PeerCheck, PeerProblem,
-    PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest,
+    AddPeerRequest, AnswerPeerRequest, AssignmentOrigin, BackupChange, BackupState, CheckStep, CloneRequest,
+    CopyAssignmentRequest, DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage, LinkState, PeerCheck,
+    PeerProblem, PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest,
     SetPeerDestinations, SetUpKeyRequest, Settlement, Source, TailnetState, TrustHostRequest,
 };
 use sk1ll_proto::{AssignmentChanges, Expected, ItemRef, MachineStatus, ToggleChange, ToggleKind};
@@ -1030,6 +1030,13 @@ async fn another_machines_assignment_changes_only_with_its_leave_and_against_its
 
     // The laptop's user was faster: the change made from an old view is refused.
     let mine = laptop.client.set_assignment(&toggle("x", true, update.revision)).await.unwrap();
+    // Its history says who changed what; the desktop's has nothing of it.
+    let history = laptop.client.call::<ep::AssignmentHistory>(&Default::default(), &()).await.unwrap().changes;
+    assert_eq!((history[0].revision, &history[0].origin), (mine.revision, &Some(AssignmentOrigin::Local)));
+    let Some(AssignmentOrigin::Peer { machine }) = &history[1].origin else { panic!("{history:?}") };
+    assert_eq!((history[1].revision, machine.name.as_str()), (update.revision, "alpha"));
+    let own = desktop.client.call::<ep::AssignmentHistory>(&Default::default(), &()).await.unwrap().changes;
+    assert_eq!(own.len(), 1, "{own:?}");
     let stale = toggle("x", false, update.revision);
     let error = desktop.client.call::<ep::SetPeerAssignment>("beta", &stale).await.unwrap_err();
     assert_eq!(error.status, Some(409), "{error}");
@@ -1232,6 +1239,8 @@ async fn automatic_backup_catches_up_and_never_rewrites() {
     let commit = a.commit(&["x"]).await.sha;
     a.write_repo("personal/x/SKILL.md", "a draft\n");
     eventually(|| async { a.status().await.backup?.error }).await;
+    let failed = "backup_failed Unreachable";
+    eventually(|| async { (activity(&a).await.last()? == failed).then_some(()) }).await;
     assert_eq!(a.head(), commit);
     a.stop();
     a.start().await;
@@ -1254,6 +1263,65 @@ async fn automatic_backup_catches_up_and_never_rewrites() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!((a.head(), git(&bare, &["rev-parse", "main"])), (ours, theirs));
     assert_eq!(a.status().await.divergences[0].source, Source::Backup);
+    // It tried many times, also after the restart, and each change is recorded once.
+    let backups: Vec<_> = activity(&a).await.into_iter().filter(|line| line.starts_with("backup")).collect();
+    assert_eq!(backups, ["backup_succeeded", failed, "backup_succeeded", "backup_failed OutOfStep"]);
+}
+
+/// What `m` recorded, oldest first, in one line each.
+async fn activity(m: &DaemonMachine) -> Vec<String> {
+    let page = m.client.call::<ep::Activity>(&Default::default(), &()).await.unwrap();
+    let line = |e: &sk1ll_daemon::local_api::ActivityEntry| {
+        let mut line = e.action.name().to_string();
+        for item in &e.items {
+            line += &format!(" {}", item.item);
+        }
+        if let Some(machine) = &e.machine {
+            line += &format!(" @{}", machine.name);
+        }
+        if let Some(failure) = &e.failure {
+            line += &format!(" {failure:?}");
+        }
+        line
+    };
+    page.entries.iter().rev().map(line).collect()
+}
+
+/// Each Machine records what happened to it: the link, the commits it got
+/// and what the other one's user changed here. Neither tells the other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_machine_records_its_side_of_a_link() {
+    let (a, b) = two().await;
+    a.write_repo("personal/y/SKILL.md", "y\n");
+    let commit = a.commit(&["y"]).await.sha;
+    applied(&b, &commit).await;
+    let on_a = b.client.call::<ep::Peers>((), &()).await.unwrap().peers[0].id.clone();
+    b.client.call::<ep::LetPeerManage>(&on_a, &LetPeerManage { allow: true }).await.unwrap();
+    eventually(|| async { peer(&a, "beta").await.filter(|p| p.manageable) }).await;
+    let on_b = peer(&a, "beta").await.unwrap();
+    let revision = b.client.assignment().await.unwrap().revision;
+    a.client.call::<ep::SetPeerAssignment>(&on_b.id, &toggle("x", false, revision)).await.unwrap();
+    // A reconnect is no new link.
+    a.cut("beta");
+    a.reaches("beta", &b);
+    connected(&a, &b).await;
+    b.client.call::<ep::RemovePeer>(&on_a, &()).await.unwrap();
+    becomes(&a, "beta", LinkState::Removed).await;
+    a.client.call::<ep::RemovePeer>(&on_b.id, &()).await.unwrap();
+    assert_eq!(
+        activity(&a).await,
+        ["commit_created skill:x", "link_added @beta", "commit_created skill:y", "link_removed @beta"]
+    );
+    assert_eq!(
+        activity(&b).await,
+        [
+            "link_added @alpha",
+            "commits_received skill:x manifest other:file @alpha",
+            "commits_received skill:y @alpha",
+            "assignment_changed skill:x @alpha",
+            "link_removed @alpha"
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------

@@ -546,7 +546,7 @@ pub(crate) fn case_alias(from: &Path, dest: &Path) -> Result<bool> {
 }
 
 /// `text` with a frontmatter `name: <from>` line (quoted or not) set to `to`.
-fn rename_frontmatter(text: &str, from: &str, to: &str) -> Option<String> {
+pub(crate) fn rename_frontmatter(text: &str, from: &str, to: &str) -> Option<String> {
     let (Some(frontmatter), _) = skill::split_frontmatter(text) else { return None };
     // `frontmatter` borrows from `text`, so this is its byte offset.
     let mut at = frontmatter.as_ptr() as usize - text.as_ptr() as usize;

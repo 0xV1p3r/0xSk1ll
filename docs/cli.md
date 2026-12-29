@@ -105,11 +105,85 @@ It reads the files as they are now and changes nothing. It only knows this Machi
 
 A `block` instructions file doesn't record which rules it holds, so for a rule that is off `explain` looks for its text, as it is now and as last committed. If it can't tell whose text the file holds, because two rules share it or a Draft edit was changed again before the next sync, it says `placement unknown` until you sync.
 
+## Go back to an earlier assignment
+
+sk1ll records every change of this Machine's Assignment: made here, by an edit of the file, or by a linked Machine.
+
+```sh
+sk1ll assignments history                     # newest first; filter with --origin, --harness, --item
+sk1ll assignments show 41                     # what revision 41 changed
+sk1ll assignments diff 38                     # from revision 38 to now
+sk1ll assignments undo --dry-run              # what undoing the latest change would do
+sk1ll assignments undo 41                     # take back what revision 41 changed
+sk1ll assignments snapshot save work          # keep the Assignment under a name
+sk1ll assignments restore work                # go back to all of it
+```
+
+`undo` leaves later changes alone. If a toggle was changed again since, it says so and leaves it, unless you add `--include-changed`. `restore` replaces the whole Assignment. Both show what changes, and what the next sync places and removes, then ask. `--yes` skips the question. If the Assignment changes before you answer, nothing is written; run the command again.
+
+An undo is a change too, so `undo` twice in a row brings the change back. After a [Harness rename](#commands), older revisions are compared and restored under the new name. The rename itself can't be undone here; rename the Harness back.
+
+A linked Machine has a history of its own. Run the command there. The history keeps [the last 500 changes](known-limitations.md#the-assignment-history).
+
+## Recover several entries
+
+What one operation set aside is a group: every file of one `sk1ll restore`, or everything one pull replaced.
+
+```bash
+sk1ll recover list --groups                    # newest first
+sk1ll recover list --item pdf --since 7d       # filters; these list groups too
+sk1ll recover adopt --group <id> --dry-run     # where each entry would go
+sk1ll recover adopt --group <id>               # the same, then asks
+sk1ll recover discard --group <id>
+sk1ll recover export ~/recovered --group <id>  # copy into a new directory
+```
+
+`list` filters by `--group`, `--reason`, `--item`, `--since`, `--until` and `--changed` (only entries that need your decision). `--item` also finds entries from before the item was renamed. `--sizes` adds what each entry takes on disk, and `--json` prints everything for scripts.
+
+`adopt` and `discard` take several ids, or `--group`, which you can repeat. They show what would happen and ask; `--yes` skips the question. One id without `--dry-run` or `--yes` runs right away, as it always has.
+
+- `adopt` never replaces Draft changes. If two of the entries go to the same place, it adopts neither, so choose one by its id. A refused entry doesn't stop the others. If something changed since the preview, nothing is adopted.
+- `discard` deletes only what it listed. An entry written to in the meantime stays. If some entries may hold the only copy of a change, you have to type `delete`, or pass `--yes --include-changed`.
+- `export` needs a directory that doesn't exist yet or is empty, outside the skills repo, the harnesses' directories and sk1ll's own. Only you can read it. `manifest.json` in it says what each copy is and where it was. The entries stay in recovery.
+
 ## Search and tag
 
 `sk1ll search pull request` finds the items that have every word in their name, description, tags or text files, and prints up to three matching lines for each. It searches what [the Library's search](gui.md#search-and-filter) does, Unmanaged skills included, with the same limits. `--json` prints the matches for scripts.
 
 `sk1ll tag pdf` lists an item's tags, `sk1ll tag pdf docs 'office files'` adds two, and `sk1ll tag pdf --remove docs,writing` removes two. The change is in the Draft as `other:tags.toml`. See [Tags](gui.md#tags) for the rules.
+
+## See what happened
+
+`sk1ll activity` lists what happened on this Machine, newest first, with times in UTC. It covers commits made and received, changes to the Assignment, Imports and Harnesses, backups, links and Recovery. It works without a daemon and without a repo.
+
+```sh
+sk1ll activity --item pdf --since 7d
+sk1ll activity --machine laptop --action commits_received
+sk1ll activity --since 2026-12-01 --until 2026-12-24 --json
+```
+
+`--item` takes a name, `skill:<name>`, `rule:<name>`, `manifest` or an Item ID, and also finds what happened before a rename. `--machine` takes a linked Machine, or this Machine's own name for what it did alone. Give `--action` several times to allow several; `sk1ll activity --help` lists them. A date is `YYYY-MM-DD` in UTC or a span such as `90m`, `12h`, `7d` or `2w`, and `--until` includes the day it names. It shows 50 entries unless you set `--limit`.
+
+The log stays on this Machine and holds names, not content. [ADR 0013](adr/0013-activity-is-a-machine-local-log.md) says what is in it, and [Gaps in Activity](known-limitations.md#gaps-in-activity) what it misses.
+## Item history
+
+`sk1ll history pdf` lists the commits that changed an item, newest first, through renames, merges and a fork. It names the Machine a commit came from only where the commit says so. A commit from before the item had an Item ID is matched by its path and marked. `-n` sets how many to list (50 by default, 0 for all), and `--json` prints them for scripts.
+
+```sh
+sk1ll history pdf                              # also skill:pdf, rule:style or an Item ID
+sk1ll history --deleted                        # items a commit still has and the repo doesn't
+sk1ll history diff pdf 1a2b3c4                 # that commit against the draft
+sk1ll history diff pdf 1a2b3c4 5d6e7f8         # two commits, also across a rename
+sk1ll history restore pdf 1a2b3c4 --dry-run    # what it would change
+sk1ll history restore pdf 1a2b3c4              # bring that version back into the draft
+sk1ll history restore old-skill 1a2b3c4 --as other-name
+```
+
+`sk1ll history restore` is not [`sk1ll restore`](#draft-and-baseline), which discards the draft. It puts an old version into the draft, asks first (`--yes` in scripts), and makes no commit. An item that still exists keeps its name. A deleted one gets its last name back, or the one you give with `--as`. The Item ID stays the same, so its Assignment and tags apply again. For an Import, its entries in `sk1ll.toml` and `sk1ll.lock` go back too, and other Imports' entries stay as they are.
+
+If the item has draft changes, restoring refuses unless you add `--replace-draft`. What it replaces then goes to recovery, and the command prints the entry ids. It also refuses while a Pull is pending. If a file changes while it runs, the newer version stays and the command says so. The next daemon reconcile finishes an interrupted restore.
+
+For an item that is called `diff` or `restore`, write `skill:diff`.
 
 ## Commands
 
@@ -135,16 +209,21 @@ A `block` instructions file doesn't record which rules it holds, so for a rule t
 | `explain <item> [--harness <name>]` | Say why an item is or isn't in each harness, and what to do about it. See [Explain an assignment](#explain-an-assignment). `--json` prints it for scripts |
 | `search <word...>` | Search names, descriptions, tags and file contents. See [Search and tag](#search-and-tag) |
 | `tag <item> [tag...] [--remove <tag>]` | List, add or remove an item's tags, in the Draft |
+| `history <item>\|--deleted\|diff\|restore` | List an item's commits or the deleted items, compare revisions, and bring one back into the draft. See [Item history](#item-history) |
 | `render <harness>` | Print the instruction files a harness would receive |
 | `harnesses [--all] [enable\|disable\|add\|remove]` | List the harnesses sync writes into and use `--all` to include disabled Harnesses and opt-in presets. The subcommands change `machine.toml` after previewing what stays in each Harness. `add <name> --preset <preset> --home <dir>` adds a [preset instance](configuration.md#several-config-directories-of-one-tool); `--copy-assignment-from <harness>` gives it that harness's Assignment before its first sync. `enable <name>` adds one found in the environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`), which `--all` lists |
 | `assign <harness> skill\|rule <name> on\|off` | Toggle a local repo item for one harness |
 | `assign <harness> --default-skills on\|off` | Set the default for skills added later (`--default-rules` for rules) |
 | `assign <harness> --all on\|off` | Set every Skill and Rule and both defaults. This includes toggles for items the repo doesn't have (yet) |
 | `assign <harness> --copy-from <other> [--from <machine>]` | Give the harness another harness's Assignment: both defaults and every toggle, replacing its own. `--from` names the linked Machine that harness is on |
+| `assignments history\|show\|diff` | List the recorded changes of this Machine's Assignment, show one, or compare two points: a revision, a snapshot or `now`. `--json` prints them for scripts. See [Go back to an earlier assignment](#go-back-to-an-earlier-assignment) |
+| `assignments undo [revision] [--include-changed]` | Take back one change, the latest by default. `--dry-run` only shows what it would do |
+| `assignments restore <revision\|snapshot>` | Go back to a whole earlier Assignment |
+| `assignments snapshot save\|list\|rename\|delete` | Keep Assignments under names. `save <name> --revision <n>` keeps an earlier one |
 | `assign ... --machine <machine>` | Change a linked Machine's Assignment instead, as the desktop app's matrix does. It must be connected and [allow it](machines.md#change-another-machines-assignment) |
 | `conflicts` | List harness and recovery conflicts |
 | `adopt <harness> <name>` | Copy a hand edit or an unmanaged skill into the draft. A hand edit goes into the item it was placed from, found by its Item ID even if it was renamed since |
-| `recover list\|adopt\|discard` | Inspect content that sync or pull moved aside: each entry's id, item, harness (or `pull`), age and whether it changed. `--paths` adds where it was and where it is kept. `discard --all` deletes every entry after confirming. `dismiss-notes` clears the notes an [interrupted keep](known-limitations.md#an-interrupted-keep-mine) left |
+| `recover list\|adopt\|discard\|export` | Inspect content that sync or pull moved aside: each entry's id, item, harness (or `pull`), age and whether it changed. `--paths` adds where it was and where it is kept. `discard --all` deletes every entry after confirming. [Groups](#recover-several-entries) can be listed, adopted, discarded and exported. `dismiss-notes` clears the notes an [interrupted keep](known-limitations.md#an-interrupted-keep-mine) left |
 | `draft`, `diff`, `commit`, `restore`, `push`, `pull` | Draft workflow, see above |
 | `backup [set <url>\|remove\|auto on\|off\|check]` | Show, choose or check the Git backup, and turn automatic backup on or off |
 | `peer [list]` | List linked Machines and those that ask to be |
@@ -160,6 +239,8 @@ A `block` instructions file doesn't record which rules it holds, so for a rule t
 | `daemon` | Run the daemon in the foreground |
 | `harnesses confirm` | Let a repo that came from a clone or another Machine into the harnesses that are on |
 | `harnesses rename <old> <new> [--replace]` | Rename a Harness and move its Assignment |
+| `config export [file] [--force]` | Write this Machine's configuration to a file, or to stdout. An existing file is replaced only with `--force`. See [Export and restore](configuration.md#export-and-restore) |
+| `config restore <file> [--map FROM=TO] [--only <part>] [--dry-run] [--yes]` | Show what restoring the file (`-` for stdin) changes here, then restore it. `--only` takes `harnesses`, `assignment` or `notifications`; `--map` says where a path is on this Machine |
 | `completions <shell>` | Generate shell completions |
 
 `sk1ll <command> --help` lists every flag. `sync` exits non-zero while it leaves a conflict alone, and `sync --force` prints the recovery id it kept each overwritten edit under. `SK1LL_*` variables set to an empty value count as unset.

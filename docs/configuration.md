@@ -173,6 +173,87 @@ If the sync after the change can't place something, the change itself still stan
 
 An edit to `machine.toml` by hand has the same effect on sync, without the preview. Content in a dropped location just stays there.
 
+## Export and restore
+
+You can save how this Machine is configured to a file, and restore it here later or on another Machine:
+
+```sh
+sk1ll config export laptop.toml             # readable only by you; --force replaces an existing file
+sk1ll config restore laptop.toml --dry-run  # what it would change here
+sk1ll config restore laptop.toml            # the same, then asks
+sk1ll config restore laptop.toml --only harnesses,assignment --map /mnt/data=~/data
+```
+
+In the app, use **Export configuration** and **Restore configuration…** in Settings.
+
+### The file
+
+```toml
+kind = "sk1ll-machine-configuration"
+version = 1
+
+# On because their directory was found. Restoring doesn't turn them on.
+detected = ["codex"]
+
+[harnesses.claude_2]
+preset = "claude"
+home = "~/.claude_2"
+
+[notifications]
+enabled = true
+
+[assignment]
+new_harnesses_default = true
+
+[assignment.harnesses.claude_2]
+new_skills_default = true
+new_rules_default = true
+skills = [
+  { name = "pdf", id = "01JX4M0V6Q8Z2N5T7R9W3Y1K4P", enabled = false },
+]
+
+[app]
+theme = "dark"
+sidebar = true
+editor = "zed"
+check_updates = true
+```
+
+- `[harnesses]` has the entries of `machine.toml` as you set them, with the same keys.
+- `[assignment]` has both defaults and every toggle of each Harness, by Item ID. A `name` is there for you to read, and restoring ignores it.
+- `[app]` has the app's theme, sidebar, preferred editor and whether it looks for updates at startup. Only the app writes and restores this part. `sk1ll config export` leaves it out, and `sk1ll config restore` says that it skipped it.
+
+A part that is missing is left alone. The file can be 4 MiB at most. A file with a newer `version` is refused, and so is one with a key sk1ll doesn't know.
+
+Paths inside your home folder are written as `~/…`. Any other path is written as it is, with a warning, since it may not exist on another Machine.
+
+### What is left out
+
+| Left out | Why |
+|---|---|
+| Credentials, SSH keys | sk1ll never puts a secret in a file meant to be copied |
+| The Machine's name and identity | Two Machines with one identity would be taken for the same one |
+| Linked Machines, and what they may manage | Trust is between two Machines. Link the new one itself |
+| The backup's URL and its automatic setting | A URL can hold a token, and a second Machine shouldn't start pushing because of a file |
+| The repo's path, and its content | `sk1ll clone` or a link brings the skills repo |
+| History, activity, recovered content | They are records of what happened on one Machine |
+| Window size, dismissed notices | Not worth keeping |
+
+### What restoring does
+
+The Machine needs a skills repo first. The preview lists what changes for each Harness, the Assignment, notifications and the app, what sync would then place, and what stays behind in a Harness that is no longer synced. If anything it was based on changes before you confirm, restoring is refused and you preview again.
+
+- An entry in the file replaces the whole entry of that name in `machine.toml`. Comments and other keys there stay.
+- A Harness that is here but not in the file is left alone, with its Assignment.
+- Toggles for items this repo doesn't have are kept, and apply once the item arrives.
+- A path that is outside your home folder or doesn't exist here is listed. Map it with `--map FROM=TO` or in the dialog. The longest matching `FROM` applies. A missing folder isn't an error: sync creates it when it first needs it.
+- A Harness that can't be restored, because its folder overlaps another's for example, stops the whole restore until you map its path or leave Harnesses out.
+- Nothing a Harness holds is removed or replaced other than by the usual sync, which keeps [recovered copies](#conflicts-and-adopt).
+
+On a Machine whose Harnesses you haven't confirmed yet, restoring changes the configuration, but nothing is placed until you confirm them. While a Harness rename is unfinished, both export and restore are refused.
+
+Before it writes `machine.toml`, sk1ll copies it to `machine-before-restore.toml` beside the state file. It keeps one such copy, of the last restore. If a restore stops half-way, some Harnesses may be off and the copy is called `machine-before-restore.pending.toml`. Restore the same file again to finish. [ADR 0015](adr/0015-machine-configuration-is-a-portable-file.md) has the order of the writes.
+
 ## Rules
 
 A Rule's `id:` frontmatter is its Item ID. The daemon or a mutating command

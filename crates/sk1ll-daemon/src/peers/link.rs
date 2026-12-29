@@ -353,7 +353,7 @@ async fn keep(d: Arc<Daemon>, id: String, key: String) {
                 Ended::Connection(Ok(())) => break,
                 Ended::Connection(Err(Fault::Over(stage))) => {
                     tracing::info!("{} says the link is {stage:?}", link.name);
-                    match d.peers.settle(&id, &key, stage) {
+                    match d.settle_link(&link, &link.name, stage) {
                         Ok(()) => {
                             d.event(Event::Peers);
                             return;
@@ -578,7 +578,7 @@ where
 {
     let id = link.id.as_str();
     let shared = ours.roots.iter().find(|root| theirs.roots.contains(root)).cloned();
-    d.peers.settle(id, &link.key, Stage::Linked)?;
+    d.settle_link(link, &theirs.machine.name, Stage::Linked)?;
     d.peers.update(id, |link| {
         link.name = theirs.machine.name.clone();
         link.last_contact = Some(now());

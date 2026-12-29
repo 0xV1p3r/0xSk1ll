@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
+import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, History, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
@@ -31,6 +31,7 @@ import { plural, pullToast, pushToast } from './model';
 import { SyncDialog } from './SyncDialogs';
 import { Settings } from './Settings';
 import { VersionNotices } from './VersionNotices';
+import { Activity } from './Activity';
 import { AppUpdateNotice } from './AppUpdate';
 import { checkAtStartup, checkForUpdate } from './updateStore';
 import { version as appVersion } from '../package.json';
@@ -38,6 +39,7 @@ import { ConnectionLayer, ConnectionPage, GettingStarted, HarnessReview, SetupWi
 import { ErrorNotice, Loading, Pending } from './shared';
 import { savingAssignments } from './assignments';
 import { guardWindowClose } from './windowClose';
+import { onSidebarRestored, storedSidebar, storeSidebar } from './appPreferences';
 import type { CommandError, DaemonConnection, PeersView, StatusView } from './types';
 
 // In sidebar order. `keywords` are other words that find the screen in the palette.
@@ -48,6 +50,7 @@ const screens = {
   Imports: { icon: ArrowDownToLine, description: 'Skills that come from other git repos. Updates go into the Draft, so they are live at once; review them before you commit.', keywords: 'update upstream' },
   Assignment: { icon: LayoutGrid, description: 'Choose which Skills and Rules each Harness gets. Changes take effect immediately.', keywords: 'matrix toggle enable default' },
   Machines: { icon: Monitor, description: "Linked Machines exchange commits directly over SSH. Each applies the other's commits automatically.", keywords: 'peers connect link ssh' },
+  Activity: { icon: History, description: 'What changed on this Machine and when. This log stays on this Machine. It holds names, not content.', keywords: 'log timeline history events commits backup' },
   Settings: { icon: SettingsIcon, description: 'Harnesses, Git backup and the app on this Machine.', keywords: 'harness backup remote notifications' },
 } as const;
 type Screen = keyof typeof screens;
@@ -61,10 +64,6 @@ const blocked = () => dialogBusy() || !!document.querySelector('dialog[open]');
 const typed = new WeakSet<Element>();
 const canLeaveTyped = () => !openDialogs().some(dialog => typed.has(dialog)) || window.confirm('Discard what you typed?');
 const wideWindow = () => window.innerWidth >= 1000;
-const sidebarKey = 'sk1ll-sidebar-open';
-function storedSidebar() {
-  try { const value = localStorage.getItem(sidebarKey); return value === 'true' ? true : value === 'false' ? false : null; } catch { return null; }
-}
 export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; peers?: PeersView; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const drafts = status.report.drafts.length, conflicts = status.report.conflicts.length;
@@ -113,8 +112,9 @@ export function App() {
     // A narrow window starts collapsed; opening the sidebar there is for the moment.
     if (!wideWindow()) return;
     sidebarPreference.current = open;
-    try { localStorage.setItem(sidebarKey, String(open)); } catch { return; }
+    storeSidebar(open);
   }, []);
+  useEffect(() => onSidebarRestored(open => { sidebarPreference.current = open; if (wideWindow()) setSidebarOpen(open); }), []);
   const [skillsHandoff, setSkillsHandoff] = useState<SkillsHandoff>({});
   const librarySession = useRef(newLibrarySession);
   const [draftTarget, setDraftTarget] = useState<DraftTarget>();
@@ -412,6 +412,7 @@ export function App() {
         {screen === 'Draft' && <Draft peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
         {screen === 'Conflicts' && <Conflicts revision={revision} changed={changed} reviewDraft={reviewDraft} />}
         {screen === 'Imports' && <Imports openAdd={openAdd} imports={imports} changed={changed} reviewDraft={reviewDraft} />}
+        {screen === 'Activity' && <Activity revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
         {screen === 'Settings' && <Settings resolveBackup={() => setResolving('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
       </main>
     </SidebarInset>

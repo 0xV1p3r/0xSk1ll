@@ -150,6 +150,119 @@ command!(check_imports() => CheckImports((), &()));
 command!(remove_import(request: RemoveImportRequest) => RemoveImport((), &request));
 command!(conflict_diff(request: ConflictDiffRequest) => ConflictDiff((), &request));
 
+command!(item_history(query: HistoryQuery) => ItemHistory(&query, &()));
+command!(deleted_items() => DeletedItems((), &()));
+command!(compare_revisions(query: CompareQuery) => CompareRevisions(&query, &()));
+command!(preview_restore_revision(revision: RestoreRevision) => PreviewRestoreRevision(&revision, &()));
+command!(restore_revision(request: RestoreRevisionRequest) => RestoreRevision((), &request));
+command!(activity(query: sk1ll_daemon::local_api::ActivityQuery) => Activity(&query, &()));
+command!(
+    assignment_history(query: sk1ll_daemon::local_api::AssignmentHistoryQuery) =>
+    AssignmentHistory(&query, &())
+);
+command!(assignment_change(revision: u64) => AssignmentChange(&revision.to_string(), &()));
+command!(
+    compare_assignments(request: sk1ll_daemon::local_api::CompareAssignmentsRequest) =>
+    CompareAssignments((), &request)
+);
+command!(named_assignments() => NamedAssignments((), &()));
+command!(
+    save_named_assignment(request: sk1ll_daemon::local_api::SaveNamedAssignment) =>
+    SaveNamedAssignment((), &request)
+);
+command!(
+    rename_named_assignment(request: sk1ll_daemon::local_api::RenameNamedAssignment) =>
+    RenameNamedAssignment((), &request)
+);
+command!(
+    delete_named_assignment(request: sk1ll_daemon::local_api::DeleteNamedAssignment) =>
+    DeleteNamedAssignment((), &request)
+);
+command!(
+    preview_assignment_restore(request: sk1ll_daemon::local_api::RestoreAssignmentRequest) =>
+    PreviewAssignmentRestore((), &request)
+);
+command!(
+    restore_assignment(request: sk1ll_daemon::local_api::RestoreAssignmentRequest) =>
+    RestoreAssignment((), &request)
+);
+command!(export_config(request: ExportConfigRequest) => ExportConfig((), &request));
+command!(preview_restore_config(request: RestoreConfigRequest) => PreviewRestoreConfig((), &request));
+command!(restore_config(request: RestoreConfigRequest) => RestoreConfig((), &request));
+
+/// A configuration file the user chose: its text, and where it is, for display.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigFile {
+    pub path: String,
+    pub text: String,
+}
+
+/// The dialog for a configuration file, in the user's home directory.
+fn config_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: &str,
+) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    use tauri_plugin_dialog::DialogExt;
+    let dialog = app.dialog().file().set_title(title).add_filter("sk1ll configuration", &["toml"]);
+    match std::env::var_os("HOME") {
+        Some(home) => dialog.set_directory(home),
+        None => dialog,
+    }
+}
+
+/// Runs a file dialog and what follows it off the runtime.
+async fn with_file<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| local_error(e.to_string()))?
+}
+
+/// Writes an exported configuration where the user says in the system's save
+/// dialog, which asks before it replaces a file, and answers where; `None` if
+/// it was closed. As with [`pick_folder`], only this command opens it.
+#[tauri::command]
+pub async fn save_config_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, text: String) -> Result<Option<String>> {
+    with_file(move || {
+        let dialog = config_dialog(&app, "Export configuration").set_file_name("sk1ll-configuration.toml");
+        dialog.blocking_save_file().map(|path| save_config(path, &text)).transpose()
+    })
+    .await
+}
+
+/// Reads the configuration file the user chooses in the system's dialog;
+/// `None` if it was closed.
+#[tauri::command]
+pub async fn open_config_file<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Option<ConfigFile>> {
+    with_file(move || config_dialog(&app, "Restore configuration").blocking_pick_file().map(open_config).transpose())
+        .await
+}
+
+fn save_config(path: tauri_plugin_dialog::FilePath, text: &str) -> Result<String> {
+    let path = path.into_path().map_err(|e| local_error(e.to_string()))?;
+    sk1ll_core::portable::write_file(&path, text, true).map_err(|e| local_error(e.to_string()))?;
+    Ok(home_spelling(&path, std::env::var_os("HOME").map(PathBuf::from).as_deref()))
+}
+
+fn open_config(path: tauri_plugin_dialog::FilePath) -> Result<ConfigFile> {
+    let path = path.into_path().map_err(|e| local_error(e.to_string()))?;
+    let text = sk1ll_core::portable::read_file(&path).map_err(|e| local_error(e.to_string()))?;
+    Ok(ConfigFile { path: home_spelling(&path, std::env::var_os("HOME").map(PathBuf::from).as_deref()), text })
+}
+
+command!(recovery(query: RecoveryQuery) => Recovery(&query, &()));
+command!(preview_recovery_restore(select: RecoverySelection) => PreviewRecoveryRestore((), &select));
+command!(restore_recovered(request: RestoreRecovered) => RestoreRecovered((), &request));
+command!(preview_recovery_discard(select: RecoverySelection) => PreviewRecoveryDiscard((), &select));
+command!(discard_reviewed(request: DiscardReviewed) => DiscardReviewed((), &request));
+command!(export_recovered(request: ExportRecovered) => ExportRecovered((), &absolute_dest(request)));
+
+/// The folder chooser spells a folder in the home directory `~/…`, which the
+/// Daemon doesn't take for a place to write to.
+fn absolute_dest(mut request: ExportRecovered) -> ExportRecovered {
+    if let (Ok(rest), Some(home)) = (request.dest.strip_prefix("~"), std::env::var_os("HOME")) {
+        request.dest = PathBuf::from(home).join(rest);
+    }
+    request
+}
+
 impl Bridge {
     /// The config directories this app's environment points at: the Daemon
     /// usually runs without it, so this process sends the variables and the
@@ -256,7 +369,7 @@ pub async fn pick_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, start: Opt
     });
     let fallback = home.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app.dialog().file().set_title("Choose a config folder");
+        let mut dialog = app.dialog().file().set_title("Choose a folder");
         if let Some(dir) = start.filter(|d| d.is_dir()).or(fallback) {
             dialog = dialog.set_directory(dir);
         }
