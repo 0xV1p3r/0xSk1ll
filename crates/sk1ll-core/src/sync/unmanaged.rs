@@ -342,6 +342,7 @@ pub fn prepare(repo: &Repo, harnesses: &BTreeMap<String, Harness>, harness: &str
 /// Refuses ([`Error::PullPending`]) while a pull is pending, like every
 /// placement.
 pub fn complete(repo: &Repo, harnesses: &BTreeMap<String, Harness>, adoption: &Adoption) -> Result<()> {
+    let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Adopt);
     repo.require_no_pending_pull()?;
     let source = repo.personal_dir().join(&adoption.name);
     if !source.join("SKILL.md").is_file() {

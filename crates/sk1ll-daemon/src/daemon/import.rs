@@ -3,14 +3,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
-use sk1ll_core::Repo;
 use sk1ll_core::imports;
+use sk1ll_core::{ItemRef, Repo};
 use sk1ll_proto::ImportError;
 
+use crate::activity::NewActivity;
 use crate::error::{Error, Result};
 use crate::local_api::{
-    AddImportRequest, ImportUpdated, ImportsUpdated, ResolveImportRequest, ResolvedSource, SkillCandidate,
-    UpdateImportsRequest,
+    ActivityAction, AddImportRequest, ImportUpdated, ImportsUpdated, ResolveImportRequest, ResolvedSource,
+    SkillCandidate, UpdateImportsRequest,
 };
 
 impl Daemon {
@@ -46,7 +47,12 @@ impl Daemon {
                 .map(|(name, e)| ImportError { name: name.clone(), message: crate::auth::redact(e) })
                 .collect();
             let reports = Repo::open(d.repo_root())?.apply_updates(fetched, force);
-            d.reconcile(eng)?;
+            let reconciled = d.reconcile(eng);
+            if let Ok(reports) = &reports {
+                let changed = reports.iter().filter(|r| r.changed || r.old_commit.as_ref() != Some(&r.new_commit));
+                d.record_imports(ActivityAction::ImportUpdated, changed.map(|r| &*r.name));
+            }
+            reconciled?;
             Ok(ImportsUpdated { updated: reports?.into_iter().map(import_updated).collect(), failed })
         })
         .await
@@ -129,7 +135,11 @@ impl Daemon {
             d.require_repo()?;
             d.lock_repo(eng)?;
             let added = Repo::open(d.repo_root())?.add_fetched(given(&name), fetched);
-            d.reconcile(eng)?;
+            let reconciled = d.reconcile(eng);
+            if let Ok(added) = &added {
+                d.record_imports(ActivityAction::ImportAdded, [&*added.name]);
+            }
+            reconciled?;
             Ok(import_updated(added?))
         })
         .await
@@ -145,7 +155,9 @@ impl Daemon {
     pub(crate) fn remove_import(&self, eng: &mut Engine, name: &str, force: bool) -> Result<()> {
         self.require_repo()?;
         self.lock_repo(eng)?;
+        let removed = self.identified([ItemRef::Skill(name.into())]);
         Repo::open(self.repo_root())?.remove_import(name, force)?;
+        self.record(NewActivity { items: removed, ..NewActivity::new(ActivityAction::ImportRemoved) });
         self.reconcile(eng).map(drop)
     }
 
@@ -154,8 +166,19 @@ impl Daemon {
         self.require_repo()?;
         self.lock_repo(eng)?;
         let forked = Repo::open(self.repo_root())?.fork(name);
-        self.reconcile(eng)?;
-        Ok(forked?)
+        let reconciled = self.reconcile(eng);
+        if forked.is_ok() {
+            self.record_imports(ActivityAction::ImportForked, [name]);
+        }
+        reconciled?;
+        forked?;
+        Ok(())
+    }
+
+    fn record_imports<'a>(&self, action: ActivityAction, names: impl IntoIterator<Item = &'a str>) {
+        for item in self.identified(names.into_iter().map(|name| ItemRef::Skill(name.into()))) {
+            self.record(NewActivity { items: vec![item], ..NewActivity::new(action) });
+        }
     }
 
     pub(crate) async fn local_imports(self: &Arc<Self>, check: bool) -> Result<crate::local_api::ImportsView> {

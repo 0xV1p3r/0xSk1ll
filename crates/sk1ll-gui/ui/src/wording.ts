@@ -27,6 +27,11 @@ const rules: [RegExp, string][] = [
   [/; `sk1ll diff [^`]+`/g, ''],
   [/pull pending\. Finish `sk1ll pull` before syncing Harnesses/g, 'An update stopped half-way. Finish it on the Draft screen before you update Harnesses'],
   // Recovered content
+  [/^(\S+) has Draft changes, which this would replace\. Commit or restore them before adopting `[^`]+`/g, 'it has changes in the Draft, which this would replace. Commit or discard them first.'],
+  [/ has local content or a staged change\. Move it aside or restore `[^`]+` before adopting `[^`]+`/g, ' has changes in the Draft, which this would replace. Commit or discard them first.'],
+  [/recovered copy `[^`]+` is a skill link, which holds no content of its own; discard it/g, 'it is only a link and holds no content of its own. Delete the copy.'],
+  [/it goes to the same place as .*; restore only one of them/g, 'another copy goes to the same place. Bring back only one of them.'],
+  [/Finish the pull before discarding Draft recovery content/g, 'Finish the update on the Draft screen first'],
   [/see `sk1ll recover list`/g, `see ${recovered}`],
   [/, `sk1ll recover adopt [^`]+`/g, ''],
   [/finish with `sk1ll recover adopt [^`]+`/g, `bring it back from ${recovered}`],
@@ -51,6 +56,8 @@ const rules: [RegExp, string][] = [
   [/adopt it there with `sk1ll adopt [^`]+`/g, 'adopt it in the Library'],
   [/run `sk1ll adopt [^`]+` before editing/g, 'adopt it before editing'],
   [/; `sk1ll list` lists them/g, ''],
+  // History
+  [/ \(see `sk1ll list`, or `sk1ll history --deleted`\)/g, ''],
   // Backup and Machines
   [/name one with `sk1ll backup set <url>`/g, 'add one in Settings'],
   [/name an empty one with `sk1ll backup set <url>`/g, 'choose an empty one in Settings'],

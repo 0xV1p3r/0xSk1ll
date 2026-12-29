@@ -191,6 +191,10 @@ impl Daemon {
 
     /// `POST /push`: pushes commits now.
     pub(crate) async fn push(self: &Arc<Self>) -> Result<PushResult> {
+        self.push_as(false).await
+    }
+
+    async fn push_as(self: &Arc<Self>, automatic: bool) -> Result<PushResult> {
         self.blocking(|d, eng| {
             d.require_repo()?;
             d.lock_repo(eng)?;
@@ -199,8 +203,15 @@ impl Daemon {
             d.require_origin()
         })
         .await?;
+        let before = plumbing::remote_head(self.repo_root()).ok().flatten();
         let result = self.push_pending().await;
-        self.blocking(|d, eng| d.reconcile(eng)).await?;
+        let result = self
+            .blocking(move |d, eng| {
+                d.record_backup(automatic, before.as_deref(), &result);
+                d.reconcile(eng)?;
+                Ok(result)
+            })
+            .await?;
         match result {
             Ok(pushed) => Ok(PushResult { pushed }),
             Err(Error::Internal(e)) => {
@@ -231,6 +242,9 @@ impl Daemon {
                 lc.confirm_backup(has, now());
             });
             d.lock_repo(eng)?;
+            if let Some(tip) = plumbing::rev(root, "HEAD")? {
+                d.record_incoming(Some(&Source::Backup), None, &tip);
+            }
             // An empty remote: a new repo, set up like one of `init`'s.
             if !plumbing::needs_harness_review(root)? {
                 d.adopt_presets()?;
@@ -347,6 +361,7 @@ impl Daemon {
             req.reviewed.into_iter().flatten().map(|entry| (entry.item, entry.fingerprint)).collect();
         let sha = repo.commit_reviewed(&items, &message, author.as_deref(), &reviewed)?;
         self.note(|lc| lc.mark_draft_commit_complete());
+        self.record_commit(&sha, &items);
         tracing::info!("committed {} as {sha}", items.iter().map(ToString::to_string).collect::<Vec<_>>().join(", "));
         Ok(CommitResponse { sha, items, message })
     }
@@ -391,7 +406,7 @@ pub(crate) async fn back_up_automatically(d: Arc<Daemon>) {
                 continue;
             }
         }
-        match d.push().await {
+        match d.push_as(true).await {
             Ok(_) => {}
             Err(Error::Conflict(e)) => {
                 tracing::warn!("automatic backup: {e}");

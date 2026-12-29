@@ -228,7 +228,7 @@ pub(crate) fn recovery_target_changed(id: Option<&ItemId>) -> Error {
 }
 
 /// The harness name recovery records for repo content that adopting replaced.
-pub(super) const REPO_HOLDER: &str = "repo";
+pub(crate) const REPO_HOLDER: &str = "repo";
 
 /// Refuses a repo destination whose directories below the repo root are
 /// reached through a symlink: what it leads to isn't the repo's to replace.

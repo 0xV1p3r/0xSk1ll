@@ -206,4 +206,50 @@ endpoints! {
     /// 409 if its Assignment moved on, 503 if it isn't connected or didn't
     /// say whether it made the change.
     SetPeerAssignment: PUT "/peers/{id}/assignment", &'a str, AssignmentChanges => AssignmentUpdate;
+
+    /// An item's revisions, newest first, across renames.
+    ItemHistory: GET "/history", &'a super::HistoryQuery, () => super::ItemHistory;
+    /// The items in history that the working tree doesn't have.
+    DeletedItems: GET "/history/deleted", (), () => Vec<super::DeletedItem>;
+    CompareRevisions: GET "/history/compare", &'a super::CompareQuery, () => super::Comparison;
+    /// What restoring a revision into the Draft would do. It writes nothing.
+    PreviewRestoreRevision: GET "/history/restore", &'a super::RestoreRevision, () => super::RestorePreview;
+    /// 409 if it changed since its preview, or has Draft changes nobody said to replace.
+    RestoreRevision: POST "/history/restore", (), super::RestoreRevisionRequest => super::RestoredRevision;
+    /// This Machine's activity log, newest first.
+    Activity: GET "/activity", &'a crate::local_api::ActivityQuery, () => crate::local_api::ActivityPage;
+    /// The recorded changes of this Machine's Assignment, newest first.
+    AssignmentHistory: GET "/assignment/history", &'a AssignmentHistoryQuery, () => super::AssignmentHistory;
+    /// One recorded change, by the revision it made, with what it changed.
+    AssignmentChange: GET "/assignment/history/{revision}", &'a str, () => AssignmentChangeDetails;
+    CompareAssignments: POST "/assignment/history/compare", (), CompareAssignmentsRequest => AssignmentComparison;
+    /// The Assignments kept under a name, newest first.
+    NamedAssignments: GET "/assignment/snapshots", (), () => Vec<NamedAssignment>;
+    /// 409 if the name is taken.
+    SaveNamedAssignment: POST "/assignment/snapshots", (), super::SaveNamedAssignment => Vec<NamedAssignment>;
+    RenameNamedAssignment: POST "/assignment/snapshots/rename", (), super::RenameNamedAssignment => Vec<NamedAssignment>;
+    DeleteNamedAssignment: POST "/assignment/snapshots/delete", (), super::DeleteNamedAssignment => Vec<NamedAssignment>;
+    /// What an undo or a restore would do; changes nothing.
+    PreviewAssignmentRestore: POST "/assignment/restore/preview", (), RestoreAssignmentRequest => AssignmentRestorePreview;
+    /// Makes a previewed undo or restore: 409 if anything changed since.
+    RestoreAssignment: POST "/assignment/restore", (), RestoreAssignmentRequest => AssignmentUpdate;
+    /// This Machine's configuration as a file's text. The client writes it.
+    ExportConfig: POST "/config/export", (), ExportConfigRequest => ExportedConfig;
+    /// What restoring such a file would do. Changes nothing.
+    PreviewRestoreConfig: POST "/config/preview", (), RestoreConfigRequest => RestoreConfigPreview;
+    /// 409 if anything it depends on changed since its preview.
+    RestoreConfig: POST "/config/restore", (), RestoreConfigRequest => RestoredConfig;
+    /// Recovered entries by the operation that set them aside.
+    Recovery: GET "/recovery", &'a RecoveryQuery, () => RecoveryGroups;
+    /// Where each entry would go, and what can't be restored; changes
+    /// nothing.
+    PreviewRecoveryRestore: POST "/recovery/restore/preview", (), RecoverySelection => sk1ll_core::recovery::RestorePlan;
+    /// What became of each entry.
+    RestoreRecovered: POST "/recovery/restore", (), super::RestoreRecovered => Vec<sk1ll_core::recovery::Restored>;
+    /// What deleting the entries would lose; changes nothing.
+    PreviewRecoveryDiscard: POST "/recovery/discard/preview", (), RecoverySelection => sk1ll_core::recovery::DiscardPlan;
+    /// What became of each entry.
+    DiscardReviewed: POST "/recovery/discard", (), super::DiscardReviewed => Vec<sk1ll_core::recovery::Discarded>;
+    /// Copies entries into a new directory; they stay in recovery.
+    ExportRecovered: POST "/recovery/export", (), super::ExportRecovered => RecoveryExport;
 }

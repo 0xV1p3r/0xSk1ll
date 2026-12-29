@@ -585,7 +585,9 @@ fn recover_adopt_keeps_an_entry_whose_copy_left_something_out() {
 
 #[test]
 fn pruning_never_deletes_recursively() {
-    for case in ["new file", "new directory", "edited file", "renamed away"] {
+    let cases = ["new file", "new directory", "edited file", "renamed away"];
+    // A reviewed discard deletes the same way: only what was listed.
+    for (case, discard) in cases.into_iter().flat_map(|case| [(case, false), (case, true)]) {
         let d = Displacement::new("skill update");
         let _home = d.home.enter();
         apply(&d.repo, &d.action()).unwrap();
@@ -603,24 +605,31 @@ fn pruning_never_deletes_recursively() {
                 "renamed away" => fs::rename(path.join("SKILL.md"), &target).unwrap(),
                 _ => unreachable!(),
             },
-            || recovery::prune(after_grace()),
-        )
-        .unwrap();
+            || {
+                if !discard {
+                    return recovery::prune(after_grace()).unwrap();
+                }
+                let step = recovery::discard_plan(&d.repo, std::slice::from_ref(&entry.id)).unwrap().entries.remove(0);
+                let listed = [recovery::Listed { id: step.id, fingerprint: step.fingerprint }];
+                let results = recovery::discard_reviewed(&d.repo, &listed, true);
+                results.into_iter().filter(|result| result.error.is_none()).map(|result| result.id).collect()
+            },
+        );
         match case {
             "renamed away" => {
-                assert_eq!(pruned, std::slice::from_ref(&entry.id), "{case}");
-                assert!(recovery::entries(d.repo.root()).unwrap().is_empty(), "{case}");
+                assert_eq!(pruned, std::slice::from_ref(&entry.id), "{case} {discard}");
+                assert!(recovery::entries(d.repo.root()).unwrap().is_empty(), "{case} {discard}");
                 assert_eq!(fs::read_to_string(&outside).unwrap(), "PDFs.\n");
             }
             _ => {
-                assert!(!pruned.contains(&entry.id), "{case}");
-                assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed, "{case}");
+                assert!(!pruned.contains(&entry.id), "{case} {discard}");
+                assert!(recovery::entry(d.repo.root(), &entry.id).unwrap().changed, "{case} {discard}");
                 let kept = match case {
                     "new file" => ("new.md", "New.\n"),
                     "new directory" => ("new/deeper.md", "New.\n"),
                     _ => ("SKILL.md", "Edited.\n"),
                 };
-                assert_eq!(fs::read_to_string(content.join(kept.0)).unwrap(), kept.1, "{case}");
+                assert_eq!(fs::read_to_string(content.join(kept.0)).unwrap(), kept.1, "{case} {discard}");
             }
         }
     }

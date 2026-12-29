@@ -133,6 +133,10 @@ impl Daemon {
         Self::require_sync_ready(&Repo::open_git_only(self.repo_root())?)?;
         self.require_reviewed_harnesses()?;
         self.refresh_assignment()?;
+        let _operation = force.then(|| {
+            use sk1ll_core::recovery::{Operation, Reason};
+            Operation::begin(Reason::ForcedSync)
+        });
         let snapshot = self.applied();
         let reviewed = if let Some(fingerprint) = fingerprint {
             let root = self.repo_root();

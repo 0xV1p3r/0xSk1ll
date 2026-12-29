@@ -18,6 +18,7 @@ The GUI now names what happens to the user's content:
 | Adopt an unmanaged skill | `sk1ll adopt` | Adopt |
 | Overwrite | `sk1ll sync --force` | Use Draft version |
 | Discard a recovered entry | `sk1ll recover discard` | Delete copy |
+| Export recovered entries | `sk1ll recover export` | Export |
 | Keep mine | `sk1ll pull --keep` | Keep my version |
 | Sync | `sk1ll sync` | Update Harnesses |
 

@@ -304,18 +304,16 @@ impl Peers {
     }
 
     /// Moves the link with `key` on to `stage`, if it may.
-    pub(crate) fn settle(&self, id: &str, key: &str, stage: Stage) -> anyhow::Result<()> {
-        self.change(false, |links| {
+    pub(crate) fn settle(&self, id: &str, key: &str, stage: Stage) -> anyhow::Result<Option<Stage>> {
+        let before = self.change(false, |links| {
             let link = links.iter_mut().find(|link| link.id == id && link.key == key);
-            if let Some(link) = link.filter(|link| link.stage.may_become(stage)) {
-                link.stage = stage;
-            }
+            link.filter(|link| link.stage.may_become(stage)).map(|link| std::mem::replace(&mut link.stage, stage))
         })?;
         // One that is connected may still have destinations that fail.
         if !stage.dials() {
             lock(&self.live).forget_problems(id);
         }
-        Ok(())
+        Ok(before)
     }
 
     /// Has the dialer try every link again now that isn't connected.

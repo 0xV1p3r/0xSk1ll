@@ -10,6 +10,7 @@
 //!   as a backup, with the user's own Git credentials.
 //! - Conflicts are reported, never overwritten without an explicit action.
 
+mod activity;
 mod api;
 pub mod auth;
 pub mod client;

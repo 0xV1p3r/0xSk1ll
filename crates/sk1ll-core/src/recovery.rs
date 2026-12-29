@@ -63,14 +63,28 @@ use crate::{Error, IoExt, ItemId, ItemRef, Repo, Result};
 
 mod adopt;
 mod aside;
+mod export;
+mod groups;
+mod operation;
 mod provenance;
+mod select;
 mod store;
+mod usage;
 
 use adopt::Resolver;
 pub(crate) use aside::{Aside, Keep, SetAside, forget_emptied, rescue};
+pub use export::{Exported, ExportedEntry, MANIFEST, export, harness_dirs};
+pub use groups::{Filter, Group, Groups, groups};
+pub(crate) use operation::{Mark, lenient as lenient_mark};
+pub use operation::{Operation, Reason};
 pub(crate) use provenance::{Provenance, RepoIdentity};
+pub use select::{
+    Destination, DiscardPlan, DiscardStep, Discarded, Listed, RestorePlan, RestoreStep, Restored, discard_plan,
+    discard_reviewed, restore, restore_plan,
+};
 pub(crate) use store::{Record, find, get, make_dirs as make_private_dirs, records, reindex, settle};
 pub use store::{area, root, stamp};
+pub use usage::Usage;
 
 /// How long an unchanged entry is kept before [`prune`] removes it.
 pub const GRACE: Duration = Duration::from_secs(10 * 60);
@@ -153,6 +167,10 @@ pub struct Entry {
     pub path: PathBuf,
     /// Unix seconds.
     pub displaced_at: u64,
+    /// The [`Operation`] that set it aside; none for an entry of a version
+    /// that didn't record it.
+    pub operation: Option<String>,
+    pub reason: Reason,
     pub state: State,
     /// It differs from what was expected to be set aside, or is kept as
     /// such: never pruned. See [`State`] for what that means to the user.
@@ -168,6 +186,11 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// The group it is in ([`groups`]): its operation, else itself alone.
+    pub fn group(&self) -> &str {
+        self.operation.as_deref().unwrap_or(&self.id)
+    }
+
     /// Whether [`adopt`] can tell where the content goes.
     pub fn adoptable(&self) -> bool {
         self.target.is_some()
@@ -176,14 +199,39 @@ impl Entry {
     fn classify(record: Record, repo_root: &Path, resolver: Option<&Resolver>) -> Self {
         let item = item_of(&record, repo_root);
         let target = resolver.and_then(|resolver| resolver.adoptable(&record)).map(|target| target.path);
-        let Record { id, harness, kind, item_id, dest, path, displaced_at, changed, overwritten, .. } = record;
+        let state = record.state();
+        let Record {
+            id,
+            harness,
+            kind,
+            item_id,
+            dest,
+            path,
+            displaced_at,
+            changed,
+            overwritten,
+            operation,
+            reason,
+            ..
+        } = record;
         let source = if kind == Kind::Draft { Source::Pull } else { Source::Harness };
-        let state = match (overwritten, changed) {
-            (true, _) => State::Overwritten,
-            (false, true) => State::Changed,
-            (false, false) => State::Unchanged,
-        };
-        Self { id, harness, source, kind, item, item_id, dest, path, displaced_at, state, changed, overwritten, target }
+        Self {
+            id,
+            harness,
+            source,
+            kind,
+            item,
+            item_id,
+            dest,
+            path,
+            displaced_at,
+            operation,
+            reason,
+            state,
+            changed,
+            overwritten,
+            target,
+        }
     }
 }
 
@@ -303,6 +351,7 @@ fn text_diff(entry: Entry, target: Option<PathBuf>) -> Result<Diff> {
 /// (which copies leave out), extended attributes (which no copy takes), or
 /// a write since, keeps it, as changed. Returns where the content went.
 pub fn adopt(repo: &Repo, id: &str, lock: &crate::EngineLock) -> Result<PathBuf> {
+    let _operation = Operation::begin(Reason::Adopt);
     adopt::adopt(repo, id, lock)
 }
 

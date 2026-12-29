@@ -1,0 +1,385 @@
+{
+  "app_preferences": [
+    {
+      "check_updates": true,
+      "editor": "zed",
+      "sidebar": false,
+      "theme": "dark"
+    },
+    {}
+  ],
+  "config_file": {
+    "path": "~/laptop.toml",
+    "text": "version = 1\n"
+  },
+  "export_request": [
+    {
+      "app": {
+        "check_updates": true,
+        "editor": "zed",
+        "sidebar": false,
+        "theme": "dark"
+      }
+    },
+    {
+      "app": null
+    }
+  ],
+  "exported": {
+    "text": "kind = \"sk1ll-machine-configuration\"\n",
+    "warnings": [
+      "tool uses /opt/tool"
+    ]
+  },
+  "harness_effect": {
+    "added": {
+      "after": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "before": null,
+      "effect": "added",
+      "name": "claude",
+      "problem": null
+    },
+    "changed": {
+      "after": null,
+      "before": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "effect": "changed",
+      "name": "claude",
+      "problem": "`claude` overlaps"
+    },
+    "disabled": {
+      "after": {
+        "available": false,
+        "configured": true,
+        "enabled": false,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "before": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "effect": "disabled",
+      "name": "claude",
+      "problem": null
+    },
+    "enabled": {
+      "after": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "before": {
+        "available": false,
+        "configured": true,
+        "enabled": false,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "effect": "enabled",
+      "name": "claude",
+      "problem": null
+    },
+    "unchanged": {
+      "after": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "before": {
+        "available": false,
+        "configured": true,
+        "enabled": true,
+        "harness": {
+          "home": "~/.claude",
+          "instructions": "~/.claude/CLAUDE.md",
+          "instructions_format": "block",
+          "kind": "claude",
+          "mode": "symlink",
+          "skills": "~/.claude/skills"
+        },
+        "installed": true,
+        "name": "claude",
+        "preset": true
+      },
+      "effect": "unchanged",
+      "name": "claude",
+      "problem": null
+    }
+  },
+  "preview": {
+    "app": {
+      "check_updates": true,
+      "editor": "zed",
+      "sidebar": false,
+      "theme": "dark"
+    },
+    "assignment": {
+      "changed": true,
+      "harnesses": [
+        {
+          "harness": "claude",
+          "new_rules_default": null,
+          "new_skills_default": {
+            "after": true,
+            "before": false
+          },
+          "off": [
+            "rule:style"
+          ],
+          "on": [
+            "skill:deploy"
+          ],
+          "synced": true
+        }
+      ],
+      "missing": [
+        {
+          "id": "01J0GONE",
+          "kind": "skill",
+          "name": "gone"
+        },
+        {
+          "id": "01J0OTHER",
+          "kind": "rule",
+          "name": null
+        }
+      ],
+      "new_harnesses_default": {
+        "after": true,
+        "before": false
+      }
+    },
+    "contents": {
+      "assignment": true,
+      "harnesses": true,
+      "notifications": true
+    },
+    "fingerprint": "sha256:12",
+    "harnesses": [
+      {
+        "after": {
+          "available": false,
+          "configured": true,
+          "enabled": true,
+          "harness": {
+            "home": "~/.claude",
+            "instructions": "~/.claude/CLAUDE.md",
+            "instructions_format": "block",
+            "kind": "claude",
+            "mode": "symlink",
+            "skills": "~/.claude/skills"
+          },
+          "installed": true,
+          "name": "claude",
+          "preset": true
+        },
+        "before": {
+          "available": false,
+          "configured": true,
+          "enabled": false,
+          "harness": {
+            "home": "~/.claude",
+            "instructions": "~/.claude/CLAUDE.md",
+            "instructions_format": "block",
+            "kind": "claude",
+            "mode": "symlink",
+            "skills": "~/.claude/skills"
+          },
+          "installed": true,
+          "name": "claude",
+          "preset": true
+        },
+        "effect": "enabled",
+        "name": "claude",
+        "problem": null
+      }
+    ],
+    "kept": [
+      "agents"
+    ],
+    "not_detected": [
+      "codex"
+    ],
+    "notifications": {
+      "after": true,
+      "before": false
+    },
+    "path": "/home/dev/.config/sk1ll/machine.toml",
+    "paths": [
+      {
+        "exists": false,
+        "from": "/home/ada/tool",
+        "harnesses": [
+          "tool"
+        ],
+        "portable": false,
+        "suggested": "~/tool",
+        "to": "/home/ada/tool"
+      }
+    ],
+    "placed": [
+      {
+        "dest": "/home/dev/.claude/skills/deploy",
+        "harness": "claude",
+        "item": "skill",
+        "kind": "remove",
+        "name": "deploy",
+        "reason": null
+      }
+    ],
+    "problems": [
+      "nothing to restore"
+    ],
+    "sync": [
+      {
+        "dest": "/home/dev/.claude/skills/deploy",
+        "harness": "claude",
+        "item": "skill",
+        "kind": "create",
+        "name": "deploy",
+        "reason": null
+      }
+    ],
+    "unfinished": true,
+    "warnings": [
+      "an earlier restore stopped half-way"
+    ]
+  },
+  "restore_request": [
+    {
+      "document": "kind = \"sk1ll-machine-configuration\"\n",
+      "fingerprint": null,
+      "mappings": [
+        {
+          "from": "/mnt/data",
+          "to": "~/data"
+        }
+      ],
+      "parts": {
+        "assignment": true,
+        "harnesses": true,
+        "notifications": false
+      }
+    },
+    {
+      "document": "kind = \"sk1ll-machine-configuration\"\n",
+      "fingerprint": "sha256:12",
+      "mappings": [
+        {
+          "from": "/mnt/data",
+          "to": "~/data"
+        }
+      ],
+      "parts": {
+        "assignment": true,
+        "harnesses": true,
+        "notifications": false
+      }
+    }
+  ],
+  "restored": [
+    {
+      "complete": true,
+      "errors": [],
+      "paused": [],
+      "previous": null
+    },
+    {
+      "complete": false,
+      "errors": [
+        "machine.toml was edited meanwhile"
+      ],
+      "paused": [
+        "claude"
+      ],
+      "previous": "/home/dev/.local/state/sk1ll/machine-before-restore.pending.toml"
+    }
+  ],
+  "theme": {
+    "dark": "dark",
+    "light": "light",
+    "system": "system"
+  }
+}

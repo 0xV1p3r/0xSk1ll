@@ -25,16 +25,22 @@ use crate::daemon::Daemon;
 use crate::error::{Error, Result};
 use crate::local_api::endpoints as ep;
 use crate::local_api::{
-    API_HEADER, API_VERSION, AddImportRequest, AssignmentSnapshot, AssignmentUpdate, CommitMessage, CommitRequest,
-    CommitResponse, ConflictTarget, ConflictView, DiffView, DiscardRecoveredRequest, DiscardRecoveredResult,
-    DraftEntry, Endpoint, Event, Fresh, HarnessApplied, HarnessChangeRequest, HarnessChoice, HarnessPreview,
-    HarnessSettings, HarnessView, ImportName, ImportUpdated, ImportsUpdated, InstructionPreview, ItemQuery, ItemView,
-    ItemsQuery, PeersView, PullKeepRequest, PullKeepResult, PullResult, PushResult, RemoveImportRequest,
-    ResolveImportRequest, ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate, SetHarnessEnabled,
-    StatusView, SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
+    API_HEADER, API_VERSION, AddImportRequest, AssignmentOrigin, AssignmentSnapshot, AssignmentUpdate, CommitMessage,
+    CommitRequest, CommitResponse, ConflictTarget, ConflictView, DiffView, DiscardRecoveredRequest,
+    DiscardRecoveredResult, DraftEntry, Endpoint, Event, Fresh, HarnessApplied, HarnessChangeRequest, HarnessChoice,
+    HarnessPreview, HarnessSettings, HarnessView, ImportName, ImportUpdated, ImportsUpdated, InstructionPreview,
+    ItemQuery, ItemView, ItemsQuery, PeersView, PullKeepRequest, PullKeepResult, PullResult, PushResult,
+    RemoveImportRequest, ResolveImportRequest, ResolvedSource, RestoreRequest, RestoreResponse, ReviewedImportUpdate,
+    SetHarnessEnabled, StatusView, SyncPreviewQuery, SyncRequest, SyncResult, UpdateImportQuery, UpdateImportsRequest,
 };
 
 use crate::store::AssignmentWrite;
+
+mod activity;
+mod assignment_history;
+mod history;
+mod portable;
+mod recovery;
 
 type St = State<Arc<Daemon>>;
 
@@ -128,6 +134,38 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::RenameHarness, rename_harness)
         .at(ep::CopyHarnessAssignment, copy_harness_assignment)
         .at(ep::Events, events)
+        .at(ep::ItemHistory, history::history)
+        .at(ep::DeletedItems, history::deleted)
+        .at(ep::CompareRevisions, history::compare)
+        .at(ep::PreviewRestoreRevision, history::preview)
+        .at(ep::RestoreRevision, history::restore)
+        .at(ep::Activity, activity::activity)
+        .at(ep::AssignmentHistory, assignment_history::history)
+        .at(ep::AssignmentChange, assignment_history::change)
+        .at(ep::CompareAssignments, assignment_history::compare)
+        .at(ep::NamedAssignments, assignment_history::snapshots)
+        .at(ep::SaveNamedAssignment, assignment_history::save_snapshot)
+        .at(ep::RenameNamedAssignment, assignment_history::rename_snapshot)
+        .at(ep::DeleteNamedAssignment, assignment_history::delete_snapshot)
+        .at(ep::PreviewAssignmentRestore, assignment_history::preview_restore)
+        .at(ep::RestoreAssignment, assignment_history::restore)
+        .at(ep::ExportConfig, portable::export)
+        .at_with(
+            ep::PreviewRestoreConfig,
+            handle(ep::PreviewRestoreConfig, portable::preview)
+                .layer(axum::extract::DefaultBodyLimit::max(portable::MAX_BODY)),
+        )
+        .at_with(
+            ep::RestoreConfig,
+            handle(ep::RestoreConfig, portable::restore)
+                .layer(axum::extract::DefaultBodyLimit::max(portable::MAX_BODY)),
+        )
+        .at(ep::Recovery, recovery::groups)
+        .at(ep::PreviewRecoveryRestore, recovery::preview_restore)
+        .at(ep::RestoreRecovered, recovery::restore)
+        .at(ep::PreviewRecoveryDiscard, recovery::preview_discard)
+        .at(ep::DiscardReviewed, recovery::discard)
+        .at(ep::ExportRecovered, recovery::export)
         .layer(middleware::from_fn_with_state(d.clone(), require_repo))
         .layer(middleware::from_fn(check_api_version))
         .layer(middleware::from_fn(run_to_the_end))
@@ -200,6 +238,7 @@ async fn require_repo(State(d): St, request: Request, next: Next) -> Result<Resp
         ep::SuggestInstance::ROUTE,
         ep::MachineConfigPath::ROUTE,
         ep::Assignment::ROUTE,
+        ep::Activity::ROUTE,
     ];
     if !repo_free.contains(&path) && !path.starts_with("/setup/") && !path.starts_with("/peers/") {
         d.require_repo()?;
@@ -745,7 +784,7 @@ async fn set_assignment(
     State(d): St,
     Json(changes): Json<sk1ll_proto::AssignmentChanges>,
 ) -> Result<Json<AssignmentUpdate>> {
-    Ok(Json(d.write_assignment(AssignmentWrite::Changes(changes)).await?))
+    Ok(Json(d.write_assignment(AssignmentWrite::Changes(changes), AssignmentOrigin::Local).await?))
 }
 
 async fn set_harness_assignment(
@@ -754,7 +793,7 @@ async fn set_harness_assignment(
     Json(body): Json<sk1ll_proto::SetHarnessAssignment>,
 ) -> Result<Json<AssignmentUpdate>> {
     let write = AssignmentWrite::Harness { harness, enabled: body.enabled };
-    Ok(Json(d.write_assignment(write).await?))
+    Ok(Json(d.write_assignment(write, AssignmentOrigin::Local).await?))
 }
 
 async fn copy_harness_assignment(

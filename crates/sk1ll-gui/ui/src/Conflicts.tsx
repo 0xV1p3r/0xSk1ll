@@ -10,6 +10,7 @@ import { api } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { itemLabels } from './draftReview';
 import { plural } from './model';
+import { Recovery, useRecovery } from './Recovery';
 import { reverseUnified } from './textDiff';
 import { Details, DiffView, ErrorNotice, Loading, Nothing, Notice, Pending, SectionTitle, When } from './shared';
 import type { ConflictView, DiffView as DiffResponse, RecoveryState } from './types';
@@ -162,20 +163,19 @@ export function InDraft({ name, item, reviewDraft }: { name?: string; item?: str
 export function Conflicts({ revision, changed, reviewDraft }: { revision: number; changed: () => void; reviewDraft: (item?: string) => void }) {
   const [adopted, setAdopted] = useState<Adopted>();
   const conflicts = useResource(api.conflicts, revision);
-  const displaced = useResource(api.recovered, revision);
-  const ready = (!conflicts.loading || !!conflicts.data) && (!displaced.loading || !!displaced.data);
-  const total = (conflicts.data?.length ?? 0) + (displaced.data?.length ?? 0);
+  const recovery = useRecovery(revision);
+  const displaced = recovery.data?.groups.flatMap(group => group.entries);
+  const ready = (!conflicts.loading || !!conflicts.data) && (!recovery.loading || !!recovery.data);
+  const total = (conflicts.data?.length ?? 0) + (recovery.data?.total ?? 0);
   return <>
     <InDraft {...adopted} reviewDraft={reviewDraft} />
-    <ErrorNotice error={conflicts.error} /><ErrorNotice error={displaced.error} />
+    <ErrorNotice error={conflicts.error} /><ErrorNotice error={recovery.error} />
     {!ready && <Loading rows={2} />}
-    {ready && conflicts.data?.length === 0 && displaced.data?.length === 0 && <Nothing icon={Check} title="No Conflicts">Every Harness has what this Machine's Draft says.</Nothing>}
+    {ready && conflicts.data?.length === 0 && recovery.data?.total === 0 && !recovery.data.unreadable && <Nothing icon={Check} title="No Conflicts">Every Harness has what this Machine's Draft says.</Nothing>}
     {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="These were changed outside sk1ll, so it left them alone. Choose which version to keep.">
       {conflicts.data.map(entry => <Conflict key={`${entry.harness}/${entry.name}/${entry.dest}`} entry={entry} revision={revision} expanded={total <= 3} displaced={false} changed={changed} adopted={setAdopted} />)}
     </Section>}
-    {ready && !!displaced.data?.length && <Section title="Recovered content" description="Copies sk1ll kept when it replaced a file or you discarded changes. Bring one back into the Draft, or delete it for good."
-      action={displaced.data.length > 1 && <DiscardAll entries={displaced.data} changed={changed} />}>
-      {displaced.data.map(entry => <Conflict key={entry.id} entry={entry} revision={revision} expanded={total <= 3} displaced changed={changed} adopted={setAdopted} />)}
-    </Section>}
+    {ready && <Recovery all={recovery} revision={revision} changed={changed} expanded={total <= 3} action={displaced && displaced.length > 1 && <DiscardAll entries={displaced} changed={changed} />}
+      renderEntry={entry => <Conflict entry={entry} revision={revision} expanded={total <= 3} displaced changed={changed} adopted={setAdopted} />} />}
   </>;
 }

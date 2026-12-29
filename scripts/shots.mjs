@@ -46,6 +46,38 @@ const states = {
   "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review and merge", click: true }] },
   "settings": { scenario: "default", steps: [{ at: "nav button", text: "Settings", click: true }] },
   "draft": { scenario: "default", steps: [{ at: "nav button", text: "Draft", click: true }] },
+  "library-history": { scenario: "default", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "History", click: true },
+    { at: "[role=dialog] ol button", text: "Say what it reviews", click: true }] },
+  "library-deleted": { scenario: "default", steps: [
+    { at: "#main button", text: "Deleted items", click: true }, { at: "[role=dialog] ul button", text: "changelog", click: true },
+    { at: "[role=dialog] button", text: "Restore into Draft", click: true }] },
+  "activity": { scenario: "default", steps: [{ at: "nav button", text: "Activity", click: true }] },
+  "activity-filtered": { scenario: "default", steps: [
+    { at: "nav button", text: "Activity", click: true }, { at: "#activity-action", pick: "backup_failed" }] },
+  "assignment-history": { scenario: "default", steps: [
+    { at: "nav button", text: "Assignment", click: true }, { at: "#main button", text: "History", click: true },
+    { at: 'button[aria-label="Details of revision 41"]', click: true }] },
+  "assignment-undo": { scenario: "default", steps: [
+    { at: "nav button", text: "Assignment", click: true }, { at: "#main button", text: "History", click: true },
+    { at: 'button[aria-label="Undo revision 41"]', click: true }] },
+  "assignment-snapshots": { scenario: "default", steps: [
+    { at: "nav button", text: "Assignment", click: true }, { at: "#main button", text: "History", click: true },
+    { at: "[role=dialog] button", text: "Snapshots", click: true }, { at: 'button[aria-label^="Compare Before"]', click: true }] },
+  "settings-restore": { scenario: "default", steps: [
+    { at: "nav button", text: "Settings", click: true }, { at: "#main button", text: "Restore configuration", click: true }] },
+  "recovery": { scenario: "recovery", steps: [
+    { at: "nav button", text: "Conflicts", click: true }, { at: "#main section button", text: "Changes you discarded", click: true },
+    { at: '[role=checkbox][aria-label^="Select Changes you discarded"]', click: true }] },
+  "recovery-restore": { scenario: "recovery", steps: [
+    { at: "nav button", text: "Conflicts", click: true }, { at: '[role=checkbox][aria-label^="Select Replaced with"]', click: true },
+    { at: '[role=checkbox][aria-label="Select code-review from claude"]', click: true }, { at: "#main button", text: "Bring back…", click: true }] },
+  "recovery-delete": { scenario: "recovery", steps: [
+    { at: "nav button", text: "Conflicts", click: true }, { at: '[role=checkbox][aria-label^="Select Changes you discarded"]', click: true },
+    { at: "#main button", text: "Delete…", click: true }] },
+  "recovery-export": { scenario: "recovery", steps: [
+    { at: "nav button", text: "Conflicts", click: true }, { at: '[role=checkbox][aria-label^="Select Changes you discarded"]', click: true },
+    { at: "#main button", text: "Export…", click: true }] },
   "clone": { scenario: "first-run", steps: [
     { at: "input[value=clone]", click: true }, { at: "button", text: "Continue", click: true }] },
 };
@@ -131,6 +163,8 @@ async function shoot(url, pref, file, steps = []) {
           if (step.type) await send("Input.insertText", { text: step.type });
           await idle();
         }
+        // With virtual time paused, the first capture can be of the frame before the last step's; it brings on the next one.
+        await send("Page.captureScreenshot", { format: "png" });
         const { data } = await send("Page.captureScreenshot", { format: "png" });
         writeFileSync(file, Buffer.from(data, "base64"));
       })(),

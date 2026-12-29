@@ -22,9 +22,20 @@
 //! instances and their names (ADR 0009).
 
 pub mod endpoints;
+
+mod activity;
+mod assignment_history;
+mod history;
+mod portable;
+mod recovery;
 mod types;
 
+pub use activity::*;
+pub use assignment_history::*;
+pub use history::*;
 pub use hyper::Method;
+pub use portable::*;
+pub use recovery::*;
 use serde::Serialize;
 pub use types::*;
 

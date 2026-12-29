@@ -12,6 +12,6 @@ No other Machine holds an authoritative copy. What another Machine shows of this
 - The daemon watches `assignment.json` so hand edits take effect too. A pending Harness rename is finished by the Engine, under the machine lock, before it reconciles; reading the file never finishes one, and previews plan with it finished in memory.
 - A toggle is saved by a compare-and-swap against the file and its revision, so a hand edit landing while it is made becomes a revision of its own and the toggle is made again on top of it. A write may name the revision it was made from, and is refused if that is no longer the current one.
 - A separate record next to the state file stores a monotonic revision for API readers.
-- There is no Assignment log. The desktop Assignment matrix can undo its latest bulk change while the revision still matches.
+- Each revision is recorded in a local history that can be compared, undone and restored ([ADR 0014](0014-the-assignment-has-a-history.md)); this ADR first said there is no Assignment log. The desktop Assignment matrix can still undo its latest change from its notification while the revision matches.
 - Assignment uses Item IDs ([ADR 0006](0006-items-have-stable-ids.md)). A toggle takes effect when the Machine has the matching item.
 - A new local repo starts with everything on. A Machine that connects to a repo other people or Machines already filled places nothing until its Harness selection has been reviewed.

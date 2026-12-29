@@ -73,12 +73,30 @@ only its revision, never the file, and a machine-local Harness rename writes
 the file only if it still holds what the rename read; a later edit fails the
 rename, which stays pending, rather than being replaced.
 
+## The Assignment history
+
+The history of this Machine's Assignment keeps the last 500 changes, and
+fewer if its file would pass 4 MiB. Assignment snapshots don't count towards
+the 500 and are never dropped. There can be 50, taking 2 MiB together.
+
+A change is recorded after it is saved. If sk1ll stops in between, the next
+start records it with an unknown origin, or as a hand edit if the stop came
+before its revision was saved. Several changes that could not be recorded
+show up as one. The settings before and after are right in each case. The
+time shown is when sk1ll recorded the change, so a hand edit made while no
+daemon ran has the time it was noticed.
+
+If the history can't be read, sk1ll keeps the file as
+`assignment-history.json.unreadable`, replacing an earlier one, and goes on
+with what it could read. Snapshots that could not be read are only in that
+file. The Assignment is not affected.
+
 ## One engine per Machine, and what keys it
 
 The machine lock is a set of OS file locks, one for each file an engine
 writes outside the repo, the harness directories and sk1ll's state
 directory: the state file, `machine.toml`, `assignment.json` and the files
-kept beside the state file (`assignment-revision.json`,
+kept beside the state file (`assignment-revision.json`, `assignment-history.json`,
 `machine-identity.json`, `peers.json`, the notifications shown). Each lock is keyed on the file's real path (with every symlink
 resolved, the file's own included). The lock files are all kept in `locks/`
 in sk1ll's state directory (`SK1LL_STATE_DIR`, default
@@ -291,6 +309,41 @@ Recovery keeps the file, not what was staged: a staged version that
 differs from its file is dropped, unless a Pull is Blocked on the item, where
 Restore refuses it instead.
 
+## Recovery groups
+
+Entries made before sk1ll recorded operations stand alone, with a reason only
+where the entry itself shows it.
+
+A file that a Pull or Restore moved out of the Draft has no Item ID on record.
+Filtering by item finds it by the names sk1ll knows for that item, so one from
+before a rename can be missing if nothing records the old name.
+
+Sizes count a hard-linked file once. An entry with more than 100,000 files, or
+with a directory sk1ll can't read, shows its size as unknown.
+
+The restore preview can't always tell whether commits changed an item since its
+copy was placed, for example once the commit it was placed from is gone. It
+then says nothing about it.
+
+An export copies symlinks as links and leaves out sockets, pipes and devices,
+which its manifest lists. It drops setuid and setgid bits, and doesn't keep
+extended attributes, ownership or modification times. A path that isn't UTF-8
+is approximate in the manifest; the copied file keeps its real name. If sk1ll
+is killed during an export, a private `.sk1ll-export-*` directory stays beside
+the destination, and you can delete it.
+## Item history
+
+The first look at an item's history after a commit reads the repo's whole
+history. A repo with 10,000 commits took about 2.5 seconds in a debug build.
+
+A commit shows its Machine only if sk1ll made it without a Git identity or with
+its default message. Commits from before Item IDs are followed by path, and
+left out where more than one item could continue them. A shallow clone has
+only the commits it fetched.
+
+Restoring an old version brings back the item's files, not its tags or
+Assignment as they were then: both stay as they are now.
+
 ## Content browsing outside Unix
 
 On Unix, Skills file reads and tree listings pin directories and open each path
@@ -351,6 +404,20 @@ drops may have been made. sk1ll says so and doesn't send it again.
 After eight failed tries over about three hours, automatic backup waits for
 the next commit, a restart of the daemon or `sk1ll push`. `sk1ll status` and
 the app show that the backup lacks commits.
+
+## Gaps in Activity
+
+Activity starts with the first version that records it. It doesn't show:
+
+- commits made with plain `git`, and the first commit `sk1ll init` makes
+- edits of `machine.toml` made while neither the daemon nor a command runs
+- how many commits a pull brought, or which items, if it stopped after the repo
+  had already moved to the new commit
+- the last few entries before a power cut, since they aren't synced to disk
+- entries older than a year or beyond the last 5000, and items beyond the first
+  500 of one entry
+
+The log isn't backed up. Copy it yourself if you want to keep it.
 
 ## Changes metadata cannot see
 

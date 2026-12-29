@@ -1271,6 +1271,81 @@ impl MachineConfig {
         Ok(ConfigEdit { text: doc.doc.to_string(), config: after })
     }
 
+    /// The file `snapshot` read with each of `entries` in place of the entry
+    /// of that name, and `notifications` if given (see [`crate::portable`]).
+    /// An entry's comments and the rest of the file stay as written. Checks
+    /// only that the result parses; see [`Self::check_entry`].
+    pub(crate) fn with_entries(
+        snapshot: &Snapshot,
+        entries: &BTreeMap<String, HarnessEntry>,
+        notifications: Option<bool>,
+    ) -> Result<ConfigEdit> {
+        let mut doc = ConfigDoc::parse(&snapshot.text()?, snapshot.path())?;
+        for (name, entry) in entries {
+            let table = doc.entry(name)?;
+            let HarnessEntry { preset, home, skills, instructions, instructions_format, mode, enabled } = entry;
+            set_str(table, "preset", preset.as_deref());
+            set_str(table, "home", home.as_deref());
+            set_str(table, "skills", skills.as_deref());
+            set_str(table, "instructions", instructions.as_deref());
+            set_str(table, "instructions_format", instructions_format.map(format_name));
+            set_str(table, "mode", mode.map(mode_name));
+            set_bool(table, "enabled", *enabled);
+        }
+        if let Some(enabled) = notifications {
+            let invalid = Error::Invalid(format!("{}: `notifications` must be a table", snapshot.path().display()));
+            let table = doc.doc.entry("notifications").or_insert_with(|| toml_edit::Item::Table(Default::default()));
+            set_bool(table.as_table_mut().ok_or(invalid)?, "enabled", Some(enabled));
+        }
+        let text = doc.doc.to_string();
+        let config = Self::parse(&text, snapshot.path())?;
+        Ok(ConfigEdit { text, config })
+    }
+
+    /// The file `snapshot` read with each harness of `names` off. A preset
+    /// found by its directory yields to an entry over the same place, so it
+    /// could come on as that one goes off: it is turned off as well, and
+    /// nothing is synced into that wasn't before.
+    pub(crate) fn with_off(snapshot: &Snapshot, names: &[String]) -> Result<ConfigEdit> {
+        let before = Self::from_snapshot(snapshot)?.effective();
+        let mut names = names.to_vec();
+        loop {
+            let mut doc = ConfigDoc::parse(&snapshot.text()?, snapshot.path())?;
+            for name in &names {
+                set_bool(doc.entry(name)?, "enabled", Some(false));
+            }
+            let text = doc.doc.to_string();
+            let config = Self::parse(&text, snapshot.path())?;
+            let appeared: Vec<_> = config.effective().into_keys().filter(|name| !before.contains_key(name)).collect();
+            if appeared.is_empty() {
+                return Ok(ConfigEdit { text, config });
+            }
+            names.extend(appeared);
+        }
+    }
+
+    /// Whether `entry` could be `name`'s at all, on or off, whatever else is
+    /// in `machine.toml`: it names a known preset and its paths are ones a
+    /// harness may have.
+    pub(crate) fn check_entry(name: &str, entry: &HarnessEntry) -> Result<()> {
+        let alone = Self { harnesses: BTreeMap::from([(name.to_string(), entry.clone())]), ..Self::default() };
+        alone.validate(Path::new(MACHINE_FILE)).map_err(|e| match e {
+            Error::Parse { message, .. } => Error::Invalid(message),
+            e => e,
+        })?;
+        let harness = alone.choices().into_iter().find(|c| c.name == name).map(|c| c.harness).unwrap_or_default();
+        if harness.skills.is_none() && harness.instructions.is_none() && entry.enabled == Some(false) {
+            return Ok(());
+        }
+        home_or_none(|home| check_harness(name, &harness, home))
+    }
+
+    /// If `name` is synced into, that where it syncs is free to use (see
+    /// [`Self::edit`], which checks a change the same way).
+    pub(crate) fn check_synced(&self, name: &str, repo: &Path) -> Result<()> {
+        home_or_none(|home| self.check_on(name, repo, home))
+    }
+
     /// If `name` is synced into, where it syncs: valid paths that overlap
     /// no other harness (nor a preset that comes on by itself later) and
     /// stay out of the skills repo at `repo`.
@@ -1396,6 +1471,40 @@ fn set_str(table: &mut toml_edit::Table, key: &str, value: Option<&str>) {
     }
 }
 
+/// [`set_str`] for a switch.
+fn set_bool(table: &mut toml_edit::Table, key: &str, value: Option<bool>) {
+    let Some(value) = value else {
+        table.remove(key);
+        return;
+    };
+    match table.get_mut(key).and_then(|item| item.as_value_mut()) {
+        Some(old) if old.as_bool() == Some(value) => {}
+        Some(old) => {
+            let decor = old.decor().clone();
+            *old = value.into();
+            *old.decor_mut() = decor;
+        }
+        None => table[key] = toml_edit::value(value),
+    }
+}
+
+/// `path` as another Machine can use it: `~/…` if it is inside the user's
+/// home directory, however it spells that, else as it is.
+pub(crate) fn portable_path(path: &str) -> String {
+    if !Path::new(path).is_absolute() || Path::new(path).components().any(|c| c == Component::ParentDir) {
+        return path.to_string();
+    }
+    home_or_none(|home| {
+        let spelled = lexical(Path::new(path));
+        let rest = spelled.strip_prefix(home).ok().or_else(|| spelled.strip_prefix(real(home)).ok());
+        match rest.and_then(Path::to_str) {
+            Some("") => "~".to_string(),
+            Some(rest) => format!("~/{rest}"),
+            None => path.to_string(),
+        }
+    })
+}
+
 fn merge(mut base: Harness, entry: &HarnessEntry) -> Harness {
     let path = |v: &String| Some(v.clone()).filter(|s| !s.is_empty());
     if let Some(v) = &entry.skills {
@@ -1491,14 +1600,14 @@ fn set_or_default(entry: &mut toml_edit::Table, key: &str, value: &str, default:
     set_str(entry, key, (!default).then_some(value));
 }
 
-fn format_name(format: InstructionsFormat) -> &'static str {
+pub(crate) fn format_name(format: InstructionsFormat) -> &'static str {
     match format {
         InstructionsFormat::Block => "block",
         InstructionsFormat::Rules => "rules",
     }
 }
 
-fn mode_name(mode: LinkMode) -> &'static str {
+pub(crate) fn mode_name(mode: LinkMode) -> &'static str {
     match mode {
         LinkMode::Symlink => "symlink",
         LinkMode::Copy => "copy",

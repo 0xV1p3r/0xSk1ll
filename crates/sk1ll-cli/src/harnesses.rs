@@ -407,7 +407,7 @@ fn list(listing: &Listing, all: bool, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn line(name: &str, origin: &str, h: &Harness) -> String {
+pub(crate) fn line(name: &str, origin: &str, h: &Harness) -> String {
     let mode = match h.mode {
         LinkMode::Symlink => "symlink",
         LinkMode::Copy => "copy",

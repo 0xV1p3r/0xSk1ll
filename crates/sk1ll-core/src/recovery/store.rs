@@ -10,8 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use super::operation::{self, Mark};
 use super::provenance::{Provenance, stored_path};
-use super::{Kind, fingerprint};
+use super::{Kind, Reason, State, fingerprint};
 use crate::hash::{Stamp, hash_payload};
 use crate::sync::{TMP_DIR, read_dir_names};
 use crate::{Error, IoExt, ItemId, Result};
@@ -61,6 +62,29 @@ pub(super) struct Meta {
     /// A hand edit the user chose to overwrite (see [`super::State::Overwritten`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(super) overwritten: bool,
+    /// The [`super::Operation`] that set it aside. Older versions neither
+    /// write nor read it.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "operation::lenient")]
+    pub(super) operation: Option<Mark>,
+}
+
+impl Meta {
+    /// Why the content was set aside: as recorded, else what the entry of an
+    /// older version states for certain.
+    fn reason(&self) -> Reason {
+        if let Some(mark) = &self.operation {
+            return mark.reason;
+        }
+        let in_repo = || self.provenance.as_ref().is_some_and(|from| self.dest.starts_with(&from.repo.root));
+        match self.kind {
+            Kind::Draft if self.committed => Reason::Pull,
+            Kind::Draft if self.overwritten => Reason::Restore,
+            Kind::Draft => Reason::Unknown,
+            _ if self.harness == crate::sync::REPO_HOLDER && in_repo() => Reason::Adopt,
+            _ if self.overwritten => Reason::ForcedSync,
+            _ => Reason::Unknown,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,6 +104,19 @@ pub(crate) struct Record {
     pub(crate) displaced_at: u64,
     pub(crate) changed: bool,
     pub(crate) overwritten: bool,
+    /// The operation it belongs to, if it recorded one.
+    pub(super) operation: Option<String>,
+    pub(super) reason: Reason,
+}
+
+impl Record {
+    pub(super) fn state(&self) -> State {
+        match (self.overwritten, self.changed) {
+            (true, _) => State::Overwritten,
+            (false, true) => State::Changed,
+            (false, false) => State::Unchanged,
+        }
+    }
 }
 
 /// `displaced` in sk1ll's state directory ([`crate::paths::state_dir`],
@@ -122,6 +159,19 @@ pub(crate) fn records() -> Result<Vec<Record>> {
         }
     }
     Ok(entries)
+}
+
+/// How many entries hold content but can't be read, so that [`records`]
+/// leaves them out.
+pub(super) fn unreadable() -> Result<usize> {
+    let root = root()?;
+    let lost = |id: &String| {
+        let Some(dir) = locate(&root, id) else { return false };
+        let there =
+            |name| !matches!(fs::symlink_metadata(dir.join(name)), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+        there(CONTENT) && read_meta(&dir).is_none()
+    };
+    Ok(ids(&root)?.iter().filter(|id| lost(id)).count())
 }
 
 pub(crate) fn get(id: &str) -> Result<Record> {
@@ -403,8 +453,23 @@ fn record(id: String, meta: Meta, path: PathBuf) -> Result<Record> {
     let overwritten = meta.overwritten
         && !meta.expected.is_empty()
         && fingerprint(meta.kind, &path).ok().flatten().as_deref() == Some(meta.expected.as_str());
-    let Meta { harness, kind, item_id, provenance, dest, displaced_at, .. } = meta;
-    Ok(Record { id, harness, kind, item_id, provenance, dest, path, displaced_at, changed, overwritten })
+    let reason = meta.reason();
+    let Meta { harness, kind, item_id, provenance, dest, displaced_at, operation, .. } = meta;
+    let operation = operation.map(|mark| mark.id);
+    Ok(Record {
+        id,
+        harness,
+        kind,
+        item_id,
+        provenance,
+        dest,
+        path,
+        displaced_at,
+        changed,
+        overwritten,
+        operation,
+        reason,
+    })
 }
 
 pub(super) fn differs(meta: &Meta, path: &Path) -> Result<bool> {
@@ -425,10 +490,14 @@ pub(super) fn protected(id: &str, meta: &Meta, dir: &Path) -> bool {
     }
     // A Draft entry holds someone's version, except a committed one a
     // pull replaced: that one waits only for its pull to be finished,
-    // whose resume reads it. The holder is the repo's git directory.
+    // whose resume reads it; an item restore's too. The holder is the
+    // repo's git directory.
     if meta.kind == Kind::Draft {
         return !meta.committed
-            || dir.ancestors().nth(3).is_none_or(|git_dir| crate::draft::pull_journal_exists(git_dir).unwrap_or(true));
+            || dir.ancestors().nth(3).is_none_or(|git_dir| {
+                crate::draft::item::journal_exists(git_dir)
+                    || crate::draft::pull_journal_exists(git_dir).unwrap_or(true)
+            });
     }
     let holder = meta.dest.parent().unwrap();
     if meta.kind == Kind::Instructions {

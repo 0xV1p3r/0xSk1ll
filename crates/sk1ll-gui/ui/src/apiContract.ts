@@ -3,12 +3,17 @@
 // types serialize differently; the Assignment bodies linked Machines exchange too come from
 // crates/sk1ll-proto/tests/wire.json, which crates/sk1ll-proto/tests/wire.rs checks the same way. Here each sample must fit its `types.ts` type, so tsc fails when this side drifts:
 // a field missing, renamed or of another type, a field types.ts doesn't know, or an enum variant added or removed.
+import activity from '../../contract/activity.json';
 import app from '../../contract/app.json';
+import assignmentHistory from '../../contract/assignment_history.json';
 import content from '../../contract/content.json';
 import draft from '../../contract/draft.json';
 import harness from '../../contract/harness.json';
+import history from '../../contract/history.json';
 import imports from '../../contract/imports.json';
 import machines from '../../contract/machines.json';
+import portable from '../../contract/portable.json';
+import recovery from '../../contract/recovery.json';
 import status from '../../contract/status.json';
 import wire from '../../../sk1ll-proto/tests/wire.json';
 import type * as T from './types';
@@ -143,4 +148,54 @@ export const contract = [
   names<T.DaemonStarted>()(app.daemon_started),
   value<T.AvailableUpdate[]>()(app.available_update),
   tagged<T.UpdateProgress, 'stage'>()(app.update_progress),
+
+  value<T.ItemHistory[]>()(history.item_history),
+  names<T.RevisionChange>()(history.revision_change),
+  names<T.Revision['matched_by']>()(history.matched_by),
+  names<T.CommitMachine['source']>()(history.machine_source),
+  value<T.HistoryQuery>()(history.history_query),
+  value<T.DeletedItem[]>()(history.deleted_item),
+  value<T.CompareQuery>()(history.compare_query),
+  value<T.Comparison>()(history.comparison),
+  value<T.RestoreRevision>()(history.restore_revision),
+  names<T.BlockerKind>()(history.blocker_kind),
+  value<T.RestorePreview>()(history.restore_preview),
+  value<T.RestoreRevisionRequest>()(history.restore_revision_request),
+  value<T.RestoredRevision>()(history.restored_revision),
+  names<T.ActivityAction>()(activity.activity_action),
+  names<T.ActivityFailure>()(activity.activity_failure),
+  value<T.ActivityQuery>()(activity.activity_query),
+  value<T.ActivityPage>()(activity.activity_page),
+  tagged<T.AssignmentOrigin, 'by'>()(assignmentHistory.origin),
+  names<T.AssignmentOriginKind>()(assignmentHistory.origin_kind),
+  value<T.AssignmentHistoryQuery>()(assignmentHistory.query),
+  value<T.AssignmentHistory>()(assignmentHistory.history),
+  value<T.AssignmentChangeDetails>()(assignmentHistory.details),
+  tagged<T.AssignmentPoint, 'at'>()(assignmentHistory.point),
+  value<T.NamedAssignment[]>()(assignmentHistory.snapshots),
+  tagged<T.RestoreTarget, 'what'>()(assignmentHistory.target),
+  value<T.RestoreAssignmentRequest>()(assignmentHistory.restore),
+  value<T.AssignmentRestorePreview>()(assignmentHistory.preview),
+  value<T.AppPreferences[]>()(portable.app_preferences),
+  names<T.ThemePreference>()(portable.theme),
+  value<T.ExportConfigRequest[]>()(portable.export_request),
+  value<T.ExportedConfig>()(portable.exported),
+  value<T.ConfigFile>()(portable.config_file),
+  value<T.RestoreConfigRequest[]>()(portable.restore_request),
+  tagged<T.HarnessRestore, 'effect'>()(portable.harness_effect),
+  value<T.RestoreConfigPreview>()(portable.preview),
+  value<T.RestoredConfig[]>()(portable.restored),
+  names<T.RecoveryReason>()(recovery.reason),
+  value<T.RecoveryQuery>()(recovery.recovery_query),
+  value<T.RecoveryGroups>()(recovery.recovery_groups),
+  value<T.RecoverySelection>()(recovery.recovery_selection),
+  names<T.RestoreDestination>()(recovery.destination),
+  value<T.RestorePlan>()(recovery.restore_plan),
+  value<T.RestoreRecovered>()(recovery.restore_recovered),
+  value<T.Restored[]>()(recovery.restored),
+  value<T.DiscardPlan>()(recovery.discard_plan),
+  value<T.DiscardReviewed>()(recovery.discard_reviewed),
+  value<T.Discarded[]>()(recovery.discarded),
+  value<T.ExportRecovered>()(recovery.export_recovered),
+  value<T.RecoveryExport>()(recovery.recovery_export),
 ];

@@ -44,6 +44,7 @@ use crate::git::{Git, path_from_bytes};
 use crate::source::is_staging_path;
 use crate::{Error, IoExt, Repo, Result};
 
+pub(crate) mod item;
 mod journal;
 mod worktree;
 
@@ -138,18 +139,56 @@ pub(super) fn adopt(repo: &Repo, entry: &crate::recovery::Record) -> Result<()> 
         return Err(Error::PullPending);
     }
     with_pull(repo, |pull| {
-        let root = pull.root.canonicalize().at(&pull.root)?;
+        let tree = Worktree::open(&pull.root, &pull.git_dir)?;
+        let (path, node) = AdoptCheck::new(pull)?.place(&tree, entry)?;
+        tree.adopt(&path, &node, entry)
+    })
+}
+
+/// Whether [`adopt`] would take each of `entries` now, changing nothing:
+/// whether its path is vacant, or why it is refused.
+pub(super) fn check_adopt(repo: &Repo, entries: &[&crate::recovery::Record]) -> Result<Vec<Result<bool>>> {
+    if pending(repo)? {
+        return Err(Error::PullPending);
+    }
+    with_pull(repo, |pull| {
+        let tree = Worktree::look(&pull.root, &pull.git_dir)?;
+        let check = AdoptCheck::new(pull)?;
+        Ok(entries.iter().map(|entry| check.place(&tree, entry).map(|(_, node)| node == Node::Missing)).collect())
+    })
+}
+
+/// What decides whether an entry can go back to its path (see [`adopt`]).
+struct AdoptCheck<'a> {
+    pull: &'a Pull<'a>,
+    root: PathBuf,
+    head: Option<String>,
+    index: BTreeMap<PathBuf, Vec<Staged>>,
+    convert: Convert<'a>,
+}
+
+impl<'a> AdoptCheck<'a> {
+    fn new(pull: &'a Pull<'a>) -> Result<Self> {
+        Ok(Self {
+            pull,
+            root: pull.root.canonicalize().at(&pull.root)?,
+            head: rev(pull.git(), "HEAD")?,
+            index: pull.index()?,
+            convert: Convert::with_attributes(pull, None)?,
+        })
+    }
+
+    /// The path (from the worktree's top level) `entry` goes back to, and
+    /// what is there now.
+    fn place(&self, tree: &Worktree, entry: &crate::recovery::Record) -> Result<(PathBuf, Node)> {
+        let Self { pull, root, head, index, convert } = self;
         let path = entry
             .dest
-            .strip_prefix(&root)
+            .strip_prefix(root)
             .map_err(|_| Error::Invalid(format!("recovered copy `{}` is from outside {}", entry.id, root.display())))?;
-        let head = rev(pull.git(), "HEAD")?;
         let tracked = head.as_deref().map(|head| pull.entry_at(head, path)).transpose()?.flatten();
-        let index = pull.index()?;
         let staged = index.get(path).map(Vec::as_slice).unwrap_or_default();
-        let tree = Worktree::open(&pull.root, &pull.git_dir)?;
         let node = tree.read(path)?;
-        let convert = Convert::with_attributes(pull, None)?;
         let clean = match &tracked {
             Some(_) => convert.holds(&node, tracked.as_ref(), path)?,
             None => node == Node::Missing,
@@ -162,8 +201,8 @@ pub(super) fn adopt(repo: &Repo, entry: &crate::recovery::Record) -> Result<()> 
                 entry.id,
             )));
         }
-        tree.adopt(path, &node, entry)
-    })
+        Ok((path.to_path_buf(), node))
+    }
 }
 
 /// Writes `HEAD`'s version of each of `dests` where restore moved the
@@ -485,8 +524,14 @@ impl Pull<'_> {
         if !matches!(refresh.status.code(), Some(0 | 1)) {
             return Err(git_error("update-index --refresh", &refresh.stderr));
         }
-        let mut journal =
-            Journal { branch, old: head.clone(), target: incoming.into(), changes, operations: BTreeMap::new() };
+        let mut journal = Journal {
+            branch,
+            old: head.clone(),
+            target: incoming.into(),
+            changes,
+            operations: BTreeMap::new(),
+            recovery: crate::recovery::Operation::current(),
+        };
         self.attributes_from(&journal, &journal.old)?;
         crate::failpoint!(PullJournal, self.repo);
         journal.write(self)?;
@@ -502,6 +547,8 @@ impl Pull<'_> {
     /// call to go on from there. Only a `fresh` journal that nothing was
     /// done for yet is removed again when a clash stops it.
     fn finish(&self, tree: &Worktree, journal: &mut Journal, fresh: bool) -> Result<Finished> {
+        // Another process's pull keeps its own operation.
+        let _operation = journal.recovery.clone().map(crate::recovery::Operation::resume);
         let branch = format!("refs/heads/{}", journal.branch);
         self.require_attached(&branch, journal)?;
         match rev(self.git(), &branch)? {

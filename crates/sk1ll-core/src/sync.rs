@@ -52,7 +52,7 @@ pub(crate) use rule::{rule_into_repo, rule_state};
 use skill::{Existing, Observed, adopt_skill, apply_skill, classify, copy_dir, observe_skill_with, plan_skills};
 pub(crate) use skill::{copy_into_repo, holds_uncopied, skill_state};
 pub(crate) use swap::{changed_since_plan, place, rename_noreplace};
-pub(crate) use target::{adopt_target_in, recovery_target_changed};
+pub(crate) use target::{REPO_HOLDER, adopt_target_in, recovery_target_changed};
 
 /// Names excluded from skill content at every depth.
 pub const SKILL_CONTENT_EXCLUSIONS: &[&str] = &[".git"];
@@ -459,6 +459,7 @@ pub fn apply(repo: &Repo, action: &Action) -> Result<()> {
 /// Refuses ([`Error::PullPending`]) while a pull is pending: its tree is
 /// partial, so placements wait until it is finished.
 pub fn apply_reviewed(repo: &Repo, action: &Action, reviewed_digest: Option<&str>) -> Result<()> {
+    let _operation = recovery::Operation::begin(recovery::Reason::Sync);
     repo.require_no_pending_pull()?;
     match &action.item {
         Item::Skill { .. } => apply_skill(repo, action, false, reviewed_digest),
@@ -492,6 +493,7 @@ pub(crate) const TMP_DIR: &str = ".sk1ll-tmp";
 /// recovery. A block's file siblings are recovered only with a repo lock.
 /// Read-only paths (`sync --dry-run`, status, conflicts) must never call it.
 pub fn recover(lock: Option<&crate::EngineLock>, harnesses: &BTreeMap<String, Harness>) -> Result<Vec<String>> {
+    let _operation = recovery::Operation::begin(recovery::Reason::Sync);
     let mut rescued = Vec::new();
     for (hname, harness) in harnesses {
         if let Some(dir) = harness.skills_dir() {
@@ -520,6 +522,7 @@ pub fn recover(lock: Option<&crate::EngineLock>, harnesses: &BTreeMap<String, Ha
 /// `harnesses:` key). The harness copy is then recorded as managed, so the
 /// next plan has no conflict for it.
 pub fn adopt(repo: &Repo, action: &Action) -> Result<()> {
+    let _operation = recovery::Operation::begin(recovery::Reason::Adopt);
     if action.kind != ActionKind::Conflict {
         return Err(Error::Invalid("only conflicts can be adopted".into()));
     }

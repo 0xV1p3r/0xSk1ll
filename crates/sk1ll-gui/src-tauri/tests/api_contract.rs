@@ -10,6 +10,17 @@
 //! sees each variant name as a literal key and can compare the set with its union. `SK1LL_BLESS=1` rewrites the files.
 #![cfg(unix)]
 
+#[path = "contract/activity.rs"]
+mod contract_activity;
+#[path = "contract/assignment_history.rs"]
+mod contract_assignment_history;
+#[path = "contract/history.rs"]
+mod contract_history;
+#[path = "contract/portable.rs"]
+mod contract_portable;
+#[path = "contract/recovery.rs"]
+mod contract_recovery;
+
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -897,6 +908,11 @@ fn every_api_type_the_gui_consumes_matches_its_golden_json_and_round_trips() {
         ("content", content_golden()),
         ("imports", imports_golden()),
         ("app", app_golden()),
+        ("history", contract_history::golden()),
+        ("activity", contract_activity::golden()),
+        ("assignment_history", contract_assignment_history::golden()),
+        ("portable", contract_portable::golden()),
+        ("recovery", contract_recovery::golden()),
     ];
     let mut drifted = vec![];
     for (name, golden) in goldens {

@@ -502,6 +502,71 @@ fn sync_fails_on_conflicts_and_force_says_where_the_edit_went() {
     assert_eq!(repo.repo.read("personal/pdf/SKILL.md"), "edited in the harness");
 }
 
+/// Several entries, or all an operation set aside, at once: listed by
+/// group and filtered, previewed, then adopted, exported and discarded.
+#[test]
+fn recovery_groups_are_handled_as_one() {
+    let mut repo = with_pdf();
+    repo.repo.skill(sk1ll_testkit::Skill::new("web").description(None).body("Web."));
+    repo.harness("other");
+    repo.repo.commit_all("skills");
+    run(&repo, &["sync"]).unwrap();
+    run(&repo, &["commit", "--all", "-m", "ids"]).ok();
+    for skill in ["pdf", "web"] {
+        fs::write(repo.root().join(format!("h/{skill}/SKILL.md")), "edited in the harness").unwrap();
+    }
+    run(&repo, &["sync", "--force"]).unwrap();
+
+    let plain = run(&repo, &["recover", "list"]).unwrap();
+    assert_eq!(plain.lines().count(), 2, "one line per entry, as ever: {plain}");
+    let ids: Vec<&str> = plain.lines().map(|line| line.split_whitespace().next().unwrap()).collect();
+    let groups = run(&repo, &["recover", "list", "--sizes"]).unwrap();
+    assert!(groups.contains("overwritten by a forced sync") && groups.contains("2 entries, "), "{groups}");
+    assert!(groups.contains("all of recovery: "), "{groups}");
+    let group = groups.split_whitespace().next().unwrap();
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&repo, &["recover", "list", "--group", group, "--json"]).unwrap()).unwrap();
+    assert_eq!(json["groups"][0]["reason"], "forced_sync");
+    assert_eq!(json["groups"][0]["entries"].as_array().unwrap().len(), 2);
+    let one = run(&repo, &["recover", "list", "--item", "pdf", "--since", "1h"]).unwrap();
+    assert!(one.contains("skill:pdf") && !one.contains("skill:web") && one.contains("1 more entry"), "{one}");
+    let none = run(&repo, &["recover", "list", "--reason", "pull"]).unwrap();
+    assert_eq!(none, "nothing in recovery matches\n");
+    assert!(run(&repo, &["recover", "list", "--since", "yesterday"]).unwrap_err().contains("neither a date"));
+    assert!(run(&repo, &["recover", "list", "--group", "nope"]).unwrap_err().contains("no group `nope`"));
+
+    // Previews change nothing, and run beside another engine.
+    let held = EngineLock::acquire(repo.repo.root()).unwrap();
+    let preview = run(&repo, &["recover", "adopt", "--group", group, "--dry-run"]).unwrap();
+    assert!(preview.contains("replaces the committed version"), "{preview}");
+    let preview = run(&repo, &["recover", "discard", ids[0], ids[1], "--dry-run"]).unwrap();
+    assert!(preview.contains("2 of them may hold a change that exists nowhere else"), "{preview}");
+    drop(held);
+    assert_eq!(run(&repo, &["recover", "list"]).unwrap().lines().count(), 2);
+
+    let dir = repo.root().join("export");
+    let exported = run(&repo, &["recover", "export", dir.to_str().unwrap(), "--group", group]).unwrap();
+    assert!(exported.contains("exported 2 entries"), "{exported}");
+    assert_eq!(fs::read_to_string(dir.join(ids[0]).join("pdf/SKILL.md")).unwrap(), "edited in the harness");
+    let inside = repo.root().join("h/export");
+    let refused = run(&repo, &["recover", "export", inside.to_str().unwrap(), "--all"]).unwrap_err();
+    assert!(refused.contains("directory of a Harness") && !inside.exists(), "{refused}");
+
+    let refused = run(&repo, &["recover", "adopt", ids[0], ids[1]]).unwrap_err();
+    assert!(refused.contains("terminal confirmation or `--yes`"), "{refused}");
+    repo.repo.write("personal/web/SKILL.md", "my draft");
+    let partly = run(&repo, &["recover", "adopt", "--group", group, "--yes"]).unwrap_err();
+    assert!(partly.contains("left 1 entry in recovery") && partly.contains("Draft changes"), "{partly}");
+    assert_eq!(repo.repo.read("personal/pdf/SKILL.md"), "edited in the harness");
+    assert_eq!(repo.repo.read("personal/web/SKILL.md"), "my draft");
+
+    let refused = run(&repo, &["recover", "discard", ids[1], "--yes"]).unwrap_err();
+    assert!(refused.contains("--include-changed"), "{refused}");
+    let gone = run(&repo, &["recover", "discard", ids[1], "--yes", "--include-changed"]).unwrap();
+    assert!(gone.contains("discarded 1 entry"), "{gone}");
+    assert!(!run(&repo, &["recover", "list"]).unwrap().contains(ids[1]));
+}
+
 /// Every file and directory under `root`: its kind, mode and contents.
 fn tree(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, (String, u32, Vec<u8>)> {
     use std::os::unix::fs::PermissionsExt;

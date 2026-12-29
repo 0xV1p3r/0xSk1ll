@@ -1,0 +1,282 @@
+{
+  "details": {
+    "change": {
+      "at": 1700000000,
+      "complete": true,
+      "harnesses": [
+        "claude"
+      ],
+      "items": [
+        {
+          "id": "01J0DEPLOY",
+          "item": "skill:deploy"
+        },
+        {
+          "id": "01J0GONE",
+          "item": null
+        }
+      ],
+      "origin": {
+        "by": "local"
+      },
+      "previous": 42,
+      "renamed": {
+        "from": "claude",
+        "to": "claude_2"
+      },
+      "revision": 43,
+      "values": 2
+    },
+    "comparison": {
+      "from": 42,
+      "harnesses": [
+        {
+          "harness": "claude",
+          "here": true,
+          "items": [
+            {
+              "after": false,
+              "before": null,
+              "id": "01J0DEPLOY",
+              "item": "skill:deploy",
+              "kind": "skill",
+              "on_after": false,
+              "on_before": true
+            }
+          ],
+          "new_rules_default": null,
+          "new_skills_default": {
+            "after": false,
+            "before": true
+          },
+          "own_after": true,
+          "own_before": false
+        }
+      ],
+      "new_harnesses_default": {
+        "after": false,
+        "before": true
+      },
+      "renamed": [
+        {
+          "from": "claude",
+          "to": "claude_2"
+        }
+      ],
+      "to": 43
+    }
+  },
+  "history": {
+    "changes": [
+      {
+        "at": 1700000000,
+        "complete": true,
+        "harnesses": [
+          "claude"
+        ],
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          },
+          {
+            "id": "01J0GONE",
+            "item": null
+          }
+        ],
+        "origin": {
+          "by": "local"
+        },
+        "previous": 42,
+        "renamed": {
+          "from": "claude",
+          "to": "claude_2"
+        },
+        "revision": 43,
+        "values": 2
+      },
+      {
+        "at": 1700000000,
+        "complete": true,
+        "harnesses": [
+          "claude"
+        ],
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          },
+          {
+            "id": "01J0GONE",
+            "item": null
+          }
+        ],
+        "origin": null,
+        "previous": null,
+        "renamed": null,
+        "revision": 43,
+        "values": 2
+      }
+    ],
+    "more": true,
+    "problem": "some of the Assignment history could not be read (1 in all)",
+    "revision": 43
+  },
+  "origin": {
+    "hand_edit": {
+      "by": "hand_edit"
+    },
+    "local": {
+      "by": "local"
+    },
+    "machine_config": {
+      "by": "machine_config"
+    },
+    "peer": {
+      "by": "peer",
+      "machine": {
+        "id": "peer-laptop",
+        "name": "laptop"
+      }
+    },
+    "restore": {
+      "by": "restore"
+    },
+    "undo": {
+      "by": "undo",
+      "revision": 42
+    }
+  },
+  "origin_kind": {
+    "hand_edit": "hand_edit",
+    "local": "local",
+    "machine_config": "machine_config",
+    "peer": "peer",
+    "restore": "restore",
+    "undo": "undo",
+    "unknown": "unknown"
+  },
+  "point": {
+    "now": {
+      "at": "now"
+    },
+    "revision": {
+      "at": "revision",
+      "revision": 42
+    },
+    "snapshot": {
+      "at": "snapshot",
+      "name": "work"
+    }
+  },
+  "preview": {
+    "changed_since": [
+      {
+        "before": null,
+        "harness": "claude",
+        "id": "01J0DEPLOY",
+        "included": false,
+        "item": null,
+        "kind": "skill",
+        "now": true
+      }
+    ],
+    "changes": {
+      "from": 42,
+      "harnesses": [
+        {
+          "harness": "claude",
+          "here": true,
+          "items": [
+            {
+              "after": false,
+              "before": null,
+              "id": "01J0DEPLOY",
+              "item": "skill:deploy",
+              "kind": "skill",
+              "on_after": false,
+              "on_before": true
+            }
+          ],
+          "new_rules_default": null,
+          "new_skills_default": {
+            "after": false,
+            "before": true
+          },
+          "own_after": true,
+          "own_before": false
+        }
+      ],
+      "new_harnesses_default": {
+        "after": false,
+        "before": true
+      },
+      "renamed": [
+        {
+          "from": "claude",
+          "to": "claude_2"
+        }
+      ],
+      "to": 43
+    },
+    "fingerprint": "sha256:ab",
+    "missing_harnesses": [
+      "old"
+    ],
+    "new_harnesses": [
+      "codex"
+    ],
+    "placements": [
+      {
+        "dest": "/home/dev/.claude/skills/code-review",
+        "harness": "claude",
+        "item": "skill",
+        "kind": "create",
+        "name": "code-review",
+        "reason": null
+      }
+    ]
+  },
+  "query": {
+    "before": 43,
+    "harness": "claude",
+    "item": "skill:deploy",
+    "limit": 50,
+    "origin": "local"
+  },
+  "restore": {
+    "fingerprint": "sha256:ab",
+    "include": [
+      {
+        "harness": "claude",
+        "id": "01J0DEPLOY",
+        "kind": "skill"
+      }
+    ],
+    "target": {
+      "revision": 42,
+      "what": "undo"
+    }
+  },
+  "snapshots": [
+    {
+      "at": 1700000000,
+      "name": "work",
+      "revision": 42
+    }
+  ],
+  "target": {
+    "revision": {
+      "revision": 42,
+      "what": "revision"
+    },
+    "snapshot": {
+      "name": "work",
+      "what": "snapshot"
+    },
+    "undo": {
+      "revision": 42,
+      "what": "undo"
+    }
+  }
+}

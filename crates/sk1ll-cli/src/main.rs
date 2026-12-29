@@ -36,12 +36,17 @@ macro_rules! eprintln {
     ($($arg:tt)*) => { crate::write_output(std::io::stderr().lock(), format_args!("{}\n", format_args!($($arg)*))) };
 }
 
+mod activity;
 mod assign;
+mod assignment_history;
 mod backup;
 mod explain;
 mod harnesses;
+mod history;
 mod lint;
 mod peer;
+mod portable;
+mod recover;
 mod release_check;
 mod resolve;
 mod search;
@@ -290,6 +295,21 @@ enum Cmd {
         #[arg(long)]
         machine: Option<String>,
     },
+    /// Show an item's commits across renames, compare revisions, or bring one back into the Draft
+    History(history::HistoryArgs),
+    /// Show what happened on this Machine, newest first
+    #[command(after_help = activity::HELP)]
+    Activity(activity::ActivityArgs),
+    /// What changed this Machine's Assignment; compare, undo and restore it
+    Assignments {
+        #[command(subcommand)]
+        command: assignment_history::AssignmentsCmd,
+    },
+    /// Export this Machine's configuration to a file, or restore one
+    Config {
+        #[command(subcommand)]
+        command: portable::ConfigCmd,
+    },
     /// Set up this machine step by step: a new repo, one from a Git remote, or another Machine's
     Setup,
     /// Run the daemon in the foreground (what systemd runs)
@@ -301,29 +321,15 @@ enum Cmd {
 #[derive(Subcommand)]
 enum RecoverCmd {
     /// List recovery entries: their id, item, harness (or `pull`), age and whether they changed
-    List {
-        /// Also print where each entry's content was and where it is kept
-        #[arg(long)]
-        paths: bool,
-    },
-    /// Put an entry's content back (into the repo as a Draft change, or a block file into its harness)
-    Adopt {
-        /// The entry's id, as `sk1ll recover list` or `sk1ll conflicts` prints it
-        #[arg(value_name = "ID")]
-        id: String,
-    },
-    /// Delete an entry and its content for good, or every entry with `--all`
-    Discard {
-        /// The entry's id, as `sk1ll recover list` or `sk1ll conflicts` prints it
-        #[arg(value_name = "ID", required_unless_present = "all")]
-        id: Option<String>,
-        /// Discard every entry, after listing them and asking
-        #[arg(long, conflicts_with = "id")]
-        all: bool,
-        /// With `--all`, don't ask
-        #[arg(long, requires = "all")]
-        yes: bool,
-    },
+    List(recover::ListArgs),
+    /// Put an entry's content back (into the repo as a Draft change, or a block file into its harness).
+    /// Several, or a group, after a preview and asking
+    Adopt(recover::AdoptArgs),
+    /// Delete an entry and its content for good, or every entry with `--all`. Several, or a group, after a preview and
+    /// asking
+    Discard(recover::DiscardArgs),
+    /// Copy entries into a new directory, with a manifest; they stay in recovery
+    Export(recover::ExportArgs),
     /// Dismiss the notes an interrupted keep left (those with no recovery entry to adopt)
     DismissNotes,
 }
@@ -343,15 +349,21 @@ impl Cmd {
                 | Self::Lint(_)
                 | Self::Explain(_)
                 | Self::Search(_)
+                | Self::Activity(_)
                 | Self::Diff { .. }
                 | Self::Edit { .. }
                 | Self::Harnesses { command: None, .. }
                 | Self::Backup { command: None }
                 | Self::Draft
                 | Self::Conflicts
-                | Self::Recover { command: RecoverCmd::List { .. } }
+                | Self::Recover { command: RecoverCmd::List(_) }
+                | Self::Recover { command: RecoverCmd::Adopt(recover::AdoptArgs { dry_run: true, .. }) }
+                | Self::Recover { command: RecoverCmd::Discard(recover::DiscardArgs { dry_run: true, .. }) }
         ) || matches!(self, Self::Tag(args) if args.only_lists())
+            || matches!(self, Self::Assignments { command } if command.reads_only())
+            || matches!(self, Self::History(args) if args.only_reads())
             || matches!(self, Self::Peer { command } if peer::PeerCmd::only_lists(command.as_ref()))
+            || matches!(self, Self::Config { command } if command.only_reads())
     }
 
     /// Works on a repo whose configuration is damaged: it needs only git
@@ -483,6 +495,11 @@ fn run(cli: Cli) -> Result<()> {
         let Cmd::Peer { command } = cli.cmd else { unreachable!() };
         return peer::run(&session, command);
     }
+    // So is the activity log, and it needs no repo at all.
+    if matches!(cli.cmd, Cmd::Activity(_)) {
+        let session = Session::any(&cli, access)?;
+        return command(&session, cli.cmd);
+    }
     let session = Session::open(&cli, &repo, access)?;
     match cli.cmd {
         Cmd::Harnesses { all, command } => harnesses::run(&session, all, command),
@@ -612,6 +629,10 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Explain(args) => explain::run(s, args)?,
         Cmd::Search(args) => search::run(s, args)?,
         Cmd::Tag(args) => tag::run(s, args)?,
+        Cmd::History(args) => history::run(s, args)?,
+        Cmd::Activity(args) => activity::run(s, args)?,
+        Cmd::Assignments { command } => assignment_history::run(s, command)?,
+        Cmd::Config { command } => portable::run(s, command)?,
         Cmd::Conflicts => {
             // Their ids and names are what the next command acts on.
             let conflicts = s.block(c.call::<ep::Conflicts>(Fresh { fresh: true }, &()))?;
@@ -628,18 +649,22 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 print_recovered(&e, false);
             }
         }
-        Cmd::Recover { command: RecoverCmd::List { paths } } => {
+        Cmd::Recover { command: RecoverCmd::List(args) } if args.plain() => {
             for e in s.block(c.call::<ep::Recovered>(Fresh { fresh: true }, &()))? {
-                print_recovered(&e, paths);
+                print_recovered(&e, args.paths);
             }
         }
-        Cmd::Recover { command: RecoverCmd::Adopt { id } } => {
-            println!("adopted into {}", s.block(c.call::<ep::AdoptDisplaced>(&id, &()))?.display());
-        }
-        Cmd::Recover { command: RecoverCmd::Discard { id: Some(id), .. } } => {
-            s.block(c.call::<ep::DiscardDisplaced>(&id, &()))?
-        }
-        Cmd::Recover { command: RecoverCmd::Discard { id: None, yes, .. } } => {
+        Cmd::Recover { command: RecoverCmd::List(args) } => recover::list(s, args)?,
+        Cmd::Recover { command: RecoverCmd::Adopt(args) } => match args.single() {
+            Some(id) => println!("adopted into {}", s.block(c.call::<ep::AdoptDisplaced>(id, &()))?.display()),
+            None => recover::adopt(s, args)?,
+        },
+        Cmd::Recover { command: RecoverCmd::Export(args) } => recover::export(s, args)?,
+        Cmd::Recover { command: RecoverCmd::Discard(args) } if !args.everything() => match args.single() {
+            Some(id) => s.block(c.call::<ep::DiscardDisplaced>(id, &()))?,
+            None => recover::discard(s, args)?,
+        },
+        Cmd::Recover { command: RecoverCmd::Discard(recover::DiscardArgs { yes, .. }) } => {
             let entries = s.block(c.call::<ep::Recovered>(Fresh { fresh: true }, &()))?;
             if entries.is_empty() {
                 println!("nothing in recovery");
@@ -1640,11 +1665,24 @@ mod tests {
             (&["harnesses", "rename"], &["replace"]),
             (&["harnesses", "confirm"], &["yes"]),
             (&["assign"], &["default-skills", "default-rules", "all", "machine", "copy-from", "from"]),
+            (&["assignments", "history"], &["limit", "before", "origin", "harness", "item", "json"]),
+            (&["assignments", "show"], &["json"]),
+            (&["assignments", "diff"], &["json"]),
+            (&["assignments", "undo"], &["include-changed", "dry-run", "yes", "json"]),
+            (&["assignments", "restore"], &["dry-run", "yes", "json"]),
+            (&["assignments", "snapshot", "save"], &["revision"]),
+            (&["assignments", "snapshot", "list"], &["json"]),
+            (&["assignments", "snapshot", "rename"], &[]),
+            (&["assignments", "snapshot", "delete"], &["yes"]),
             (&["conflicts"], &[]),
             (&["adopt"], &[]),
-            (&["recover", "list"], &["paths"]),
-            (&["recover", "adopt"], &[]),
-            (&["recover", "discard"], &[]),
+            (
+                &["recover", "list"],
+                &["paths", "groups", "group", "reason", "item", "since", "until", "changed", "sizes", "json"],
+            ),
+            (&["recover", "adopt"], &["group", "all", "dry-run", "yes"]),
+            (&["recover", "discard"], &["all", "yes", "group", "dry-run", "include-changed"]),
+            (&["recover", "export"], &["group", "all"]),
             (&["recover", "dismiss-notes"], &[]),
             (&["draft"], &[]),
             (&["diff"], &[]),

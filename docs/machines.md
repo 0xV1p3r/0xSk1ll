@@ -186,6 +186,8 @@ sk1ll assign claude --copy-from claude --from laptop   # copy laptop's to this M
 
 Laptop's engine makes the change, and only if its Assignment is still the one desktop saw. Otherwise it refuses, and desktop shows the current one. Nothing is queued for a Machine that is offline: its column is read-only, with a last-seen time. If the connection drops after a change was sent, sk1ll says that it may or may not have been made and doesn't send it again. Look at the Assignment once the Machine is back. An Assignment change never makes a commit.
 
+What another Machine changed here is in this Machine's [Assignment history](cli.md#go-back-to-an-earlier-assignment) under its name, and you can undo it here. The history isn't sent to linked Machines.
+
 ### End a link
 
 ```sh
@@ -255,7 +257,7 @@ The local API socket is `$XDG_RUNTIME_DIR/sk1ll/daemon.sock`, with a fallback to
 | `SK1LL_DAEMON_SOCKET` | `$XDG_RUNTIME_DIR/sk1ll/daemon.sock`; for commands, where the running daemon noted it listens | Local API socket |
 | `SK1LL_MACHINE_CONFIG` | `~/.config/sk1ll/machine.toml` | Harness configuration |
 | `SK1LL_ASSIGNMENT` | `~/.local/state/sk1ll/assignment.json` | This Machine's Assignment |
-| `SK1LL_DAEMON_STATE` | `~/.config/sk1ll/daemon-state.json` | Where the daemon stopped a pull and what the backup last confirmed. This Machine's identity, its links (`peers.json`) and the Assignment's revision are kept beside it |
+| `SK1LL_DAEMON_STATE` | `~/.config/sk1ll/daemon-state.json` | Where the daemon stopped a pull and what the backup last confirmed. This Machine's identity, its links (`peers.json`), the Assignment's revision, its history (`assignment-history.json`) and the [activity log](adr/0013-activity-is-a-machine-local-log.md) are kept beside it |
 | `SK1LL_STATE_DIR` | `~/.local/state/sk1ll` (`$XDG_STATE_HOME/sk1ll`) | The machine lock's files (`locks/`), a pending Harness rename (`harness-rename/`), each named by a hash of the real path of the file it is about, and the recovery area's index (`displaced/`) |
 | `SK1LL_CACHE_DIR` | `~/.cache/sk1ll` (`$XDG_CACHE_HOME/sk1ll`) | Import sources fetched into `git/` |
 | `SK1LL_SSH` | `ssh` | The SSH client for linked Machines |
