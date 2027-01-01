@@ -1,6 +1,6 @@
 // An item's commits, comparing two of them or one with the Draft, and bringing one back into the Draft (ADR 0017).
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowLeft, GitMerge, History } from 'lucide-react';
+import { ArchiveRestore, ArrowLeft, GitMerge, History } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -60,12 +60,12 @@ export function HistoryView({ item, revision, disconnected, changed, reviewDraft
   // The commit before the last one listed is on the next page, and there is nothing to compare it with until then.
   const loading = history.loading;
   useEffect(() => { if (last && !loading && !history.error) setPages(value => value + 1); }, [last, loading, history.error]);
-  if (!data) return history.error ? <ErrorNotice title="Could not read the history" error={history.error} /> : <Loading />;
+  if (!data) return history.error ? <ErrorNotice title="Could not read the history" error={history.error} read={history} /> : <Loading />;
   const older = revisions[index + 1];
   const other = against === draftVersion ? draftVersion
     : revisions.some(value => value.commit === against && value !== selected) ? against! : older?.commit ?? draftVersion;
   return <div className="flex min-w-0 flex-col gap-4">
-    <ErrorNotice title="Could not read the history" error={history.error} />
+    <ErrorNotice title="Could not read the history" error={history.error} read={history} />
     {data.ambiguous && <Notice title="Older commits are left out">They have an item with this name from before items had IDs, and more than one item could have come from it.</Notice>}
     {!selected ? <Nothing icon={History} title="No commits yet">Commit this item to start its history.</Nothing>
       : <div className="grid min-w-0 gap-4 md:grid-cols-[minmax(15rem,20rem)_minmax(0,1fr)]">
@@ -122,7 +122,7 @@ function Compare({ history, selected, other, setOther, revision }: { history: It
       </NativeSelect></Field>
     <p className="text-xs text-muted-foreground"><span className="text-destructive-foreground">−</span> lines are only in {shortSha(from.commit)}; <span className="text-success-foreground">+</span> lines are only in {to ? shortSha(to.commit) : history.draft ? 'the Draft' : 'the version you have now'}.
       {shown?.before && shown.after && shown.before !== shown.after && ` It was renamed from ${nameOf(shown.before)} to ${nameOf(shown.after)}.`}</p>
-    <ErrorNotice title="Could not compare them" error={comparison.error} />
+    <ErrorNotice title="Could not compare them" error={comparison.error} read={comparison} />
     <TooLarge files={shown?.too_large} />
     {shown ? <DiffView diff={shown.diff} label="Changes between the two versions" empty={shown.too_large.length ? 'No other differences.' : 'No differences.'} /> : !comparison.error && <Loading rows={2} />}
   </>;
@@ -172,7 +172,7 @@ function RestoreForm({ item, commit, revision, close, changed, done, setBusy }: 
   return <form className="contents" onSubmit={event => { event.preventDefault(); submit(); }}>
     <DialogHeader><DialogTitle>Restore {data ? nameOf(data.item) : 'this version'} into Draft?</DialogTitle>
       <DialogDescription>This puts the version from commit {shortSha(commit)} into this Machine's Draft and its Harnesses. It makes no commit, and the history stays as it is.{data?.deleted && ' The item is on or off where it was before it was deleted.'}</DialogDescription></DialogHeader>
-    <ErrorNotice title="Could not preview this" error={preview.error} />
+    <ErrorNotice title="Could not preview this" error={preview.error} read={preview} />
     {(data?.deleted || typed !== undefined) && <Field><FieldLabel htmlFor="restore-name">Name</FieldLabel>
       <Input id="restore-name" value={typed ?? (data ? nameOf(data.item) : '')} readOnly={restore.pending} autoComplete="off" aria-describedby="restore-name-hint" onChange={event => setTyped(event.target.value)} />
       <FieldDescription id="restore-name-hint">Change it if something else has this name now.</FieldDescription></Field>}
@@ -195,10 +195,12 @@ function RestoreForm({ item, commit, revision, close, changed, done, setBusy }: 
 }
 
 /** The Library's way to what it no longer lists. */
-export function DeletedItems({ revision, disconnected, changed, reviewDraft }: Pick<ViewProps, 'revision' | 'disconnected' | 'changed' | 'reviewDraft'>) {
+/** `request`: another place asks to open it; each new object does. */
+export function DeletedItems({ request, revision, disconnected, changed, reviewDraft }: Pick<ViewProps, 'revision' | 'disconnected' | 'changed' | 'reviewDraft'> & { request?: object }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => { if (request) setOpen(true); }, [request]);
   return <Dialog open={open} onOpenChange={setOpen}>
-    <Button variant="outline" onClick={() => setOpen(true)}><History data-icon="inline-start" />Deleted items</Button>
+    <Button variant="outline" onClick={() => setOpen(true)}><ArchiveRestore data-icon="inline-start" />Deleted items</Button>
     <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-[min(64rem,calc(100%-4rem))]">
       {open && <DeletedList revision={revision} disconnected={disconnected} changed={changed} close={() => setOpen(false)} reviewDraft={item => { setOpen(false); reviewDraft(item); }} />}
     </DialogContent>
@@ -224,8 +226,8 @@ function DeletedList({ revision, close, ...props }: Omit<ViewProps, 'item' | 're
   const found = items.data?.filter(value => nameOf(value.item).toLowerCase().includes(search.trim().toLowerCase())) ?? [];
   return <>
     <DialogHeader><DialogTitle>Deleted items</DialogTitle><DialogDescription>Skills, Imports and Rules that a commit still has. Open one to bring it back into the Draft.</DialogDescription></DialogHeader>
-    <ErrorNotice title="Could not read the history" error={items.error} />
-    {!items.data ? !items.error && <Loading /> : !items.data.length ? <Nothing icon={History} title="Nothing was deleted">Items you delete after committing them show up here.</Nothing> : <>
+    <ErrorNotice title="Could not read the history" error={items.error} read={items} />
+    {!items.data ? !items.error && <Loading /> : !items.data.length ? <Nothing icon={ArchiveRestore} title="Nothing was deleted">Items you delete after committing them show up here.</Nothing> : <>
       <Field><FieldLabel className="sr-only" htmlFor="deleted-search">Search deleted items by name</FieldLabel><Input id="deleted-search" type="search" placeholder="Search names" value={search} onChange={event => setSearch(event.target.value)} /></Field>
       {found.length ? <ul ref={list} aria-label="Deleted items" className="flex flex-col divide-y rounded-md border">{found.map(value => <li key={value.key}>
         <button type="button" data-key={value.key} onClick={() => setOpened(value)} className="flex w-full min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">

@@ -93,7 +93,7 @@ it('reports a failure in place, or as a toast once the component is gone', async
   }
 });
 
-it('updates a toast in place, merges repeated failures, and shows three at most', async () => {
+it('updates a toast in place, counts repeated failures, and never hides or moves a button for another', async () => {
   render(<ToastProvider><span /></ToastProvider>);
   let id = '';
   act(() => { id = toast({ title: 'Pulling', description: 'From the backup', pending: true }); });
@@ -105,15 +105,22 @@ it('updates a toast in place, merges repeated failures, and shows three at most'
   expect(notifications().getByText('Dismiss')).toBeTruthy();
   act(() => { for (let i = 0; i < 3; i++) toast({ title: 'Push failed', description: 'offline', tone: 'destructive' }); });
   expect(notifications().getAllByText('Push failed')).toHaveLength(1);
+  expect(notifications().getByText('Happened 3 times.')).toBeTruthy();
   const run = vi.fn();
   act(() => { toast({ title: 'Removed', tone: 'warning', action: { label: 'Undo', run } }); toast({ title: 'Newest' }); });
   expect(notifications().getByText('F6')).toBeTruthy();
-  const limited = (title: string) => !!notifications().getByText(title).closest('[data-limited]');
-  expect(['Pull complete', 'Push failed', 'Removed', 'Newest'].map(limited)).toEqual([true, false, false, false]);
+  const order = () => within(screen.getByRole('region', { name: 'Notifications' })).getAllByText(/^(Pull complete|Push failed|Rename failed|Removed|Newest)$/)
+    .filter(title => !title.closest('[hidden]')).map(title => title.textContent);
+  // The newest is last, and the one with a button after all others.
+  expect(order()).toEqual(['Push failed', 'Newest', 'Removed']);
+  expect(notifications().getByText('1 older message waiting')).toBeTruthy();
+  act(() => { for (const description of ['one', 'two', 'three']) toast({ title: 'Rename failed', description, tone: 'destructive' }); });
+  expect(order()).toEqual(['Rename failed', 'Rename failed', 'Removed']);
+  expect(notifications().getByText('4 older messages waiting')).toBeTruthy();
   fireEvent.click(notifications().getByText('Undo'));
   expect(run).toHaveBeenCalledOnce();
   await waitFor(() => expect(notifications().queryByText('Removed')).toBeNull());
-  expect(limited('Pull complete')).toBe(false);
+  expect(order()).toEqual(['Rename failed', 'Rename failed', 'Rename failed']);
 });
 
 it('keeps a busy dialog open, without a close button, and the App behind it in place', async () => {

@@ -1,4 +1,4 @@
-//! Closing the window while the file editor has unsaved text or changes are still being saved. WebKitGTK never runs
+//! Closing the window while the page has unsaved text or its work is still running. WebKitGTK never runs
 //! `beforeunload` for a window that closes, and Tauri's own `onCloseRequested` would need a
 //! window permission and leaves a hung page unclosable. So the close is held here: the page
 //! only answers [`CLOSE_REQUESTED_EVENT`] with its [`EditState`], and the app asks the user.
@@ -16,7 +16,7 @@ pub const CLOSE_REQUESTED_EVENT: &str = "window-close-requested";
 /// A page that hasn't answered by then hangs, crashed, or waits on a question of its own.
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// What the page's file editor would lose.
+/// What the page would lose: text typed in the file editor or a dialog, or work it still runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EditState {
@@ -152,20 +152,17 @@ fn follow<R: Runtime>(window: &WebviewWindow<R>, step: Step) {
 fn ask<R: Runtime>(window: &WebviewWindow<R>, question: Question) {
     let (title, message, close, stay) = match question {
         Question::Unsaved => {
-            ("Discard unsaved changes?", "The open file has changes that aren't saved.", "Discard", "Keep editing")
+            ("Close and discard your text?", "What you typed isn't saved yet.", "Discard", "Keep editing")
         }
         Question::Saving => (
-            "Close before saving finishes?",
-            "The latest changes are still being saved and could be lost.",
+            "Close before this finishes?",
+            "Changes are still being saved or applied. What hasn't finished could be lost.",
             "Close",
             "Keep open",
         ),
-        Question::NotResponding => (
-            "Close 0xSk1ll anyway?",
-            "The window isn't responding, so any unsaved changes would be lost.",
-            "Close",
-            "Keep open",
-        ),
+        Question::NotResponding => {
+            ("Close 0xSk1ll anyway?", "It didn't answer. Unsaved changes would be lost.", "Close", "Keep open")
+        }
     };
     let asked = window.clone();
     window

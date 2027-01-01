@@ -1,6 +1,7 @@
 // Choosing what each Machine's Harnesses get in the Assignment matrix.
 import { expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { api } from '../api';
 import { savingAssignments } from '../assignments';
 import { checked, dialog, heading, isDisabled, launch, nav, notify, toastButton } from './harness';
 
@@ -57,8 +58,10 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   await heading('Assignment');
   await screen.findByRole('checkbox', { name: 'rule:security in workstation / codex, set here' });
   await user.click(screen.getByRole('button', { name: 'Actions for rule:security' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn on in all visible Harnesses' }));
-  expect(await screen.findByText('Enabled security in 2 Harnesses on 2 Machines')).toBeTruthy();
+  // Several of its columns can be scrolled out of view, so the menu and the toast name them.
+  expect(await screen.findByText(/^In workstation \/ .*laptop \/ /)).toBeTruthy();
+  await user.click(await screen.findByRole('menuitem', { name: 'Turn on' }));
+  expect(await screen.findByText('Enabled security in workstation / claude; laptop / claude')).toBeTruthy();
   expect(screen.getByText("Skipped ci-runner, which can't be changed from here now.")).toBeTruthy();
   expect(await screen.findByText('No confirmation from build-box')).toBeTruthy();
   expect(screen.getByText("build-box isn't connected.")).toBeTruthy();
@@ -86,15 +89,15 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   await user.click(screen.getByRole('button', { name: 'build-box Harnesses' }));
   expect(screen.getAllByText('On in 0 of 2 Harnesses').length).toBeGreaterThan(0);
   expect(localStorage.getItem('assignment-collapsed')).toBe('["peer-build-box"]');
-  await user.type(screen.getByRole('textbox', { name: 'Search items' }), 'ships the server');
+  await user.type(screen.getByRole('searchbox', { name: 'Search items' }), 'ships the server');
   await waitFor(() => expect(screen.queryByText('code-review')).toBeNull());
   const before = daemon.sent('set_assignment').length;
   await user.click(screen.getByRole('button', { name: 'Actions for workstation / claude' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn on all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn on the \d+ items? shown$/ }));
   expect(await screen.findByText('Enabled 1 item in workstation / claude')).toBeTruthy();
   expect(daemon.sent('set_assignment').slice(before)).toEqual([{ changes: {
     changes: [{ harness: 'claude', kind: 'skill', item_id: 'id-deploy', name: 'deploy', enabled: true }], expected: { revision: 44 } } }]);
-  await user.clear(screen.getByRole('textbox', { name: 'Search items' }));
+  await user.clear(screen.getByRole('searchbox', { name: 'Search items' }));
   await user.selectOptions(screen.getByRole('combobox', { name: 'Item kind' }), 'rule');
   expect(screen.queryByText('deploy')).toBeNull();
   expect(screen.getByText('House code style rules shared by every Harness.')).toBeTruthy();
@@ -240,13 +243,25 @@ it('queues fast toggles on one Machine, and rolls back a refused one with those 
   expect(checked(cell('skill:code-review', 'workstation / claude', 'set here'))).toBe(false);
   expect(checked(cell('rule:security', 'workstation / claude', 'uses default'))).toBe(false);
   expect(daemon.sent('set_assignment')).toHaveLength(3);
+
+  // One toast per Machine tells of every failure, and goes once what failed went through after all.
+  toggle('rule:security', 'workstation / claude', 'uses default');
+  expect(await screen.findByText('Disk full. 1 earlier change there failed too.')).toBeTruthy();
+  expect(screen.queryByText("Couldn't turn on code-review in workstation / claude")).toBeNull();
+  daemon.restore('set_assignment');
+  await waitFor(() => expect(checked(cell('rule:security', 'workstation / claude', 'uses default'))).toBe(false));
+  toggle('rule:security', 'workstation / claude', 'uses default');
+  await waitFor(() => expect(daemon.sent('set_assignment')).toHaveLength(5));
+  expect(screen.getByText("Couldn't turn on security in workstation / claude")).toBeTruthy();
+  toggle('skill:code-review', 'workstation / claude', 'set here');
+  await waitFor(() => expect(screen.queryByText("Couldn't turn on security in workstation / claude")).toBeNull());
 });
 
 it('undoes a bulk change from another screen, unless the Assignment really changed', async () => {
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   const disable = async () => {
     await user.click(await screen.findByRole('button', { name: 'Actions for workstation / codex' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   };
   await screen.findByRole('checkbox', { name: 'rule:security in workstation / codex, set here' });
   const before = structuredClone(daemon.assignments.here.harnesses.codex);
@@ -297,7 +312,7 @@ it('keeps queued toggles when the screen is left and opened again, and holds the
 it('says so when a refused Undo rolls back a toggle made meanwhile', async () => {
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   await user.click(await screen.findByRole('button', { name: 'Actions for workstation / codex' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   await screen.findByText('Disabled 5 items in workstation / codex');
   await waitFor(() => expect(savingAssignments()).toBe(false));
   let refuse: (() => void) | undefined;
@@ -313,7 +328,15 @@ it('says so when a refused Undo rolls back a toggle made meanwhile', async () =>
 it('says which items a changed default pinned, and Undo restores the default and unpins them', async () => {
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   const before = structuredClone(daemon.assignments.here.harnesses.claude);
-  await user.click(await screen.findByRole('switch', { name: 'Default for new skills in workstation / claude' }));
+  let save!: () => void;
+  const held = new Promise<void>(resolve => { save = resolve; });
+  daemon.override('set_assignment', async args => { await held; daemon.restore('set_assignment'); return api.setAssignment(args.changes as Parameters<typeof api.setAssignment>[0]); });
+  const control = await screen.findByRole('switch', { name: 'Default for new skills in workstation / claude' });
+  await user.click(control);
+  // It moves at once; the items that follow it wait for the Daemon.
+  await waitFor(() => expect(checked(control)).toBe(false));
+  expect(checked(cell('skill:code-review', 'workstation / claude', 'uses default'))).toBe(true);
+  save();
   expect(await screen.findByText('Default for new Skills turned off in workstation / claude')).toBeTruthy();
   expect(screen.getByText('2 existing Skills kept their value, now set here.')).toBeTruthy();
   expect(checked(cell('skill:code-review', 'workstation / claude', 'set here'))).toBe(true);
@@ -363,14 +386,14 @@ it('lets a toggle overrule a collection and go back to it, and a changed default
 
   // A bulk change sets the members too, and its Undo lets them follow again.
   await user.click(screen.getByRole('button', { name: `Actions for ${column}` }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   await screen.findByText(`Disabled 5 items in ${column}`);
   await user.click(toastButton('Undo'));
   await screen.findByText('Undid 5 changes');
   expect(checked(await box('follows a collection'))).toBe(true);
   await user.click(screen.getByRole('button', { name: 'Actions for skill:deploy' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Use its collections or the default everywhere' }));
-  expect(await screen.findByText('Reset deploy to its collections or the default in 1 Harness')).toBeTruthy();
+  await user.click(await screen.findByRole('menuitem', { name: 'Use its collections or the default' }));
+  expect(await screen.findByText(`Reset deploy to its collections or the default in ${column}`)).toBeTruthy();
   expect(checked(await screen.findByRole('checkbox', { name: `skill:deploy in ${column}, follows a collection` }))).toBe(true);
 });
 
@@ -395,4 +418,43 @@ it('copies collections with an Assignment, but not to a Machine that knows none'
   await user.click(copy.getByRole('button', { name: 'Copy Assignment' }));
   await screen.findByText('Copied the Assignment of workstation / codex to laptop / claude');
   expect(daemon.assignments['peer-laptop'].harnesses.claude).toEqual(daemon.assignments.here.harnesses.codex);
+});
+
+it('moves between cells with the arrow keys, and goes to an item that is on nowhere', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/assignment' });
+  const search = await screen.findByRole('searchbox', { name: 'Search items' });
+  const at = () => document.activeElement?.getAttribute('aria-label') ?? '';
+  // Tags count, as in the Library.
+  await user.type(search, 'git');
+  await screen.findByRole('rowheader', { name: 'code-review, Skill' });
+  expect(screen.queryByRole('rowheader', { name: 'deploy, Skill' })).toBeNull();
+  await user.clear(search);
+  await user.keyboard('{ArrowDown}');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ claude,/);
+  const before = daemon.sent('set_assignment').length, on = document.activeElement!.getAttribute('aria-checked');
+  await user.keyboard('{ArrowRight}');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ codex,/);
+  await user.keyboard('{ArrowLeft}{ArrowDown}');
+  expect(at()).toMatch(/^skill:\S+ in workstation \/ claude,/);
+  expect(at()).not.toMatch(/code-review/);
+  await user.keyboard('{ArrowUp} ');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ claude,/);
+  expect(document.activeElement!.getAttribute('aria-checked')).not.toBe(on);
+  await waitFor(() => expect(daemon.sent('set_assignment')).toHaveLength(before + 1));
+  // The defaults are rows too, and the search is above them.
+  await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}');
+  expect(document.activeElement).toBe(search);
+
+  await user.click(screen.getByRole('checkbox', { name: /^rule:security in workstation \/ codex,/, checked: true }));
+  await user.type(search, 'deploy');
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await user.click(await screen.findByRole('row', { name: /^View Rule security/ }));
+  const security = await dialog('security');
+  await security.findByText('On in: None');
+  await user.click(security.getByRole('button', { name: 'Open Assignment' }));
+  await waitFor(() => expect(at()).toMatch(/^rule:security in workstation \/ claude,/));
+  await user.type(screen.getByRole('searchbox', { name: 'Search items' }), 'deploy');
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await user.click(nav().getByRole('button', { name: 'Assignment' }));
+  expect((await screen.findByRole('searchbox', { name: 'Search items' }) as HTMLInputElement).value).toBe('deploy');
 });

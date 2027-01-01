@@ -24,10 +24,11 @@ export function MarkButtons({ id, name, marking, inRow = false }: { id: ItemId; 
     { on: favorite, Icon: Star, label: 'Favorite', hint: favorite ? 'Remove from favorites' : 'Add to favorites', set: { [favorite ? 'unfavorite' : 'favorite']: [id] } },
     { on: pinned, Icon: Pin, label: 'Pin', hint: pinned ? 'Unpin' : 'Pin to the top of the Library', set: { [pinned ? 'unpin' : 'pin']: [id] } },
   ];
+  // The second click of a double-click does nothing: a pin has moved its row by then, so another one is under the pointer.
   return <span className="inline-flex shrink-0 items-center gap-0.5">{buttons.map(({ on, Icon, label, hint, set }) =>
     <Button key={label} variant="ghost" size={inRow ? 'icon-xs' : 'xs'} aria-pressed={on} aria-label={inRow ? `${label} ${name}` : undefined} title={disabled ?? hint} aria-disabled={!!disabled || undefined}
       className={cn(on ? 'text-brand-ink' : 'text-muted-foreground', inRow && !on && 'opacity-0 group-focus-within/item:opacity-100 group-hover/item:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100')}
-      onClick={event => { event.stopPropagation(); if (!disabled) edit(set); }}><Icon data-icon={inRow ? undefined : 'inline-start'} className={on ? 'fill-current' : undefined} />{!inRow && (label === 'Favorite' ? 'Favorite' : pinned ? 'Pinned' : 'Pin')}</Button>)}
+      onClick={event => { event.stopPropagation(); if (!disabled && event.detail < 2) edit(set); }}><Icon data-icon={inRow ? undefined : 'inline-start'} className={on ? 'fill-current' : undefined} />{!inRow && (label === 'Favorite' ? 'Favorite' : pinned ? 'Pinned' : 'Pin')}</Button>)}
     {!inRow && pinned && ([['Move pin up', ArrowUp, true], ['Move pin down', ArrowDown, false]] as const).map(([label, Icon, up]) => pinStep(marks.pins, present, id, up)
       && <Button key={label} variant="ghost" size="icon-xs" className="text-muted-foreground" aria-label={label} title={disabled ?? label} aria-disabled={!!disabled || undefined} onClick={() => movePin(marking, id, up)}><Icon /></Button>)}
   </span>;

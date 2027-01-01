@@ -3,6 +3,7 @@
 import * as React from "react"
 import { Dialog as DialogPrimitive } from "@base-ui/react/dialog"
 import { cn } from "@/lib/utils"
+import { backToTyped, isTyped, openDialogs } from "@/typed"
 
 import { Button } from "@/components/ui/button"
 import { XIcon } from "lucide-react"
@@ -17,9 +18,16 @@ const FrozenWhenClosed = React.memo(
   (_, next) => !next.open
 )
 
-function Dialog({ children, ...props }: Omit<DialogPrimitive.Root.Props, "children"> & { children?: React.ReactNode }) {
+function Dialog({ children, onOpenChange, ...props }: Omit<DialogPrimitive.Root.Props, "children"> & { children?: React.ReactNode }) {
   return (
-    <DialogPrimitive.Root data-slot="dialog" {...props}>
+    <DialogPrimitive.Root data-slot="dialog" {...props} onOpenChange={(open, details) => {
+      // A stray click beside a form must not empty it. Escape and Cancel still close it.
+      const top = openDialogs().at(-1)
+      if (!open && details.reason === "outside-press" && isTyped(top)) {
+        details.cancel()
+        backToTyped(top)
+      } else onOpenChange?.(open, details)
+    }}>
       <DialogOpen.Provider value={props.open ?? true}>{children}</DialogOpen.Provider>
     </DialogPrimitive.Root>
   )

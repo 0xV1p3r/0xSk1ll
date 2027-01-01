@@ -39,8 +39,10 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 
 export const currentMode = stored;
 
+export const useMode = () => useSyncExternalStore(subscribe, stored);
+
 export function ThemeSelector() {
-  const mode = useSyncExternalStore(subscribe, stored);
+  const mode = useMode();
   useEffect(() => {
     const preference = window.matchMedia('(prefers-color-scheme: dark)');
     apply();

@@ -93,6 +93,8 @@ it('keeps local edits to an Import by forking it, or replaces them only after co
   expect(await results.findByText('pdf: Failed: locally modified imports: pdf')).toBeTruthy();
   expect(results.getByText('anthropic-skills: Updated.')).toBeTruthy();
   expect(row('pdf').getByRole('alert').textContent).toContain('This Import has local edits.');
+  await user.click(main().getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByRole('list', { name: 'Update results' })).toBeNull();
 
   await user.click(row('pdf').getByRole('button', { name: 'Replace my edits' }));
   const overwrite = await dialog('Replace your edits to pdf?');

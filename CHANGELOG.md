@@ -66,6 +66,64 @@ break compatibility.
   selection. Each change is previewed first. `sk1ll recover export` copies
   entries into a new directory and leaves them in recovery.
 
+### Changed
+
+- Deleting a Skill or Rule moves what you hadn't committed of it to recovery, in
+  the app and with `sk1ll delete`. Until now those edits were gone.
+- Ctrl/Cmd+S in the app's editor saves and keeps it open. **Save** still closes it.
+- **Delete all copies** under Conflicts is gone. It ignored the filters. Use
+  **Select all**, then **Delete…**.
+- In the app, a click beside a form you typed in no longer closes it.
+- The command palette finds Skills and Rules by tag and description, and opens
+  collections, deleted items, the Assignment history and the configuration export.
+- Arrow keys move between the cells of the Assignment matrix. Assignment and
+  Activity keep their search, filters and position while you visit other screens.
+- **Review in Draft** for one item offers **Commit only this**.
+- Ctrl/Cmd with `+`, `-` or `0` zooms the app.
+- In a narrow window the Library leaves out **Changed** and keeps **On in** in view,
+  and long descriptions in the Assignment matrix take two lines at most.
+- Every failed read in the app has **Retry**. "Daemon started" turns into **Start
+  again** when the daemon doesn't answer.
+- **New Skill** in the app asks for a description, so a Skill no longer starts with
+  an error.
+- The getting-started checklist stays until you dismiss it or every step is done.
+- `?` lists the keyboard shortcuts, and Settings has the theme too.
+- The Library filter **Broken** is now called **Has errors**.
+- An Import's details have **Manage in Imports**.
+- What waits for an automatic backup is one quiet line on **Draft**, and an item's
+  type no longer looks like a tag.
+- Selected text, such as a path, an error or a diff, can be copied from the
+  right-click menu.
+
+### Fixed
+
+- The app keeps text you wrote for a merge when new commits arrive, and asks
+  before it closes the review.
+- Every screen shows a failed Harness update and a blocked update. Notices after a
+  save, an Import update and a commit say what was reached, also when an item is off,
+  in Conflict, or a linked Machine has diverged.
+- Closing the window asks about merge text, an unsent commit message and running work.
+- The Commit dialog takes the items selected when you open it.
+- Library rows stay where they are while you search and while the pins load. A
+  double-click on a star or pin counts once.
+- **Open Assignment** goes to the item's row when it is off everywhere.
+- A failed Harness update shows in its dialog, and the notification of a failed
+  toggle goes away once it succeeds. Notifications no longer push **Undo** out of
+  view or move it.
+- A toggle no longer dims the rest of the Assignment matrix, and its default
+  switches move at once. Activity no longer fades every 15 seconds.
+- No window width scrolls the whole page sideways any more.
+- Toggles in the Assignment matrix stay fast with hundreds of items.
+- A collection deleted elsewhere while you edit it keeps what you typed on screen.
+- **Review again** asks again before it deletes the only copies of a change.
+- **Connect a Machine** and **Add Import** no longer move while you read, buttons
+  keep their width while they work, and loading placeholders show only when a read
+  takes a while.
+- Screen readers get the counts in the sidebar and the explanations of **Differs**,
+  **Mixed** and **Read-only**. Right-to-left text runs in its own direction.
+- File choosers belong to the app's window, which also fits small, highly scaled
+  screens. Desktop notifications name the app's icon.
+
 ## [1.0.0] - 2026-12-28
 
 ### Upgrading

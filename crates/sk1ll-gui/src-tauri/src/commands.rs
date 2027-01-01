@@ -102,7 +102,6 @@ command!(adopt(target: ConflictTarget) => Adopt((), &target));
 command!(overwrite(target: ConflictTarget) => Overwrite((), &target));
 command!(adopt_displaced(id: String) => AdoptDisplaced(&id, &()));
 command!(discard_displaced(id: String) => DiscardDisplaced(&id, &()));
-command!(discard_recovered(request: DiscardRecoveredRequest) => DiscardRecovered((), &request));
 command!(dismiss_keep_notes() => DismissKeepNotes((), &()));
 command!(harnesses() => Harnesses((), &()));
 command!(setup_harnesses() => SetupHarnesses((), &()));
@@ -214,11 +213,12 @@ pub struct ConfigFile {
 
 /// The dialog for a configuration file, in the user's home directory.
 fn config_dialog<R: tauri::Runtime>(
-    app: &tauri::AppHandle<R>,
+    window: &tauri::WebviewWindow<R>,
     title: &str,
 ) -> tauri_plugin_dialog::FileDialogBuilder<R> {
     use tauri_plugin_dialog::DialogExt;
-    let dialog = app.dialog().file().set_title(title).add_filter("sk1ll configuration", &["toml"]);
+    let dialog =
+        window.dialog().file().set_parent(window).set_title(title).add_filter("sk1ll configuration", &["toml"]);
     match std::env::var_os("HOME") {
         Some(home) => dialog.set_directory(home),
         None => dialog,
@@ -234,9 +234,12 @@ async fn with_file<T: Send + 'static>(f: impl FnOnce() -> Result<T> + Send + 'st
 /// dialog, which asks before it replaces a file, and answers where; `None` if
 /// it was closed. As with [`pick_folder`], only this command opens it.
 #[tauri::command]
-pub async fn save_config_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, text: String) -> Result<Option<String>> {
+pub async fn save_config_file<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    text: String,
+) -> Result<Option<String>> {
     with_file(move || {
-        let dialog = config_dialog(&app, "Export configuration").set_file_name("sk1ll-configuration.toml");
+        let dialog = config_dialog(&window, "Export configuration").set_file_name("sk1ll-configuration.toml");
         dialog.blocking_save_file().map(|path| save_config(path, &text)).transpose()
     })
     .await
@@ -245,8 +248,8 @@ pub async fn save_config_file<R: tauri::Runtime>(app: tauri::AppHandle<R>, text:
 /// Reads the configuration file the user chooses in the system's dialog;
 /// `None` if it was closed.
 #[tauri::command]
-pub async fn open_config_file<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Result<Option<ConfigFile>> {
-    with_file(move || config_dialog(&app, "Restore configuration").blocking_pick_file().map(open_config).transpose())
+pub async fn open_config_file<R: tauri::Runtime>(window: tauri::WebviewWindow<R>) -> Result<Option<ConfigFile>> {
+    with_file(move || config_dialog(&window, "Restore configuration").blocking_pick_file().map(open_config).transpose())
         .await
 }
 
@@ -374,7 +377,10 @@ pub async fn restart_daemon() -> Result<()> {
 /// it; `None` if the chooser was closed. The webview gets no dialog or
 /// filesystem permission: only this command opens the chooser.
 #[tauri::command]
-pub async fn pick_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, start: Option<String>) -> Result<Option<String>> {
+pub async fn pick_folder<R: tauri::Runtime>(
+    window: tauri::WebviewWindow<R>,
+    start: Option<String>,
+) -> Result<Option<String>> {
     use tauri_plugin_dialog::DialogExt;
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let start = start.and_then(|s| match (s.strip_prefix("~/"), &home) {
@@ -384,7 +390,7 @@ pub async fn pick_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>, start: Opt
     });
     let fallback = home.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
-        let mut dialog = app.dialog().file().set_title("Choose a folder");
+        let mut dialog = window.dialog().file().set_parent(&window).set_title("Choose a folder");
         if let Some(dir) = start.filter(|d| d.is_dir()).or(fallback) {
             dialog = dialog.set_directory(dir);
         }

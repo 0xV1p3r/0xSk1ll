@@ -81,7 +81,7 @@ function RestoreBody({ ids, close, busy, done, keptAt }: Body & { keptAt: Map<st
   const [dropped, setDropped] = useState<string[]>([]);
   const [again, setAgain] = useState(0);
   const load = useCallback(() => api.previewRecoveryRestore({ ids: ids.filter(id => !dropped.includes(id)) }), [ids, dropped]);
-  const { data: plan, error, loading } = useResource(load, again);
+  const { data: plan, error, loading, refresh } = useResource(load, again);
   const mutation = useMutation(done, 'Copies not brought back');
   const ready = plan?.entries.filter(step => !step.refused && !step.same_place?.length).length ?? 0;
   const run = () => {
@@ -95,7 +95,7 @@ function RestoreBody({ ids, close, busy, done, keptAt }: Body & { keptAt: Map<st
   };
   return <><DialogHeader><DialogTitle>Bring back {copies(ids.length)}?</DialogTitle>
     <DialogDescription>Each copy replaces its item in this Machine's Draft, and goes into every Harness where the item is on. Items with changes in the Draft are left alone.</DialogDescription></DialogHeader>
-    <ErrorNotice error={error} title="Could not read the copies" />
+    <ErrorNotice error={error} title="Could not read the copies" read={{ loading, refresh }} />
     {loading && !plan && <Loading rows={2} />}
     {plan && <ul className="flex max-h-80 flex-col gap-3 overflow-y-auto" aria-label="What happens to each copy">{plan.entries.map(step => <li key={step.id} className="flex items-start justify-between gap-3 text-sm">
       <div className="min-w-0"><p className="font-medium [overflow-wrap:anywhere]">{nameOf(step.item)} <Badge variant="outline">{step.harness}</Badge>
@@ -115,7 +115,7 @@ function DeleteBody({ ids, close, busy, done }: Body) {
   const [agreed, setAgreed] = useState(false);
   const [again, setAgain] = useState(0);
   const load = useCallback(() => api.previewRecoveryDiscard({ ids }), [ids]);
-  const { data: plan, error, loading } = useResource(load, again);
+  const { data: plan, error, loading, refresh } = useResource(load, again);
   const mutation = useMutation(done, 'Copies not deleted');
   const listed = plan?.entries.filter(step => !step.refused) ?? [], refused = plan?.entries.filter(step => step.refused) ?? [];
   const only = plan?.only_copies ?? 0;
@@ -130,7 +130,7 @@ function DeleteBody({ ids, close, busy, done }: Body) {
   };
   return <><DialogHeader><DialogTitle>Delete {copies(plan ? listed.length : ids.length)}?</DialogTitle>
     <DialogDescription>This can't be undone. {plan ? `It deletes copies that take ${usageText(plan.usage)}` : 'It deletes the selected copies'}; the Draft and your Harnesses stay as they are.</DialogDescription></DialogHeader>
-    <ErrorNotice error={error} title="Could not read the copies" />
+    <ErrorNotice error={error} title="Could not read the copies" read={{ loading, refresh }} />
     {loading && !plan && <Loading rows={2} />}
     {plan && <ul className="flex max-h-60 flex-col gap-1.5 overflow-y-auto text-sm" aria-label="Copies to delete">{listed.map(step => <li key={step.id} className="flex flex-wrap items-center gap-2">
       <span className="[overflow-wrap:anywhere]">{nameOf(step.item)}</span><Badge variant="outline">{step.harness}</Badge>{step.only_copy && <Badge variant="warning">May be the only copy</Badge>}
@@ -140,7 +140,7 @@ function DeleteBody({ ids, close, busy, done }: Body) {
       <FieldLabel htmlFor="delete-only-copies">{only === 1 ? 'Delete the 1 copy that may be the only one of a change' : `Delete the ${only} copies that may be the only ones of a change`}</FieldLabel></Field>}
     <ErrorNotice error={mutation.error} title="Copies not deleted" />
     <DialogFooter><Button variant="outline" disabled={mutation.pending} onClick={close}>Cancel</Button>
-      {mutation.error ? <Button variant="outline" onClick={() => { mutation.reset(); setAgain(again + 1); }}>Review again</Button>
+      {mutation.error ? <Button variant="outline" onClick={() => { mutation.reset(); setAgreed(false); setAgain(again + 1); }}>Review again</Button>
         : <Button variant="destructive" disabled={!listed.length || loading || mutation.pending || (only > 0 && !agreed)} onClick={run}><Pending pending={mutation.pending}>Delete {copies(plan ? listed.length : ids.length)}</Pending></Button>}</DialogFooter></>;
 }
 
@@ -195,7 +195,7 @@ function Group({ group, selected, select, expanded, renderEntry }: {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <Checkbox aria-label={`Select ${what}`} checked={count === ids.length} indeterminate={count > 0 && count < ids.length} onCheckedChange={on => select(ids, on)} />
       {several ? <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/copies -ml-2.5 h-auto min-w-0 shrink py-1 text-left text-sm font-medium whitespace-normal text-foreground" />}>
-        <ChevronRight className="transition-transform group-data-panel-open/copies:rotate-90" />{title}</CollapsibleTrigger> : <span className="font-medium">{title}</span>}
+        <ChevronRight className="transition-transform group-data-panel-open/copies:rotate-90" />{title}</CollapsibleTrigger> : <span className="pl-[1.125rem] font-medium">{title}</span>}
       <span className="text-xs text-muted-foreground"><When seconds={group.at} /></span>
       {several && <Badge variant="secondary">{copies(ids.length)}</Badge>}
       {several && waiting > 0 && <Badge variant="warning">{waiting === 1 ? '1 needs a decision' : `${waiting} need a decision`}</Badge>}
@@ -209,8 +209,8 @@ function Group({ group, selected, select, expanded, renderEntry }: {
 /** Everything in Recovery, for the screen that shows it. */
 export const useRecovery = (revision: number) => useResource(useCallback(() => api.recovery(EVERYTHING), []), revision);
 
-export function Recovery({ all, revision, changed, expanded, action, renderEntry }: {
-  all: ReturnType<typeof useRecovery>; revision: number; changed: () => void; expanded: boolean; action?: ReactNode; renderEntry: RenderEntry;
+export function Recovery({ all, revision, changed, expanded, renderEntry }: {
+  all: ReturnType<typeof useRecovery>; revision: number; changed: () => void; expanded: boolean; renderEntry: RenderEntry;
 }) {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -233,9 +233,9 @@ export function Recovery({ all, revision, changed, expanded, action, renderEntry
   const select = (ids: string[], on: boolean) => setChosen(previous => { const next = new Set(previous); for (const id of ids) if (on) next.add(id); else next.delete(id); return next; });
   const ids = [...selected], body = { done: () => { setChosen(new Set()); changed(); } };
   return <section className="flex flex-col gap-3">
-    <div className="flex items-start justify-between gap-4"><div><SectionTitle>Recovered content</SectionTitle>
+    <div><SectionTitle>Recovered content</SectionTitle>
       <p className="text-sm text-muted-foreground">Copies sk1ll kept when it replaced a file or you discarded changes. Bring one back into the Draft, or delete it for good.</p>
-      <p className="mt-1 text-xs text-muted-foreground">{copies(total)}{usage && ` on disk: ${usageText(usage)}`}</p></div>{action && <div className="shrink-0">{action}</div>}</div>
+      <p className="mt-1 text-xs text-muted-foreground">{copies(total)}{usage && ` on disk: ${usageText(usage)}`}</p></div>
     {(total > 3 || filtering) && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter recovered content">
       <NativeSelect aria-label="Date" value={filters.when} onChange={event => set({ when: event.target.value as Filters['when'] })}>{Object.entries(WHEN).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
       <NativeSelect aria-label="Item" className="max-w-56" value={filters.item} onChange={event => set({ item: event.target.value })}><NativeSelectOption value="">All items</NativeSelectOption>
@@ -252,7 +252,7 @@ export function Recovery({ all, revision, changed, expanded, action, renderEntry
         <SelectionDialog label="Delete…" ids={ids} variant="destructive-outline">{(ids, close, busy) => <DeleteBody ids={ids} close={close} busy={busy} {...body} />}</SelectionDialog></>}
     </div>}
     {unreadable > 0 && <Notice title={`${copies(unreadable)} can't be read`} tone="warning">Another version of sk1ll may have kept {unreadable === 1 ? 'it' : 'them'}. Nothing here changes or deletes {unreadable === 1 ? 'it' : 'them'}.</Notice>}
-    {filtering && <ErrorNotice error={matching.error} title="Could not filter recovered content" />}
+    {filtering && <ErrorNotice error={matching.error} title="Could not filter recovered content" read={matching} />}
     {!listed.length && filtering && <p className="text-sm text-muted-foreground">No copies match these filters.</p>}
     {data?.groups.map(group => <Group key={group.id} group={group} selected={selected} select={select} expanded={expanded} renderEntry={renderEntry} />)}
   </section>;

@@ -43,9 +43,9 @@ function FindingText({ finding }: { finding: Finding }) {
       {finding.action && <p className="mt-0.5 text-muted-foreground">{forApp(finding.action)}</p>}</div></>;
 }
 
-export function ItemFindings({ entry, findings, open }: { entry: ContentEntry; findings: Finding[]; open: (path: string, line: number | null) => void }) {
+export function ItemFindings({ entry, findings, open, editing = false }: { /** Starts closed, to leave the editor its room. */ editing?: boolean; entry: ContentEntry; findings: Finding[]; open: (path: string, line: number | null) => void }) {
   if (!findings.length) return null;
-  return <details open className="group/findings shrink-0 rounded-lg border text-xs">
+  return <details open={!editing} className="group/findings shrink-0 rounded-lg border text-xs">
     <summary className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
       <ChevronDown className="size-4 shrink-0 -rotate-90 text-muted-foreground transition-transform group-open/findings:rotate-0" />
       <span className="font-medium">Findings</span><span className="ml-auto text-muted-foreground">{findingsLabel(findings)}</span>

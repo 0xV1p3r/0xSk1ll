@@ -1,6 +1,6 @@
 // What the Library shows and in which order: its filters, saved searches, pins and where items are on this Machine.
 import { ago, plural } from './model';
-import type { ContentEntry, ContentType, Finding, ItemChanged, ItemId, LibraryMarks, LibraryPlacement, LibraryView, MachineReport, SavedFilters, SavedSearch } from './types';
+import type { ContentEntry, ContentType, EditLibrary, Finding, ItemChanged, ItemId, LibraryMarks, LibraryPlacement, LibraryView, MachineReport, SavedFilters, SavedSearch } from './types';
 
 export const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
 export const placementLabels: Record<LibraryPlacement, string> = {
@@ -23,6 +23,8 @@ export function placements(entries: readonly ContentEntry[], report: MachineRepo
 }
 
 /** An item marks and bulk changes work on: of the repo, with an ID, and not deleted in the Draft. */
+/** What the App knows an entry of the Library by. */
+export const keyOf = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
 export const markable = (entry: ContentEntry): entry is ContentEntry & { id: ItemId; item: string } =>
   entry.type !== 'unmanaged' && entry.id !== null && entry.item !== null && entry.draft !== 'deleted';
 
@@ -50,7 +52,7 @@ export const daysLabel = (days: number) => `Changed in the last ${days === 1 ? '
 export function describeSearch({ search, filters }: Pick<SavedSearch, 'search' | 'filters'>, collection: (id: ItemId) => string | undefined): string {
   const parts = [search && `"${search}"`, filters.type && typeLabels[filters.type], filters.tag && `tag ${filters.tag}`, filters.harness && `in ${filters.harness}`,
     filters.collection && `collection ${collection(filters.collection) ?? 'that is gone'}`, filters.favorite && 'Favorites', filters.pinned && 'Pinned',
-    filters.broken && 'Broken', filters.findings && 'Has findings', filters.placement && placementLabels[filters.placement], filters.changed_days && daysLabel(filters.changed_days)];
+    filters.broken && 'Has errors', filters.findings && 'Has findings', filters.placement && placementLabels[filters.placement], filters.changed_days && daysLabel(filters.changed_days)];
   return parts.filter(Boolean).join(', ') || 'Everything';
 }
 /** The saved search that has `name`, in any case. */
@@ -88,6 +90,16 @@ export function inOrder<E extends ContentEntry>(entries: readonly E[], sort: Lib
     return ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending && sort.column !== 'changed' ? -1 : 1);
   };
   return [...entries].sort((a, b) => (pinOf(a) === pinOf(b) ? 0 : pinOf(a) - pinOf(b)) || by(a, b));
+}
+/** `marks` with `edit` made, as sk1ll-core's `edited`, to show before the Daemon answers. */
+export function withEdit<M extends Pick<LibraryMarks, 'favorites' | 'pins'>>(marks: M, { favorite = [], unfavorite = [], pin = [], unpin = [], move_pin }: EditLibrary): M {
+  const pins = [...new Set([...marks.pins.filter(id => !unpin.includes(id)), ...pin])];
+  if (move_pin && pins.includes(move_pin.id) && move_pin.before !== move_pin.id) {
+    pins.splice(pins.indexOf(move_pin.id), 1);
+    const to = move_pin.before === null ? -1 : pins.indexOf(move_pin.before);
+    pins.splice(to < 0 ? pins.length : to, 0, move_pin.id);
+  }
+  return { ...marks, favorites: [...new Set([...marks.favorites.filter(id => !unfavorite.includes(id)), ...favorite])], pins };
 }
 /** Where a pinned item goes one step `up` or down among the pins in `shown`: before which one (null: last). Undefined: nowhere. */
 export function pinStep(pins: readonly ItemId[], shown: (id: ItemId) => boolean, id: ItemId, up: boolean): { before: ItemId | null } | undefined {

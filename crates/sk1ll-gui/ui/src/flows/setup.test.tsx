@@ -1,6 +1,6 @@
 // Getting a Machine going: the first-run wizard, a repo from another Machine or a Git remote, and reaching a Daemon that isn't running.
-import { expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { checked, dialog, heading, isDisabled, launch, nav, notify } from './harness';
 import type { MockDaemon } from '../dev/mock';
@@ -150,7 +150,12 @@ it('marks the checklist commit step done after committing part of the Draft', as
   expect(daemon.status.report.drafts).toEqual(['rule:style']);
 
   await user.click(nav().getByRole('button', { name: 'Library' }));
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull());
+  // The optional steps stay on offer until the user hides them, and the way back is named.
+  const checklist = within(await screen.findByRole('region', { name: 'Getting started' }));
+  expect(await checklist.findByText('2 of 2 done. The rest is optional.')).toBeTruthy();
+  await user.click(checklist.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull();
+  expect(await screen.findByText('Show it again from Ctrl K → Show getting started.')).toBeTruthy();
 });
 
 it('restores a repo from a Git remote, and places nothing before the Harnesses were reviewed', async () => {
@@ -199,11 +204,18 @@ it('gets its repo from another Machine, once both agreed', async () => {
 const service = (overrides: Partial<ServiceInfo>): ServiceInfo => ({ default_socket: true, binary: '/home/dev/.cargo/bin/sk1ll', manager: 'systemd', available: true, active: false, restartable: false, unit: null, ...overrides });
 const mismatch = { message: 'local API mismatch', status: 426, unreachable: false };
 it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: (user: UserEvent, daemon: MockDaemon) => Promise<void> }>([
-  { name: 'starts a stopped Daemon as its systemd user service', info: service({}), check: async (user, daemon) => {
+  { name: 'starts a stopped Daemon as its systemd user service', info: service({}), check: async (_, daemon) => {
     expect(screen.getByText(/Installs the sk1ll-daemon user service/)).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Start the Daemon' }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Start the Daemon' }));
     expect(await screen.findByRole('button', { name: 'Daemon started' })).toBeTruthy();
     expect(daemon.sent('start_daemon')).toHaveLength(1);
+    // One that never answers can be started again.
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('The Daemon has not answered yet')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(daemon.sent('start_daemon')).toHaveLength(2);
   } },
   { name: 'explains a missing sk1ll command instead of offering to start it', info: service({ binary: null }), check: async () => {
     expect(screen.getByText('The sk1ll command is not installed')).toBeTruthy();

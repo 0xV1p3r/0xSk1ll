@@ -110,7 +110,7 @@ export function Usage({ entry, item, missing, status, peers, revision }: { entry
   const [self, ...others] = membersOf(status, peers.data);
   const read = [self, ...others].map(row => readReport(entry, row));
   const placed = read.filter(({ match }) => match?.placed_in?.length).length, unknown = read.filter(value => value.unknown).length;
-  const summary = unknown ? `On ${placed} of ${read.length} Machines · ${unknown} unknown` : `On ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'}`;
+  const summary = unknown ? `Placed on ${placed} of ${read.length} Machines · ${unknown} unknown` : `Placed on ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'}`;
   const row = (value: Member) => <MachineReportRow key={value.key} entry={entry} row={value} baseline={status.report.baseline} />;
   return <details open={open} className="shrink-0 rounded-lg border text-xs">
     <summary onClick={event => { event.preventDefault(); setOpen(!open); }} className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
@@ -120,11 +120,11 @@ export function Usage({ entry, item, missing, status, peers, revision }: { entry
     </summary>
     {open && <>
       <Heading>This Machine · {status.machine_id}</Heading>
-      {explanation.error && <div className="border-t p-2"><ErrorNotice title="Could not explain this Machine's Harnesses" error={explanation.error} /></div>}
+      {explanation.error && <div className="border-t p-2"><ErrorNotice title="Could not explain this Machine's Harnesses" error={explanation.error} read={explanation} /></div>}
       {explained && explanation.error && <p className="border-t px-3 py-2 text-warning-foreground">This is the last answer and may be out of date.</p>}
       {explained ? <ThisMachine explanation={explained} rule={entry.type === 'rule'} />
         : explanation.error || missing ? <ul className="border-t">{row(self)}</ul> : <div className="border-t p-3"><Loading rows={2} /></div>}
-      {peers.error && !peers.data && <div className="border-t p-2"><ErrorNotice title="Could not read the linked Machines" error={peers.error} /></div>}
+      {peers.error && !peers.data && <div className="border-t p-2"><ErrorNotice title="Could not read the linked Machines" error={peers.error} read={peers} /></div>}
       {others.length > 0 && <><Heading>Linked Machines, as each last reported</Heading>
         <ul aria-label="Linked Machines" className="divide-y border-t">{others.map(row)}</ul></>}
     </>}

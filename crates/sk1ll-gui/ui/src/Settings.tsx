@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
+import { setMode, useMode, type Mode } from '@/components/theme-selector';
 import { BackupPanel } from './Backup';
 import { toast } from './toast';
 import { InstructionsDialog } from './SyncDialogs';
@@ -21,6 +22,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
   // False keeps unsaved Library edits (an app update relaunches).
   canLeave?: () => boolean;
 }) {
+  const mode = useMode();
   const [previewHarness, setPreviewHarness] = useState<string>();
   // The copied text has the Repository too; on screen it is listed once, under This Machine.
   const diagnostics: [string, string | number][] = [
@@ -48,7 +50,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
           Desktop notifications
         </label>
         <p id="notifications-hint" className="mt-1 pl-6 text-sm text-muted-foreground">Sent when an update is blocked by your Draft, commits here and elsewhere have diverged, a Harness has new Conflicts, or an Import check fails.</p>
-        <ErrorNotice error={notifications.error || saveNotifications.error} />
+        <ErrorNotice title="Could not read the notification setting" error={notifications.error} read={notifications} /><ErrorNotice title="Desktop notifications not changed" error={saveNotifications.error} />
       </div>
       <HarnessPanel revision={revision} editorId={preferred ?? editorData.data?.preferred_editor} changed={changed}
         previewInstructions={setPreviewHarness} />
@@ -56,9 +58,9 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
     </Panel>
     <BackupPanel status={status} changed={changed} resolve={resolveBackup} />
     <Panel label="Editor"><PanelToolbar><SectionTitle>Editor</SectionTitle></PanelToolbar>
-      <div className="flex flex-col gap-3 p-3.5"><ErrorNotice error={editorData.error || saveEditor.error} />
+      <div className="flex flex-col gap-3 p-3.5"><ErrorNotice title="Could not find the editors" error={editorData.error} read={editorData} /><ErrorNotice title="Preferred editor not saved" error={saveEditor.error} />
         {editorData.loading && !editorData.data && <Loading rows={1} />}
-        {(!editorData.data || editorData.data.editors.length === 0) && !editorData.loading && <div>{editorData.data && <p className="mb-3 text-sm text-muted-foreground">No editors found</p>}<Button variant="outline" onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw data-icon="inline-start" />Refresh editors</Button></div>}
+        {editorData.data?.editors.length === 0 && !editorData.loading && <div><p className="mb-3 text-sm text-muted-foreground">No editors found</p><Button variant="outline" onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw data-icon="inline-start" />Refresh editors</Button></div>}
         {!!editorData.data?.editors.length && <Field className="max-w-sm"><FieldLabel htmlFor="preferred-editor">Preferred editor</FieldLabel>
           <div className="flex items-center gap-2"><NativeSelect id="preferred-editor" className="w-full" value={preferred ?? editorData.data.preferred_editor} disabled={saveEditor.pending}
             onChange={e => { const value = e.target.value; void saveEditor.run(() => api.setPreferredEditor(value), () => { setPreferred(value); toast({ title: 'Preferred editor saved' }); }); }}>
@@ -68,6 +70,11 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
           <Button variant="outline" size="icon" aria-label="Refresh editors" title="Refresh editors" disabled={editorData.loading} onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw /></Button></div></Field>}
       </div>
 
+    </Panel>
+    <Panel label="Appearance"><PanelToolbar><SectionTitle>Appearance</SectionTitle></PanelToolbar>
+      <Field className="max-w-sm p-3.5"><FieldLabel htmlFor="theme">Theme</FieldLabel>
+        <NativeSelect id="theme" className="w-full" value={mode} onChange={event => setMode(event.target.value as Mode)}>
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></NativeSelect></Field>
     </Panel>
     <Panel label="App updates"><PanelToolbar><SectionTitle>App updates</SectionTitle></PanelToolbar>
       <div className="p-3.5"><AppUpdateSettings canLeave={canLeave} /></div>
@@ -80,6 +87,6 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
       )} /></div></PanelToolbar><div className="p-3.5"><Details rows={diagnostics.filter(([label]) => label !== 'Repository').map(([label, value]) => [label,
         label === 'Socket' ? <code className="font-mono text-xs break-all">{value}</code>
           : value,
-      ])} />{status.last_error && <div className="mt-3"><ErrorNotice error={status.last_error} /></div>}</div></Panel>
+      ])} /></div></Panel>
   </div>;
 }

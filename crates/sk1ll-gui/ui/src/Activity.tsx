@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArchiveRestore, ArrowDownToLine, Cable, CircleAlert, CloudUpload, FileCog, GitCommitHorizontal, History, LayoutGrid, Monitor, SearchX, type LucideIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -50,11 +50,16 @@ const dayName = (at: Date) => {
 };
 
 const noFilters = { machine: '', item: '', action: '', from: '', to: '' };
+// What Activity returns to after another screen; the App holds it.
+export type ActivitySession = { filters: typeof noFilters; item: string; count: number; scroll: number };
+export const newActivitySession: ActivitySession = { filters: noFilters, item: '', count: pageSize, scroll: 0 };
 
-export function Activity({ revision, entries: library, open }: { revision: number; entries?: ContentEntry[]; open: (item: string) => void }) {
-  const [filters, setFilters] = useState(noFilters);
-  const [item, setItem] = useState('');
-  const [count, setCount] = useState(pageSize);
+export function Activity({ revision, entries: library, open, session }: { revision: number; entries?: ContentEntry[]; open: (item: string) => void; session?: RefObject<ActivitySession> }) {
+  const localSession = useRef(newActivitySession), memory = session ?? localSession;
+  const [filters, setFilters] = useState(memory.current.filters);
+  const [item, setItem] = useState(memory.current.item);
+  const [count, setCount] = useState(memory.current.count);
+  useEffect(() => { memory.current = { ...memory.current, filters, item, count }; }, [memory, filters, item, count]);
   const filter = useCallback((change: Partial<typeof noFilters>) => { setFilters(previous => ({ ...previous, ...change })); setCount(pageSize); }, []);
   const clear = () => { setItem(''); filter(noFilters); };
   // What is typed filters once typing pauses. `skill:` alone names nothing yet.
@@ -64,11 +69,22 @@ export function Activity({ revision, entries: library, open }: { revision: numbe
     const timer = setTimeout(() => filter({ item: name }), 300);
     return () => clearTimeout(timer);
   }, [item, filters.item, filter]);
-  const load = useCallback(() => newest({
+  const load = useCallback(async () => ({ filters, count, ...await newest({
     machine: filters.machine || undefined, item: filters.item || undefined, action: filters.action || undefined,
     from: filters.from ? dayStart(filters.from) : undefined, to: filters.to ? dayStart(filters.to, 1) : undefined,
-  }, count), [filters, count]);
-  const { data, error, loading } = useResource(load, revision);
+  }, count) }), [filters, count]);
+  const entriesRead = useResource(load, revision), { data, error, loading } = entriesRead;
+  // Once the entries are there, so the page is long enough to scroll.
+  const ready = !!data;
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const save = () => { memory.current = { ...memory.current, scroll: window.scrollY }; };
+    const frame = memory.current.scroll > 0 ? requestAnimationFrame(() => window.scrollTo(0, memory.current.scroll)) : 0;
+    window.addEventListener('scroll', save, { passive: true });
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', save); };
+  }, [memory, ready]);
+  // The background reads say nothing: only what the user asked for and doesn't see yet.
+  const waiting = loading && !!data && (data.filters !== filters || data.count !== count);
   const filtered = Object.values(filters).some(Boolean) || !!item;
 
   const days = useMemo(() => {
@@ -88,12 +104,12 @@ export function Activity({ revision, entries: library, open }: { revision: numbe
   }, [library]);
   const target = ({ item, id }: ActivityItem) => id ? present.get(`id ${id}`) : present.get(item);
 
-  if (!data) return error ? <ErrorNotice error={error} /> : <Loading rows={6} />;
+  if (!data) return error ? <ErrorNotice title="Could not read the activity" error={error} read={entriesRead} /> : <Loading rows={6} />;
   const offered = groups.map(group => ({ ...group, actions: (Object.entries(group.actions) as [ActivityAction, string][]).filter(([action]) => data.actions.includes(action)) })).filter(group => group.actions.length);
   // The log is empty as a whole, not just for these filters.
   const nothing = !data.actions.length && !filtered;
   return <>
-    <ErrorNotice error={error} />
+    <ErrorNotice title="Could not read the activity" error={error} read={entriesRead} />
     {nothing ? <Nothing title="No activity yet" icon={History}>Commits, Assignment changes, Imports, Harness settings, backups and links show here from now on.</Nothing> : <Panel label="Activity">
       <PanelToolbar className="items-end gap-x-3">
         <Filter id="activity-machine" label="Machine"><NativeSelect id="activity-machine" className="w-full" value={filters.machine} onChange={event => filter({ machine: event.target.value })}>
@@ -114,15 +130,15 @@ export function Activity({ revision, entries: library, open }: { revision: numbe
         <Filter id="activity-to" label="To"><Input id="activity-to" type="date" min={filters.from || undefined} value={filters.to} onChange={event => filter({ to: event.target.value })} /></Filter>
         {filtered && <Button variant="ghost" onClick={clear}>Clear filters</Button>}
       </PanelToolbar>
-      <p className="sr-only" role="status">{loading ? 'Loading activity' : `${plural(data.entries.length, 'entry', 'entries')} shown`}</p>
-      <div aria-busy={loading} className={cn(loading && 'opacity-60')}>
+      <p className="sr-only" role="status">{waiting ? 'Loading activity' : `${plural(data.entries.length, 'entry', 'entries')} shown`}</p>
+      <div aria-busy={waiting} className={cn('transition-opacity', waiting && 'opacity-60')}>
         {days.map(({ day, name, entries }) => <section key={day} aria-label={name}>
           <SectionTitle className="border-b bg-muted/40 px-3.5 py-2">{name}</SectionTitle>
           <ul>{entries.map(entry => <Row key={entry.id} entry={entry} target={target} open={open} />)}</ul>
         </section>)}
         {!data.entries.length && <Nothing title="Nothing matches" icon={SearchX} className="m-3.5" action={<Button variant="outline" size="sm" onClick={clear}>Clear filters</Button>}>No recorded activity matches these filters.</Nothing>}
       </div>
-      {data.next !== undefined && <div className="flex justify-center px-3.5 py-3"><Button variant="outline" size="sm" aria-disabled={loading} onClick={() => { if (!loading) setCount(value => value + pageSize); }}><Pending pending={loading}>Show more</Pending></Button></div>}
+      {data.next !== undefined && <div className="flex justify-center px-3.5 py-3"><Button variant="outline" size="sm" aria-disabled={waiting} onClick={() => { if (!waiting) setCount(value => value + pageSize); }}><Pending pending={waiting}>Show more</Pending></Button></div>}
     </Panel>}
   </>;
 }
@@ -188,7 +204,7 @@ function Items({ items, target, open }: { items: ActivityItem[]; target: (item: 
     const { kind, name } = splitItem(item.item);
     const present = target(item);
     // The comma stays with its name when the line wraps.
-    return <span key={i}>{i > 0 && ' '}<span className="inline-block max-w-full">{kind !== 'skill' && kind !== 'rule' ? (kind === 'manifest' ? 'the manifest' : 'another file')
+    return <span key={i}>{i > 0 && ' '}<span className="inline-block max-w-full">{kind !== 'skill' && kind !== 'rule' ? (kind === 'manifest' ? <code className="font-mono text-[13px]">sk1ll.toml</code> : 'another file')
       : present ? <button type="button" title={`Open ${splitItem(present).name} in the Library`} className="rounded-sm text-left font-mono text-[13px] underline decoration-dotted underline-offset-4 outline-none hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring" onClick={() => open(present)}>{name}</button>
         : <span className="font-mono text-[13px]">{name}</span>}{i < shown.length - 1 && ','}</span></span>;
   })}{items.length > shown.length && <> <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setAll(true)}>and {items.length - shown.length} more</Button></>}</>;

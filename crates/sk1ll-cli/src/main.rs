@@ -935,12 +935,12 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 bail!("deleting a {} requires terminal confirmation or `--yes`", kind.label());
             }
             relations::show_impact(s, &PlannedChange::DeleteItem { item: item_ref.clone() })?;
-            let never_committed =
-                s.block(c.draft_fresh())?.iter().any(|d| d.item == item_ref && d.change == ChangeKind::Added);
-            let consequence = if never_committed {
-                "This item has never been committed. Its files will be lost."
-            } else {
-                "Only the committed version can be restored."
+            let drafted = s.block(c.draft_fresh())?.iter().find(|d| d.item == item_ref).map(|d| d.change);
+            let never_committed = drafted == Some(ChangeKind::Added);
+            let consequence = match drafted {
+                Some(ChangeKind::Added) => "It has never been committed. Its files move to the recovery area.",
+                Some(_) => "Its uncommitted changes move to the recovery area. The committed version can be restored.",
+                None => "The committed version can be restored.",
             };
             if !yes
                 && !confirm(&format!("Delete the personal {} {}? {consequence}", kind.label(), terminal_text(&name)))?
@@ -951,6 +951,9 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 c.call::<ep::DeleteItem>((), &DeleteItemRequest { kind: kind.label().into(), name: name.clone() }),
             )?;
             println!("deleted {} {} in the draft", kind.label(), terminal_text(&name));
+            if drafted.is_some() {
+                println!("what wasn't committed is in the recovery area; see `sk1ll recover list`");
+            }
             if never_committed {
                 println!("This item has never been committed. There is no committed version to restore.");
             } else {

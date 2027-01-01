@@ -18,7 +18,7 @@ it('lists what happened by day, marks failures in words and says whose log it is
   const all = rows().join('\n');
   expect(all).toMatch(/Received 3 commits from laptop: deploy, code-review, .* and 1 more/);
   expect(all).toMatch(/Failed Could not push to the backup: it could not be reached/);
-  expect(all).toMatch(/Committed: code-review, style, the manifest/);
+  expect(all).toMatch(/Committed: code-review, style, sk1ll\.toml/);
   expect(all).toMatch(/Harness claude-work renamed to claude/);
 });
 
@@ -62,6 +62,14 @@ it('shows older entries on demand and keeps them when something new happens', as
   await notify('assignment');
   await waitFor(() => expect(daemon.sent('activity').length).toBeGreaterThan(before));
   expect(rows()).toHaveLength(72);
+  // A read in the background is no reason to dim or announce anything.
+  daemon.override('activity', () => new Promise(() => {}));
+  const reads = daemon.sent('activity').length;
+  await notify('peers');
+  await waitFor(() => expect(daemon.sent('activity').length).toBeGreaterThan(reads));
+  expect(main().getByText('72 entries shown')).toBeTruthy();
+  await user.selectOptions(main().getByLabelText('Machine'), 'laptop');
+  expect(await main().findByText('Loading activity')).toBeTruthy();
 });
 
 it('reads on with the cursor beyond what one request brings', async () => {
@@ -85,4 +93,13 @@ it('explains an empty log and a failed read, and is found from the sidebar', asy
   await notify('assignment');
   expect(await main().findByText('No activity yet')).toBeTruthy();
   expect(main().queryByLabelText('Machine')).toBeNull();
+});
+
+it('keeps its filters while another screen shows', async () => {
+  const { user } = launch('linked', { hash: '#/activity' });
+  await user.selectOptions(await screen.findByLabelText('Action'), 'commit_created');
+  await user.click(screen.getByRole('button', { name: 'Machines' }));
+  await heading('Machines');
+  await user.click(screen.getByRole('button', { name: 'Activity' }));
+  expect((await screen.findByLabelText('Action') as HTMLSelectElement).value).toBe('commit_created');
 });

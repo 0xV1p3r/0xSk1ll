@@ -1,14 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { parseDocument } from 'yaml';
 import { Button } from '@/components/ui/button';
 import { Textarea } from '@/components/ui/textarea';
 import { Field, FieldLabel } from '@/components/ui/field';
+import { cn } from '@/lib/utils';
 import { api, errorMessage, errorStatus } from './api';
 import { useMutation } from './hooks';
+import { reached } from './live';
+import { openDialogs } from './typed';
 import { toast } from './toast';
-import { Details, DiffView, ErrorNotice, Notice, Pending, Segmented } from './shared';
+import { Details, DiffView, ErrorNotice, HiddenCharacters, Notice, Pending, Segmented, visible } from './shared';
 import { unifiedDiff } from './textDiff';
 import type { ContentQuery, FileContent } from './types';
 
@@ -58,14 +62,17 @@ function markLine(line: number, blank: boolean) {
 }
 function RawText({ text, line }: { text: string; line?: number }) {
   const lines = text.split('\n');
-  if (!line || line > lines.length) return text;
-  return <>{lines.slice(0, line - 1).map(value => `${value}\n`).join('')}<span data-target-line="">{lines[line - 1]}</span>{lines.slice(line).map(value => `\n${value}`).join('')}</>;
+  if (!line || line > lines.length) return visible(text);
+  return <>{visible(lines.slice(0, line - 1).map(value => `${value}\n`).join(''))}<span data-target-line="">{visible(lines[line - 1])}</span>{visible(lines.slice(line).map(value => `\n${value}`).join(''))}</>;
 }
 
 export type FileEditState = 'clean' | 'dirty' | 'saving';
 
 export function canLeaveFile(state: FileEditState) {
-  return state === 'clean' || (state === 'dirty' && window.confirm('Discard unsaved changes?'));
+  if (state === 'clean' || (state === 'dirty' && window.confirm('Discard unsaved changes?'))) return true;
+  // What was clicked or closed to leave has taken the focus.
+  requestAnimationFrame(() => { if (!document.activeElement?.closest('#skill-file-form')) document.getElementById('skill-file-content')?.focus({ preventScroll: true }); });
+  return false;
 }
 
 // The other files of the item a file belongs to, for the links between them.
@@ -79,12 +86,14 @@ type FileEditorProps = {
   /** Why nothing can be saved right now. */
   disconnected?: string;
   setEditing: (editing: boolean) => void;
+  /** Where the Save bar goes: below what scrolls. */
+  footer?: HTMLElement | null;
   changed: () => void;
   guard: (state: FileEditState) => void;
   reload: (file: FileContent) => void;
 };
 
-function FileEditor({ file, target, query, missing, disconnected, changed, guard, reload, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; target?: FileTarget; exit: () => void }) {
+function FileEditor({ file, target, query, missing, disconnected, changed, guard, reload, footer, exit, setEditing: setBrowserEditing }: FileEditorProps & { file: FileContent; target?: FileTarget; exit: () => void }) {
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     const element = input.current;
@@ -99,6 +108,7 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
   const [text, setText] = useState(file.text ?? '');
   const [disk, setDisk] = useState<FileContent>();
   const [conflict, setConflict] = useState(false);
+  const [note, setNote] = useState<Awaited<ReturnType<typeof reached>>>();
   const mutation = useMutation(undefined, `Could not save ${file.path}`);
   const dirty = text !== base.text;
   const blocked = missing || !!disconnected || mutation.pending;
@@ -121,28 +131,38 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty, mutation.pending]);
 
+  // A lost connection explains itself; a failure from before it says nothing any more.
+  const resetFailure = mutation.reset;
+  useEffect(() => { if (!disconnected) return resetFailure; }, [disconnected, resetFailure]);
+
   const readDisk = async () => {
     setDisk(undefined);
     setDisk(await api.skillFile(request));
   };
-  const save = (expected: string) => void mutation.run(async () => {
+  // `stay` keeps the editor open. What is typed while a save runs stays unsaved, and keeps it open too.
+  const save = (expected: string, stay: boolean) => void mutation.run(async () => {
     try {
       await api.writeSkillFile({ ...request, expected, content: text });
     } catch (error) {
       if (errorStatus(error) !== 409) throw error;
       setConflict(true);
       await readDisk();
-      return false;
+      return;
     }
-    return true;
+    const written: FileContent = { ...base, text, fingerprint: null, size: new TextEncoder().encode(text).length };
+    // The next save is checked against what this one wrote.
+    const latest = await api.skillFile(request).catch(() => undefined);
+    return latest?.text === text ? latest : written;
   }, saved => {
-    if (saved) {
-      guard('clean');
-      reload({ ...base, text, fingerprint: null, size: new TextEncoder().encode(text).length });
-      exit();
-      toast({ title: `${file.path} saved`, description: 'It is live in your Harnesses. Commit it in Draft.' });
-      changed();
-    }
+    if (!saved) return;
+    setConflict(false); setDisk(undefined); setBase(saved);
+    reload(saved);
+    const leaves = !stay && input.current?.value === text;
+    if (leaves) { guard('clean'); exit(); }
+    setNote({ description: 'Commit it in Draft.' });
+    // A toast would cover the text that is still being edited.
+    void reached(query.item, 'Commit it in Draft.').then(note => leaves ? toast({ title: `${file.path} saved`, ...note }) : setNote(note));
+    changed();
   });
   const discard = () => !dirty || window.confirm('Discard unsaved changes?');
   const reset = () => {
@@ -159,42 +179,60 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
     setDisk(undefined);
     setConflict(false);
   };
-  const saveCurrent = () => {
-    if (dirty && !conflict && !blocked && base.fingerprint) save(base.fingerprint);
+  const saveCurrent = (stay: boolean) => {
+    if (!dirty || conflict || blocked) return;
+    if (base.fingerprint) save(base.fingerprint, stay);
+    // The last save went through, but reading the file again failed.
+    else void mutation.run(() => api.skillFile(request), latest => {
+      setBase(previous => ({ ...previous, fingerprint: latest.fingerprint }));
+      if (latest.text !== base.text || !latest.fingerprint) { setDisk(latest); setConflict(true); } else setResume({ expected: latest.fingerprint, stay });
+    });
   };
-  return <form className="flex min-w-0 flex-1 flex-col gap-3" onSubmit={event => { event.preventDefault(); saveCurrent(); }}
-    onKeyDown={event => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
-        event.preventDefault();
-        saveCurrent();
-      }
-    }}>
+  const [resume, setResume] = useState<{ expected: string; stay: boolean }>();
+  const saveLatest = useRef({ save, saveCurrent });
+  useEffect(() => { saveLatest.current = { save, saveCurrent }; });
+  useEffect(() => { if (resume && !mutation.pending) { setResume(undefined); saveLatest.current.save(resume.expected, resume.stay); } }, [resume, mutation.pending]);
+  // Wherever the focus is in the item's dialog, unless another one is open over it.
+  const form = useRef<HTMLFormElement>(null);
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's') return;
+      event.preventDefault();
+      const top = openDialogs().at(-1);
+      if (!event.repeat && (!top || top.contains(form.current))) saveLatest.current.saveCurrent(true);
+    };
+    window.addEventListener('keydown', keydown);
+    return () => window.removeEventListener('keydown', keydown);
+  }, []);
+  const bar = <div className="flex flex-col gap-3">
+    {missing ? <Notice tone="warning" title="This item was renamed or deleted">Your text can't be saved here. Copy it before you close.</Notice>
+      : disconnected && <Notice tone="warning" title="Save is unavailable">{disconnected}</Notice>}
+    <ErrorNotice error={mutation.error} title={conflict ? 'Could not read the file again' : 'Not saved'} />
+    <div className="flex items-center gap-2">
+      <Button type="submit" form="skill-file-form" disabled={!dirty || conflict || blocked}><Pending pending={mutation.pending}>Save</Pending></Button>
+      <Button type="button" variant="outline" disabled={mutation.pending} onClick={reset}>{dirty ? 'Cancel' : 'Close editor'}</Button>
+      <span role="status" className={cn('ml-auto min-w-0 text-xs', note?.tone === 'warning' && !dirty ? 'text-warning-foreground' : 'text-muted-foreground')}>{note && !dirty ? `Saved. ${note.description}`
+        : <><kbd className="rounded border px-1 font-mono text-[10px]">Ctrl S</kbd> saves and keeps editing</>}</span>
+    </div>
+  </div>;
+  return <form ref={form} id="skill-file-form" className="flex min-w-0 flex-1 flex-col gap-3" onSubmit={event => { event.preventDefault(); saveCurrent(false); }}>
     <Field className="flex-1"><FieldLabel htmlFor="skill-file-content">{file.path}</FieldLabel>
-      <Textarea ref={input} id="skill-file-content" autoFocus className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono" value={text} readOnly={mutation.pending}
+      <Textarea ref={input} id="skill-file-content" autoFocus aria-keyshortcuts="Control+S" className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono [unicode-bidi:plaintext]" value={text}
         onChange={event => setText(event.target.value)} />
+      <HiddenCharacters text={text} />
     </Field>
     {conflict && !missing && <Notice tone="warning" title="File changed on disk">
-      {disk?.text != null && <><p>What saving your version would change in the file on disk</p>
-        <DiffView diff={unifiedDiff(file.path, disk.text, text)} label="Changes on disk" empty={disk.text === text ? 'No differences.' : 'The final newline differs.'} className="max-h-64" /></>}
+      {disk ? disk.text != null && <><p>What saving your version would change in the file on disk</p>
+        <DiffView diff={unifiedDiff(file.path, disk.text, text)} label="Changes on disk" empty={disk.text === text ? 'No differences.' : 'The final newline differs.'} className="max-h-64" /></>
+        : !mutation.pending && <p>Your text is still here, and nothing was saved. Read the file again to compare the two.</p>}
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" disabled={blocked} onClick={() => {
-          if (!discard()) return;
-          if (disk) applyDisk(disk);
-          else void mutation.run(() => api.skillFile(request), applyDisk);
-        }}>Discard my edits and reload</Button>
+        {!disk && <Button type="button" variant="outline" disabled={blocked} onClick={() => void mutation.run(readDisk)}><Pending pending={mutation.pending}>Read the file again</Pending></Button>}
+        {disk && <Button type="button" variant="outline" disabled={blocked} onClick={() => { if (discard()) applyDisk(disk); }}>Discard my edits and reload</Button>}
         {disk?.fingerprint && <Button type="button" variant="destructive" disabled={blocked}
-          onClick={() => { if (disk.fingerprint) save(disk.fingerprint); }}>Save my version anyway</Button>}
+          onClick={() => { if (disk.fingerprint) save(disk.fingerprint, false); }}>Save my version anyway</Button>}
       </div>
     </Notice>}
-    <div className="sticky -bottom-4 z-10 -mb-4 flex flex-col gap-3 border-t bg-popover py-3">
-      {missing ? <Notice tone="warning" title="This item was renamed or deleted">Your text can't be saved here. Copy it before you close.</Notice>
-        : disconnected && <Notice tone="warning" title="Save is unavailable">{disconnected}</Notice>}
-      <ErrorNotice error={mutation.error} />
-      <div className="flex gap-2">
-        <Button type="submit" title="Save (Ctrl S)" aria-keyshortcuts="Control+S" disabled={!dirty || conflict || blocked}><Pending pending={mutation.pending}>Save</Pending></Button>
-        <Button type="button" variant="outline" disabled={mutation.pending} onClick={reset}>Cancel</Button>
-      </div>
-    </div>
+    {footer ? createPortal(bar, footer) : bar}
   </form>;
 }
 
@@ -223,6 +261,7 @@ function MarkdownLink({ href = '', title, from, links, children }: { href?: stri
 
 export function SkillFile({ file, target, editor, links }: { file: FileContent; target?: FileTarget; editor?: FileEditorProps; links?: FileLinks }) {
   const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [raw, setRaw] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const restoreFocus = useRef(false);
@@ -240,7 +279,7 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     // Only the raw text has the line.
     else setRaw(true);
   }, [target, raw]);
-  if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setEditing(false); }} />;
+  if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setSaved(true); setEditing(false); }} />;
   if (file.too_large) return <Notice title="File too large">This file exceeds the 1 MiB preview limit.</Notice>;
   if (file.binary || file.text === null) return <Notice title="Binary file">This file has no text preview.</Notice>;
   const markdown = /\.md$/i.test(file.path);
@@ -252,13 +291,14 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3"><h3 ref={heading} tabIndex={-1} className="break-all font-mono text-xs">{file.path}</h3>
       <div className="flex flex-wrap items-center gap-4">
         {markdown && <Segmented label="Markdown view" value={raw ? 'raw' : 'rendered'} onChange={value => setRaw(value === 'raw')} options={[{ value: 'rendered', label: 'Rendered' }, { value: 'raw', label: 'Raw' }]} />}
-        {editor?.writable && file.fingerprint && <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
+        {/* Right after a save the file is read once more before it can be edited again. */}{editor?.writable && (file.fingerprint || saved) && <Button variant="outline" disabled={!file.fingerprint} onClick={() => setEditing(true)}>Edit</Button>}
       </div>
     </div>
+    <HiddenCharacters text={file.text} />
     {!!rows.length && <section aria-label="Frontmatter" data-target-line={target && !line ? '' : undefined} className="rounded-md border bg-muted/30 p-3"><Details rows={rows} /></section>}
     {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={line ? [[() => markLine(line, !body.split('\n')[line - 1]?.trim())]] : []} skipHtml
       components={{ a: ({ children, href, title }) => <MarkdownLink href={href} title={title} from={file.path} links={links}>{children}</MarkdownLink>,
         img: ({ alt }) => <span>[Image: {alt || 'No description'}]</span> }}>{body}</Markdown></article>
-      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words"><RawText text={body} line={line} /></pre>}
+      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words [unicode-bidi:plaintext]"><RawText text={body} line={line} /></pre>}
   </div>;
 }

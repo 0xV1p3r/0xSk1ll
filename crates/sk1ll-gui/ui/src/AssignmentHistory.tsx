@@ -94,9 +94,9 @@ function SaveSnapshot({ from, label, onSaved }: { from: T.AssignmentPoint; label
 
 function ChangeDetails({ change, onSaved }: { change: T.AssignmentChange; onSaved: () => void }) {
   const load = useCallback(() => api.assignmentChange(change.revision), [change.revision]);
-  const { data, error, loading } = useResource(load, change.revision);
+  const details = useResource(load, change.revision), { data, error, loading } = details;
   return <div className="mt-3 flex min-w-0 flex-col gap-3 border-t pt-3">
-    <ErrorNotice title="Could not read this change" error={error} />
+    <ErrorNotice title="Could not read this change" error={error} read={details} />
     {!data && loading && <Loading rows={2} />}
     {data && (data.comparison ? <Comparison comparison={data.comparison} empty="It changed no setting." />
       : <p className="text-muted-foreground">{change.previous === null ? 'Nothing before it was recorded.' : 'The Assignment before or after it could not be read.'}</p>)}
@@ -118,13 +118,13 @@ function Changes({ revision, restore, onSaved }: { revision: number | string; re
     }
     return found;
   }, [origin, wanted]);
-  const { data, error, loading } = useResource(load, revision);
+  const changes = useResource(load, revision), { data, error, loading } = changes;
   return <>
     <NativeSelect aria-label="Show changes" value={origin} onChange={event => { setOrigin(event.target.value as typeof origin); setWanted(pageSize); }}>
       <option value="">All changes</option>
       {Object.entries(originLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
     </NativeSelect>
-    <ErrorNotice title="Could not load the history" error={error} />
+    <ErrorNotice title="Could not load the history" error={error} read={changes} />
     {data?.problem && <Notice tone="warning" title="Part of the history is missing">{data.problem}. The Assignment itself is not affected.</Notice>}
     {!data && loading && <Loading />}
     {data && !data.changes.length && <Nothing title="No changes">{origin ? 'No recorded change was made this way.' : 'Changes to the Assignment show up here.'}</Nothing>}
@@ -174,7 +174,7 @@ function Snapshot({ snapshot, revision, restore, changed }: { snapshot: T.NamedA
         <Button type="submit" variant="outline" disabled={!to.trim() || renaming.pending}><Pending pending={renaming.pending}>Rename</Pending></Button></div>
       <ErrorNotice title="Could not rename the snapshot" error={renaming.error} /></form>}
     {mode === 'compare' && <div className="mt-3 flex flex-col gap-3 border-t pt-3">
-      <ErrorNotice title="Could not compare" error={compared.error} />
+      <ErrorNotice title="Could not compare" error={compared.error} read={compared} />
       {compared.data ? <><p className="text-muted-foreground">From the Assignment now to this snapshot:</p><Comparison comparison={compared.data} empty="The Assignment is the same now." /></>
         : compared.loading && <Loading rows={2} />}</div>}
   </li>;
@@ -185,7 +185,7 @@ function Snapshots({ snapshots, revision, restore, changed }: {
   const { data, error, loading } = snapshots;
   return <>
     <SaveSnapshot from={{ at: 'now' }} label="Save the Assignment as it is now" onSaved={changed} />
-    <ErrorNotice title="Could not load the snapshots" error={error} />
+    <ErrorNotice title="Could not load the snapshots" error={error} read={snapshots} />
     {!data && loading && <Loading />}
     {data && !data.length && <Nothing title="No snapshots">Save the Assignment under a name to go back to it later.</Nothing>}
     {!!data?.length && <ul aria-label="Snapshots" className="flex flex-col divide-y rounded-lg border">{data.map(snapshot => <Snapshot key={snapshot.name} snapshot={snapshot}
@@ -209,7 +209,7 @@ function Restore({ target, revision, back, done, busy }: { target: T.RestoreTarg
   const [placed, removed, left] = [count(['create', 'update']), count(['remove']), count(['conflict'])];
   const names = (list: string[]) => list.join(', ');
   return <>
-    <ErrorNotice title="Could not work out what this changes" error={error} />
+    <ErrorNotice title="Could not work out what this changes" error={error} read={{ loading, refresh }} />
     {!data && loading && <Loading />}
     {data && <>
       <Comparison comparison={data.changes} empty={undo ? 'Nothing to undo: these settings are back already.' : 'Nothing to restore: the Assignment is the same now.'} />

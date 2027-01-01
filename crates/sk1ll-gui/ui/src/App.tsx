@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
+import { ArrowDownToLine, BookOpen, CircleAlert, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Alert, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarInset,
   SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar';
+import { Shortcuts } from './Shortcuts';
 import { setMode, ThemeSelector } from '@/components/theme-selector';
 import symbol from '@branding/symbol.svg';
 import { cn } from '@/lib/utils';
@@ -19,29 +20,31 @@ import { Machines } from './Machines';
 import { peerName, peerNeedsAttention, sourceName } from './machines';
 import { ResolveDialog } from './Resolve';
 import { Collections } from './Collections';
-import { Matrix } from './Matrix';
+import { Matrix, newMatrixSession } from './Matrix';
 import { Draft, type DraftSession, type DraftTarget } from './Draft';
 import { Conflicts } from './Conflicts';
 import { Imports } from './Imports';
 import { Skills, newLibrarySession, type SkillsHandoff } from './Skills';
 import { RepoDiagnostics } from './Diagnostics';
 import { canLeaveFile, type FileEditState } from './SkillFile';
-import { dialogBusy, useResource } from './hooks';
+import { asRead, dialogBusy, readsSettled, useResource } from './hooks';
 import { allTopics, eventTopics, type Topic } from './invalidation';
 import { plural, pullToast, pushToast } from './model';
 import { SyncDialog } from './SyncDialogs';
 import { Settings } from './Settings';
 import { VersionNotices } from './VersionNotices';
-import { Activity } from './Activity';
+import { Activity, newActivitySession } from './Activity';
 import { AppUpdateNotice } from './AppUpdate';
 import { checkAtStartup, checkForUpdate } from './updateStore';
+import { forApp } from './wording';
 import { version as appVersion } from '../package.json';
 import { ConnectionLayer, ConnectionPage, GettingStarted, HarnessReview, SetupWizard, Wordmark, showGettingStarted } from './Setup';
-import { ErrorNotice, Loading, Pending } from './shared';
+import { ErrorNotice, Loading } from './shared';
 import { savingAssignments } from './assignments';
 import { guardWindowClose } from './windowClose';
+import { canLeaveTyped, openDialogs, openWork, trackTyping } from './typed';
 import { onSidebarRestored, storedSidebar, storeSidebar } from './appPreferences';
-import type { CommandError, DaemonConnection, PeersView, StatusView } from './types';
+import type { CommandError, DaemonConnection, Divergence, PeersView, StatusView } from './types';
 
 // In sidebar order. `keywords` are other words that find the screen in the palette.
 const screens = {
@@ -58,23 +61,22 @@ const screens = {
 type Screen = keyof typeof screens;
 const screenHash = (screen: Screen) => `#/${screen.toLowerCase().replaceAll(' ', '-')}`;
 export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as Screen[]).find(screen => screenHash(screen) === hash) ?? 'Library';
-// Toasts have the dialog role too, so look for the dialog component.
-const openDialogs = () => [...document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"]')];
 // Nothing may move the App underneath a working dialog or the connection layer.
 const blocked = () => dialogBusy() || !!document.querySelector('dialog[open]');
-// Dialogs whose text the user edited. Leaving their screen would close them.
-const typed = new WeakSet<Element>();
-const canLeaveTyped = () => !openDialogs().some(dialog => typed.has(dialog)) || window.confirm('Discard what you typed?');
-const wideWindow = () => window.innerWidth >= 1000;
+/** An update waits for the user: an item changed on both sides, or it stopped half-way. */
+const updateBlocked = ({ report }: StatusView) => report.blocked || report.clashes.length > 0 || !!report.pull_pending;
+// Room for the open sidebar beside every column of the Library.
+const wideWindow = () => window.innerWidth >= 1100;
 export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; peers?: PeersView; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const drafts = status.report.drafts.length, conflicts = status.report.conflicts.length;
+  const stuck = updateBlocked(status);
   const requests = peers?.requests.length ?? 0, attention = peers?.peers.filter(peerNeedsAttention).length ?? 0;
   const badges: Partial<Record<Screen, { count: number; label: string; warning?: boolean }>> = {
     Machines: { count: requests + attention, warning: attention > 0,
       label: [requests && `${plural(requests, 'Machine')} asking to be linked`, attention && `${plural(attention, 'linked Machine')} to look at`].filter(Boolean).join(', ') },
     Library: { count: unmanagedCount, label: `${plural(unmanagedCount, 'Unmanaged skill')} to adopt` },
-    Draft: { count: drafts, label: plural(drafts, 'Draft item') },
+    Draft: { count: drafts || Number(stuck), warning: stuck, label: [drafts > 0 && plural(drafts, 'Draft item'), stuck && 'update blocked'].filter(Boolean).join(', ') },
     Conflicts: { count: conflicts, label: `${plural(conflicts, 'Conflict')} to resolve`, warning: true },
     Imports: { count: importUpdates + importErrors, warning: importErrors > 0,
       label: [importUpdates && plural(importUpdates, 'Import update'), importErrors && plural(importErrors, 'failed check')].filter(Boolean).join(', ') },
@@ -83,7 +85,7 @@ export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, i
     const Icon = screens[name].icon;
     const badge = badges[name];
     return <SidebarMenuItem key={name}>
-      <SidebarMenuButton isActive={screen === name} tooltip={name} aria-current={screen === name ? 'page' : undefined}
+      <SidebarMenuButton isActive={screen === name} tooltip={badge?.count ? `${name}: ${badge.label}` : name} aria-description={badge?.count ? badge.label : undefined} aria-current={screen === name ? 'page' : undefined}
         onClick={() => { if (isMobile) setOpenMobile(false); setScreen(name); }}><Icon /><span>{name}</span></SidebarMenuButton>
       {!!badge?.count && <span aria-hidden className={cn('pointer-events-none absolute top-0.5 right-0 hidden size-2 rounded-full ring-2 ring-sidebar group-data-[collapsible=icon]:block', badge.warning ? 'bg-warning' : 'bg-brand-ink')} />}
       {!!badge?.count && <SidebarMenuBadge className={cn(badge.warning ? 'bg-warning/13 text-warning-foreground' : 'bg-brand-soft text-brand-ink')} aria-label={badge.label}>{badge.count}</SidebarMenuBadge>}
@@ -118,22 +120,26 @@ export function App() {
   }, []);
   useEffect(() => onSidebarRestored(open => { sidebarPreference.current = open; if (wideWindow()) setSidebarOpen(open); }), []);
   const [skillsHandoff, setSkillsHandoff] = useState<SkillsHandoff>({});
-  const librarySession = useRef(newLibrarySession);
+  const librarySession = useRef(newLibrarySession), matrixSession = useRef(newMatrixSession), activitySession = useRef(newActivitySession);
   const [draftTarget, setDraftTarget] = useState<DraftTarget>();
   const draftSession = useRef<DraftSession>({ excluded: [], expanded: [] });
   // Each request increments, so the dialog opens again even when Imports is already shown.
   const [openAdd, setOpenAdd] = useState(0);
-  const [matrixTarget, setMatrixTarget] = useState<{ item: string; harness: string }>();
+  const [matrixTarget, setMatrixTarget] = useState<{ item: string; harness?: string }>();
+  const [openHistory, setOpenHistory] = useState<object>();
+  const [collectionTarget, setCollectionTarget] = useState<{ id?: string }>();
   const [status, setStatus] = useState<StatusView>();
   // Counts failed polls: each one looks again whether an editor still holds unsaved text.
   const [, setFailures] = useState(0);
   const [checklist, setChecklist] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [checklistReopened, setChecklistReopened] = useState(false);
   const [checklistShown, setChecklistShown] = useState(false);
   const [machineTarget, setMachineTarget] = useState<{ id: string }>();
   const [connect, setConnect] = useState(0);
   // The history under review, by where it is from.
-  const [resolving, setResolving] = useState<string>();
+  const [resolving, setResolving] = useState<Divergence>();
+  const review = (source: Divergence['source']) => setResolving(status?.divergences?.find(value => value.source === source));
   const [apiMismatch, setApiMismatch] = useState('');
   const closeChecklist = useCallback(() => setChecklistReopened(false), []);
   const [reachable, setReachable] = useState<boolean>();
@@ -165,7 +171,16 @@ export function App() {
   const peers = useResource(api.peers, revisions.machines, undefined, !!status);
   const refreshPeers = peers.refresh;
   const refreshImports = imports.refresh;
+  // Only the palette lists them outside their screen.
+  const palette = useResource(api.collections, revision, undefined, ready && paletteOpen);
   const [refreshPending, setRefreshPending] = useState(false);
+  // Until what the screen shows is read again, and long enough to be seen.
+  const refreshAll = async () => {
+    setRefreshPending(true); invalidate(allTopics, true);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await readsSettled();
+    setRefreshPending(false);
+  };
   const runningActions = useRef(new Set<string>());
   // One toast per action: pending, then its result.
   const runAction = async (id: string, pending: string, failure: string, action: () => Promise<Pick<ToastOptions, 'title' | 'description' | 'tone'>>) => {
@@ -180,7 +195,12 @@ export function App() {
   const fileEditState = useRef<FileEditState>('clean');
   // Once per run, unless turned off in Settings; builds that can't update themselves skip it.
   useEffect(() => { checkAtStartup(); }, []);
-  useEffect(() => guardWindowClose(() => fileEditState.current === 'clean' && savingAssignments() ? 'saving' : fileEditState.current), []);
+  useEffect(() => guardWindowClose(() => {
+    if (fileEditState.current !== 'clean') return fileEditState.current;
+    const work = openWork();
+    // A commit message is kept between visits to Draft, but not past the window.
+    return work === 'saving' || savingAssignments() ? 'saving' : work === 'clean' && draftSession.current.message ? 'dirty' : work;
+  }), []);
   const navigate = useCallback((next: Screen, machine?: string) => {
     // Staying on a screen keeps an open file, so there is nothing to ask.
     if (dialogBusy() || (next !== screen && !canLeaveFile(fileEditState.current))) return false;
@@ -188,7 +208,8 @@ export function App() {
     if (next === screen) requestAnimationFrame(() => { if (document.activeElement === document.body) heading.current?.focus(); });
     // Staying in the Library keeps its search and filter.
     else { navigated.current = true; setSkillsHandoff({}); }
-    setMatrixTarget(undefined);
+    setMatrixTarget(undefined); setOpenHistory(undefined);
+    setCollectionTarget(undefined);
     setDraftTarget(undefined);
     setMachineTarget(machine ? { id: machine } : undefined);
     setOpenAdd(0); setConnect(0);
@@ -203,10 +224,12 @@ export function App() {
   const reviewDraft = (item?: unknown) => { if (navigate('Draft') && typeof item === 'string') setDraftTarget({ item }); };
   // The palette also opens over a dialog.
   const jump = (next: Screen, machine?: string) => canLeaveTyped() && navigate(next, machine);
-  const addImport = () => { if (jump('Imports')) setOpenAdd(n => n + 1); };
-  // In the Library already, opening an item is up to the Library: it asks about unsaved edits itself.
-  const inLibrary = (handoff: SkillsHandoff) => { if (screen === 'Library' || jump('Library')) setSkillsHandoff(handoff); };
-  const connectMachine = () => { if (jump('Machines')) setConnect(n => n + 1); };
+  const then = (left: boolean, action: () => void) => { if (left) action(); return left; };
+  const addImport = () => then(jump('Imports'), () => setOpenAdd(n => n + 1));
+  // In the Library already, no screen is left, but an open item is.
+  const inLibrary = (handoff: SkillsHandoff) => then(screen === 'Library' ? canLeaveTyped() && canLeaveFile(fileEditState.current) : jump('Library'), () => { fileEditState.current = 'clean'; setSkillsHandoff(handoff); });
+  const connectMachine = () => then(jump('Machines'), () => setConnect(n => n + 1));
+  const inSettings = (id: string) => then(jump('Settings'), () => { requestAnimationFrame(() => requestAnimationFrame(() => { const control = document.getElementById(id); control?.scrollIntoView?.({ block: 'center' }); control?.focus(); })); });
   useEffect(() => {
     // Draft keeps its commit message, so leaving it loses nothing.
     const hashchange = () => { const next = screenFromHash(window.location.hash); if (next !== screen && !(!blocked() && (screen === 'Draft' || canLeaveTyped()) && navigate(next))) window.history.replaceState(null, '', screenHash(screen)); };
@@ -221,21 +244,26 @@ export function App() {
       wide = next;
     };
     const keydown = (event: KeyboardEvent) => {
+      // A held Enter would open a confirmation, then press the button it focuses, and so on.
+      if (event.key === 'Enter' && event.repeat && event.target instanceof Element && event.target.closest('button')) event.preventDefault();
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); if (!event.repeat && !blocked()) setPaletteOpen(value => !value); }
-      if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length) {
+      const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length;
+      if (event.key === '?' && plain && !blocked()) { event.preventDefault(); setShortcutsOpen(true); }
+      if (event.key === '/' && plain) {
         const input = document.querySelector<HTMLInputElement>('#main input[type="search"], #main input[aria-label*="Search"], #main input[placeholder*="Search"]');
         if (input) { event.preventDefault(); input.focus(); }
       }
     };
-    // The palette's query and a tag half typed are nothing to lose, and the file editor has its own guard.
-    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content, #new-tag') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
-    window.addEventListener('resize', resize); window.addEventListener('keydown', keydown); window.addEventListener('input', input);
-    return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); window.removeEventListener('input', input); };
+    const stopTracking = trackTyping();
+    window.addEventListener('resize', resize); window.addEventListener('keydown', keydown);
+    return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); stopTracking(); };
   }, []);
   useEffect(() => {
     // Move keyboard and screen-reader focus to the new screen after navigation.
-    if (navigated.current) { navigated.current = false; heading.current?.focus(); }
+    if (navigated.current) { navigated.current = false; heading.current?.focus({ preventScroll: true }); }
   }, [screen]);
+  // Each screen starts at its top; the Library and Activity then go back to where the user was.
+  useLayoutEffect(() => { if (navigated.current) document.documentElement.scrollTop = 0; }, [screen]);
   useEffect(() => {
     // An action often removes or disables the control that ran it. Without this, focus falls to the body and the keyboard starts over.
     let last: Element | null = null;
@@ -313,7 +341,7 @@ export function App() {
       busy = true;
       queued = false;
       try {
-        const next = await api.status();
+        const next = await asRead(api.status());
         if (current !== generation) return;
         // An unchanged status keeps its object, so an idle poll re-renders nothing.
         setStatus(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
@@ -332,7 +360,6 @@ export function App() {
       } finally {
         if (current === generation) {
           busy = false;
-          setRefreshPending(false);
           if (queued) void refresh();
           else timer = setTimeout(refresh, 5000);
         }
@@ -360,25 +387,25 @@ export function App() {
   const linked = peers.data?.peers.filter(peer => peer.link === 'connected' || peer.link === 'offline') ?? [];
   const connection = cutOff ? 'Daemon disconnected' : linked.length ? `${linked.filter(peer => peer.link === 'connected').length} of ${plural(linked.length, 'Machine')} connected` : 'Daemon connected';
   const conflict = status.report.conflicts[0];
-  const divergence = status.divergences?.find(value => value.source === resolving);
+  const diverged = status.divergences?.find(value => value.source === resolving?.source);
   return <ToastProvider><TooltipProvider><SidebarProvider open={sidebarOpen} onOpenChange={changeSidebar}>
     <a href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }} className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to content</a>
     <AppSidebar peers={peers.data} screen={screen} setScreen={navigate} status={status} importUpdates={imports.data?.updates.length ?? 0} importErrors={imports.data?.errors.length ?? 0} unmanagedCount={skills.data?.filter(entry => entry.type === 'unmanaged').length ?? 0} />
     <SidebarInset className="min-w-0">
-      <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
+      <header className="@container/header sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
         <SidebarTrigger className="-ml-1 size-8" />
-        <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />
-        <span className="hidden min-w-0 truncate text-xs text-muted-foreground md:block">{status.machine_id}</span>
-        <Button variant="search" className="ml-auto h-8 min-w-0 gap-2 lg:w-full lg:max-w-72" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
-          <Search data-icon="inline-start" /><span className="truncate max-lg:sr-only">Jump to machine, skill, action…</span><kbd aria-hidden className="ml-auto rounded border px-1 font-mono text-[10px]">Ctrl K</kbd>
+        {!sidebarOpen && <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />}
+        <span className={cn('hidden min-w-0 truncate text-xs text-muted-foreground', !sidebarOpen && 'md:block')}>{status.machine_id}</span>
+        <Button variant="search" className="ml-auto h-8 min-w-0 shrink gap-2 @min-[51.5rem]/header:w-full @min-[51.5rem]/header:max-w-72" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
+          <Search data-icon="inline-start" /><span className="truncate @max-[51.5rem]/header:sr-only">Jump to machine, skill, action…</span><kbd aria-hidden className="ml-auto rounded border px-1 font-mono text-[10px]">Ctrl K</kbd>
         </Button>
         <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" role="status" aria-label={connection}>
           <span className={cn('size-2 shrink-0 rounded-full', cutOff ? 'bg-warning' : 'bg-success')} aria-hidden />
           <span className="hidden sm:inline">{connection}</span>
         </span>
-        <Tooltip><TooltipTrigger render={<Button variant="outline" className="max-lg:w-8 max-lg:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
-          <FolderSync /><span className="max-lg:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (refreshPending) return; setRefreshPending(true); invalidate(allTopics, true); }} />}>
+        <Tooltip><TooltipTrigger render={<Button variant="outline" className="@max-[51.5rem]/header:w-8 @max-[51.5rem]/header:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
+          <FolderSync /><span className="@max-[51.5rem]/header:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Review what differs in this Machine's Harnesses and update them. This normally happens by itself.</TooltipContent></Tooltip>
+        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (!refreshPending) void refreshAll(); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />
       </header>
@@ -391,7 +418,13 @@ export function App() {
         <ErrorNotice error={error} />
         {status.divergences?.map(value => { const name = sourceName(value.source, peers.data); return <Alert key={value.source} variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
           <GitFork /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">This Machine and {name} have diverged: each has commits the other doesn't</AlertTitle>
-          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review and merge: ${name}`} onClick={() => setResolving(value.source)}>Review and merge</Button></Alert>; })}
+          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review and merge: ${name}`} onClick={() => setResolving(value)}>Review and merge</Button></Alert>; })}
+        {status.last_error && <Alert variant="destructive" role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
+          <CircleAlert /><div className="min-w-0 flex-1 basis-72"><AlertTitle>The last Harness update failed</AlertTitle><AlertDescription className="[overflow-wrap:anywhere]">{forApp(status.last_error)}</AlertDescription></div>
+          <Button size="sm" variant="outline" className="ml-auto" disabled={!canSync} onClick={() => setSyncOpen(true)}>Update Harnesses…</Button></Alert>}
+        {updateBlocked(status) && screen !== 'Draft' && <Alert variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
+          <TriangleAlert /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">{status.report.clashes.length ? `Update blocked: ${plural(status.report.clashes.length, 'item')} changed on both sides` : 'Update blocked: it stopped half-way'}</AlertTitle>
+          <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Draft')}>Review in Draft</Button></Alert>}
         {!!peers.data?.requests.length && screen !== 'Machines' && <Alert role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
           <Monitor /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">{peers.data.requests.map(request => request.machine.name).join(', ')} {peers.data.requests.length === 1 ? 'asks' : 'ask'} to be linked</AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Machines')}>Review request</Button></Alert>}
@@ -403,40 +436,48 @@ export function App() {
           </AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
         </Alert>}
-        {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} linked={linked.length > 0} connect={connectMachine} setUpBackup={() => { if (navigate('Settings')) requestAnimationFrame(() => requestAnimationFrame(() => { const field = document.getElementById('backup-url'); field?.scrollIntoView?.({ block: 'center' }); field?.focus(); })); }}
+        {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} linked={linked.length > 0} connect={connectMachine} setUpBackup={() => inSettings('backup-url')}
           addImport={addImport} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
-        {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? skills.loading && !skills.error ? <Loading />
-          : <Button variant="outline" size="sm" className="self-start" aria-disabled={skills.loading} onClick={() => { if (!skills.loading) void refreshSkills(); }}><Pending pending={skills.loading}>Retry</Pending></Button>
-          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
-        {screen === 'Collections' && (skills.data ? <Collections revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
-          : <><ErrorNotice error={skills.error} />{!skills.error && <Loading />}</>)}
-        {screen === 'Assignment' && <Matrix revision={revision + revisions.machines} status={status} target={matrixTarget} />}
+        {screen === 'Library' && <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? !skills.error && <Loading />
+          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} openImports={() => navigate('Imports')} />}</>}
+        {screen === 'Collections' && (skills.data ? <Collections target={collectionTarget} revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
+          : <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.error && <Loading />}</>)}
+        {screen === 'Assignment' && <Matrix session={matrixSession} entries={skills.data} revision={revision + revisions.machines} status={status} target={matrixTarget} openHistory={openHistory} />}
         {screen === 'Machines' && <Machines peers={peers} status={status} changed={changed} target={machineTarget} connect={connect} />}
-        {screen === 'Draft' && <Draft peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
+        {screen === 'Draft' && <Draft resolve={review} peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
         {screen === 'Conflicts' && <Conflicts revision={revision} changed={changed} reviewDraft={reviewDraft} />}
         {screen === 'Imports' && <Imports openAdd={openAdd} imports={imports} changed={changed} reviewDraft={reviewDraft} />}
-        {screen === 'Activity' && <Activity revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
-        {screen === 'Settings' && <Settings resolveBackup={() => setResolving('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
+        {screen === 'Activity' && <Activity session={activitySession} revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
+        {screen === 'Settings' && <Settings resolveBackup={() => review('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
       </main>
     </SidebarInset>
     {syncOpen && <SyncDialog onClose={() => setSyncOpen(false)} changed={changed} />}
-    {divergence && <ResolveDialog key={divergence.source} divergence={divergence} name={sourceName(divergence.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
+    {resolving && <ResolveDialog key={resolving.source} divergence={diverged ?? resolving} gone={!diverged} name={sourceName(resolving.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
     {cutOff && !preserveEditor && <ConnectionLayer socket={socket} error={apiMismatch || error} apiMismatch={!!apiMismatch} />}
-    <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading} commands={[
-      ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => void jump(name) })),
-      ...(peers.data?.peers ?? []).map(peer => ({ id: `cmd-machine-${peer.id}`, label: `Machine: ${peerName(peer, peers.data!)}`, select: () => void jump('Machines', peer.id) })),
+    <Shortcuts open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+    <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading}
+      otherwise={query => ({ id: 'cmd-search-library', label: `Search the Library for "${query}"`, select: () => inLibrary({ search: query }) })} commands={[
+      ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => jump(name) })),
+      ...(peers.data?.peers ?? []).map(peer => ({ id: `cmd-machine-${peer.id}`, label: `Machine: ${peerName(peer, peers.data!)}`, select: () => jump('Machines', peer.id) })),
+      ...(palette.data?.collections ?? []).map(({ id, name, description }) => ({ id: `cmd-collection-${id}`, label: `Collection: ${name}`, keywords: description ?? '', select: () => then(jump('Collections'), () => setCollectionTarget({ id })) })),
       { id: 'cmd-action-connect', label: 'Action: Connect a Machine', keywords: 'link peer ssh', select: connectMachine },
       ...(status.backup ? [{ id: 'cmd-action-pull', background: true, label: 'Action: Pull from backup', select: () => void runAction('pull', 'Pulling…', 'Pull failed', async () => pullToast(await api.pull())) },
         { id: 'cmd-action-push', background: true, label: 'Action: Push to backup', select: () => void runAction('push', 'Pushing…', 'Push failed', async () => pushToast(await api.push())) }] : []),
       ...(canSync ? [{ id: 'cmd-action-sync', label: 'Action: Update Harnesses', keywords: 'sync now', select: () => setSyncOpen(true) }] : []),
       { id: 'cmd-action-check-imports', background: true, label: 'Action: Check Imports', select: () => void runAction('check-imports', 'Checking Imports…', 'Import check failed', async () => { const result = await api.checkImports(); return { title: 'Import check complete', description: `${plural(result.updates.length, 'update')}, ${plural(result.errors.length, 'failed check')}`, tone: result.errors.length ? 'destructive' : undefined }; }) },
-      { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => { if (!jump('Library')) return; showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); } },
-      { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => { if (jump('Settings')) void checkForUpdate(); } },
+      { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => then(jump('Library'), () => { showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); }) },
+      { id: 'cmd-action-shortcuts', label: 'Action: Show keyboard shortcuts', keywords: 'keys hotkeys help guide docs', select: () => setShortcutsOpen(true) },
+      { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => then(jump('Settings'), () => void checkForUpdate()) },
       { id: 'cmd-action-add-import', label: 'Action: Add Import', select: addImport },
       ...(['Skill', 'Rule'] as const).map(type => ({ id: `cmd-action-new-${type.toLowerCase()}`, label: `Action: New ${type}`, select: () => inLibrary({ create: type === 'Skill' ? 'skill' : 'rule' }) })),
-      ...(['light', 'dark', 'system'] as const).map(mode => ({ id: `cmd-theme-${mode}`, background: true, label: `Theme: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, keywords: 'appearance mode', select: () => setMode(mode) })),
-      ...(skills.data ?? []).map(entry => { const key = entry.item ?? `unmanaged:${entry.name}`; return { id: `cmd-${encodeURIComponent(key)}`, label: `${entry.type === 'rule' ? 'Rule' : 'Skill'}: ${entry.name}`, select: () => inLibrary({ open: key }) }; }),
+      { id: 'cmd-action-new-collection', label: 'Action: New collection', keywords: 'group', select: () => then(jump('Collections'), () => setCollectionTarget({})) },
+      { id: 'cmd-action-deleted', label: 'Action: Show deleted items', keywords: 'restore undelete bring back', select: () => inLibrary({ deleted: true }) },
+      { id: 'cmd-action-assignment-history', label: 'Action: Show Assignment history', keywords: 'undo restore snapshot', select: () => then(jump('Assignment'), () => setOpenHistory({})) },
+      { id: 'cmd-action-export', label: 'Action: Export configuration', keywords: 'save file machine settings', select: () => inSettings('export-configuration') },
+      { id: 'cmd-action-restore', label: 'Action: Restore configuration', keywords: 'import file machine settings', select: () => inSettings('restore-configuration') },
+      ...(['light', 'dark', 'system'] as const).map(mode => ({ id: `cmd-theme-${mode}`, background: true, label: `Theme: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, keywords: 'theme settings appearance mode', select: () => setMode(mode) })),
+      ...(skills.data ?? []).map(entry => { const key = entry.item ?? `unmanaged:${entry.name}`; return { id: `cmd-${encodeURIComponent(key)}`, label: `${entry.type === 'rule' ? 'Rule' : 'Skill'}: ${entry.name}`, keywords: [...entry.tags, entry.description].join(' '), select: () => inLibrary({ open: key }) }; }),
     ]} />
   </SidebarProvider></TooltipProvider></ToastProvider>;
 }

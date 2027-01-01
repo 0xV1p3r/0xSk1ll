@@ -132,6 +132,32 @@ fn each_operation_is_one_group() {
     assert_eq!(shapes(f.root()), [(Reason::Adopt, vec![a, b])], "the committed versions they replaced");
 }
 
+/// Deleting an item keeps what the last commit doesn't have of it, and each
+/// kept file goes back where it was. What the commit has needs no copy.
+#[test]
+fn deleting_an_item_keeps_what_was_not_committed() {
+    let f = Fixture::new();
+    f.repo.delete_item("skill", "c").unwrap();
+    assert!(ids(f.root()).is_empty(), "nothing of c was uncommitted");
+
+    write(&f.skill("a"), "Edited.\n");
+    write(&f.root().join("personal/a/notes/new.md"), "New.\n");
+    f.repo.delete_item("skill", "a").unwrap();
+    f.repo.create_item("rule", "style", "").unwrap();
+    f.repo.delete_item("rule", "style").unwrap();
+    assert!(!f.root().join("personal/a").exists() && !f.root().join("instructions/style.md").exists());
+    let (a, style) = ("skill:a".to_string(), "rule:style".to_string());
+    assert_eq!(shapes(f.root()), [(Reason::Restore, vec![a.clone(), a]), (Reason::Restore, vec![style])]);
+
+    f.files.commit_all("Delete");
+    let kept = ids(f.root());
+    let plan = recovery::restore_plan(&f.repo, &kept).unwrap();
+    recovery::restore(&f.repo, &kept, &plan.fingerprint, &f.lock).unwrap();
+    assert_eq!(read(&f.skill("a")), "Edited.\n");
+    assert_eq!(read(&f.root().join("personal/a/notes/new.md")), "New.\n");
+    assert!(f.root().join("instructions/style.md").exists());
+}
+
 /// What a pull replaces is one group, also when a later process finishes it.
 #[test]
 fn a_pull_is_one_group_across_processes() {

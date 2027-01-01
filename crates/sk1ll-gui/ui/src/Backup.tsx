@@ -24,8 +24,8 @@ export function BackupPanel({ status, changed, resolve }: { status: StatusView; 
   return <Panel label="Git backup"><PanelToolbar><SectionTitle>Git backup</SectionTitle>
     {backup && <div className="ml-auto flex flex-wrap items-start gap-2">
       <Action label="Check now" ariaLabel="Check the backup" failure="Backup not checked" action={api.checkBackup} onDone={changed} doneLabel="Checked" />
-      {backup.state === 'pending' && <Action label="Push to backup" failure="Push failed" action={async () => { toast(pushToast(await api.push())); }} onDone={changed} />}
-      {backup.state === 'ahead' && <Action variant="default" label="Pull from backup" failure="Pull failed" action={async () => { toast(pullToast(await api.pull())); }} onDone={changed} />}
+      {backup.state === 'pending' && <Action label="Push to backup" failure="Push failed" action={async () => { toast({ id: 'push', ...pushToast(await api.push()) }); }} onDone={changed} />}
+      {backup.state === 'ahead' && <Action variant="default" label="Pull from backup" failure="Pull failed" action={async () => { toast({ id: 'pull', ...pullToast(await api.pull()) }); }} onDone={changed} />}
       {backup.state === 'diverged' && <Button size="sm" onClick={resolve}>Review and merge</Button>}</div>}</PanelToolbar>
     <div className="flex flex-col gap-3 p-3.5">
       <p className="text-sm text-muted-foreground">An optional copy of this Machine's commits in a Git remote. This Machine and the ones linked to it work without it. It holds committed Skills, Rules and Imports, not the Draft, the Assignment or the Harness settings.</p>

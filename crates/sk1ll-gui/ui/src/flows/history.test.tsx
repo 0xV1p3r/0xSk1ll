@@ -3,7 +3,7 @@ import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, main, toastButton } from './harness';
 
-const openHistory = async (user: ReturnType<typeof launch>['user'], row: string, name: string) => {
+const openHistory = async (user: ReturnType<typeof launch>['user'], row: string | RegExp, name: string) => {
   await user.click(await screen.findByRole('row', { name: row }));
   const item = await dialog(name);
   await user.click(item.getByRole('button', { name: 'History' }));
@@ -13,7 +13,7 @@ const changes = 'Changes between the two versions';
 
 it('lists an item\'s commits across a rename and compares any two of them, or one with the Draft', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
-  const { item, commits } = await openHistory(user, 'View Personal code-review', 'code-review');
+  const { item, commits } = await openHistory(user, /^View Personal code-review/, 'code-review');
   expect(daemon.sent('item_history')[0]).toEqual({ query: { item: 'id-code-review' } });
   const rows = commits.getAllByRole('button');
   expect(rows).toHaveLength(5);
@@ -58,7 +58,7 @@ it('loads older commits page by page', async () => {
 
 it('previews a restore, then puts the version into the Draft and offers to review it', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
-  const { item, commits } = await openHistory(user, 'View Personal code-review', 'code-review');
+  const { item, commits } = await openHistory(user, /^View Personal code-review/, 'code-review');
   await user.click(commits.getAllByRole('button')[3]);
   await user.click(item.getByRole('button', { name: 'Restore into Draft…' }));
   const restore = await dialog('Restore code-review into Draft?');
@@ -139,7 +139,7 @@ it('says when there is no history yet, nothing was deleted, or it can\'t be read
     daemon.override('item_history', () => Promise.reject({ message: 'git could not read the history' }));
   } });
   const { item } = await (async () => {
-    await user.click(await screen.findByRole('row', { name: 'View Personal release-notes, Added' }));
+    await user.click(await screen.findByRole('row', { name: /^View Personal release-notes, Added/ }));
     const item = await dialog('release-notes');
     await user.click(item.getByRole('button', { name: 'History' }));
     return { item };

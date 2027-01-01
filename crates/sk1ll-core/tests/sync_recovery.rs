@@ -719,6 +719,10 @@ fn adopting_recovered_skill_bytes_keeps_harness_only_sidecars() {
         write(&d.dest.join(ID_FILE), "harness-sidecar\n");
         if remove {
             d.repo.delete_item("skill", "pdf").unwrap();
+            // Deleting keeps the Draft's own edit too; that copy isn't the Harness's.
+            let [draft] = &changed(d.repo.root())[..] else { panic!("one copy of the uncommitted edit") };
+            assert_eq!(draft.kind, recovery::Kind::Draft);
+            recovery::discard(&d.repo, &draft.id).unwrap();
         }
         let forced = plan(&d.repo, &d.harnesses, &d.assignment, PlanOptions { force: true }).unwrap();
         let mut open = fs::OpenOptions::new().append(true).open(&d.file).unwrap();

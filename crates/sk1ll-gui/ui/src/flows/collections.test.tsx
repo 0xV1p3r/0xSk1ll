@@ -1,7 +1,8 @@
 // Grouping items into collections, and turning those on and off in Harnesses here and on linked Machines.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
-import { dialog, heading, isDisabled, launch, main, nav, toastButton } from './harness';
+import { api } from '../api';
+import { dialog, heading, isDisabled, launch, main, nav, notify, toastButton } from './harness';
 
 async function open(name: string, ...args: Parameters<typeof launch>) {
   const app = launch(args[0] ?? 'collections', { hash: '#/collections', ...args[1] });
@@ -179,4 +180,43 @@ it('takes back a whole bulk tag edit that one item refuses', async () => {
   expect((await api.skills()).find(entry => entry.item === 'skill:deploy')!.tags).not.toContain('release');
   expect(await api.editTagsOfMany({ items: ['skill:deploy', 'rule:style'], add: ['release'], remove: ['ops'] })).toEqual([
     { item: 'skill:deploy', tags: ['docker', 'release'] }, { item: 'rule:style', tags: ['quality', 'release'] }]);
+});
+
+it('keeps a form that was typed in open after a click beside it', async () => {
+  const { user } = launch('linked', { hash: '#/collections' });
+  const button = await screen.findByRole('button', { name: 'New collection' });
+  const beside = () => user.click(document.querySelector('[data-slot=dialog-overlay]')!);
+  await user.click(button);
+  const form = await dialog('New collection'), name = form.getByLabelText('Name') as HTMLInputElement;
+  await waitFor(() => expect(document.activeElement).toBe(name));
+  await user.keyboard('Writing');
+  await beside();
+  expect(name.value).toBe('Writing');
+  await waitFor(() => expect(document.activeElement).toBe(name));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(button));
+  await user.click(button);
+  await dialog('New collection');
+  await beside();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('keeps what was typed while another form shows, and after the collection was deleted elsewhere', async () => {
+  const { user, detail } = await open('Release work');
+  await user.click(detail.getByRole('button', { name: 'Edit…' }));
+  await user.type(detail.getByLabelText('Description (optional)'), ' and more');
+  const typed = (detail.getByLabelText('Description (optional)') as HTMLInputElement).value;
+  await user.click(detail.getByRole('button', { name: 'Add members' }));
+  expect(detail.queryByLabelText('Description (optional)')).toBeNull();
+  await user.click(detail.getByRole('button', { name: 'Edit…' }));
+  expect((detail.getByLabelText('Description (optional)') as HTMLInputElement).value).toBe(typed);
+
+  await api.deleteCollection('id-col-release');
+  await notify('draft');
+  expect(await detail.findByText('This collection was deleted')).toBeTruthy();
+  expect((detail.getByLabelText('Description (optional)') as HTMLInputElement).value).toBe(typed);
+  expect(detail.queryByRole('button', { name: 'Save' })).toBeNull();
+  await user.click(detail.getAllByRole('button', { name: 'Close' })[0]);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Release work' })).toBeNull());
 });

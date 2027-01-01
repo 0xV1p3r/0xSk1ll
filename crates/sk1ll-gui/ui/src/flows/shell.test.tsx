@@ -2,6 +2,7 @@
 // notification refreshes.
 import { expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { emit } from '@tauri-apps/api/event';
 import { dialog, heading, launch, main, nav, notify } from './harness';
 
 it('closes the theme menu on selection and keeps the selected theme', async () => {
@@ -65,18 +66,16 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   await user.keyboard('{Control>}k{/Control}');
   let input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, '  laptop   machine ');
-  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Machine: laptop']);
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Machine: laptop', 'Search the Library for "laptop   machine"']);
   expect(input.getAttribute('aria-activedescendant')).toBe('cmd-machine-peer-laptop');
   await user.keyboard('{Enter}');
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'laptop', level: 3 })));
 
-  // A query word nothing matches empties the list and says so.
+  // A query nothing matches still goes on in the Library.
   await user.click(trigger);
   input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, 'pull missing');
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
-  expect((await dialog('Jump to')).getByRole('status').textContent).toBe('No matching commands');
-  expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Search the Library for "pull missing"']);
   // An action runs in place, so focus goes back to where it was.
   await user.clear(input);
   await user.type(input, 'pull action');
@@ -97,9 +96,39 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   expect(await screen.findByRole('dialog', { name: /pdf/ })).toBeTruthy();
   expect(window.location.hash).toBe('#/library');
   expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('');
+
+  // From an open item, the search closes it.
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'server container');
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Skill: deploy', 'Search the Library for "server container"']);
+  await user.keyboard('{ArrowUp}{Enter}');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Search names/)));
+  expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('server container');
+  expect(screen.queryByRole('dialog', { name: 'pdf' })).toBeNull();
 });
 
-it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
+it('opens collections, deleted items and the Assignment history from the palette', async () => {
+  const { user } = launch('collections', { hash: '#/library' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
+  const run = async (query: string, label: RegExp) => {
+    await user.keyboard('{Control>}k{/Control}');
+    await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), query);
+    await user.click(await screen.findByRole('option', { name: label }));
+  };
+  await run('collection', /^Collection: Writing/);
+  await dialog(/^Writing/);
+  await user.keyboard('{Escape}');
+  await run('new collection', /^Action: New collection/);
+  await dialog('New collection');
+  await user.keyboard('{Escape}');
+  await run('undelete', /deleted items/);
+  await dialog('Deleted items');
+  await user.keyboard('{Escape}');
+  await run('undo', /Assignment history/);
+  await dialog('Assignment history');
+});
+
+it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['docker', 'Skill: deploy'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
   const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');
@@ -159,6 +188,34 @@ it('asks before Back closes a dialog with typed text', async () => {
   confirm.mockReturnValue(true);
   act(() => { window.location.hash = '#/draft'; });
   await heading('Draft');
+});
+
+it('says with each screen what waits there, and ignores a held Enter on a button', async () => {
+  const { user } = launch('linked', { hash: '#/library' });
+  await heading('Library');
+  expect((await nav().findByRole('button', { name: 'Draft' })).getAttribute('aria-description')).toBe('2 Draft items');
+  expect(nav().getByRole('button', { name: 'Settings' }).hasAttribute('aria-description')).toBe(false);
+  const button = screen.getByRole('button', { name: 'Update Harnesses' });
+  button.focus();
+  // False: the browser won't press the button.
+  expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  await dialog('Update Harnesses');
+});
+
+it('lists the keyboard shortcuts on ?, but not while typing, and from the palette', async () => {
+  const { user } = launch('linked', { hash: '#/library' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
+  await user.type(screen.getByRole('searchbox'), '?');
+  expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull();
+  act(() => screen.getByRole('heading', { level: 1 }).focus());
+  await user.keyboard('?');
+  expect((await dialog('Keyboard shortcuts')).getByText('Jump to a screen, item or action')).toBeTruthy();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull());
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'shortcuts{Enter}');
+  await dialog('Keyboard shortcuts');
 });
 
 it('covers the App while the Daemon is gone, and gives back the open dialog with its text', async () => {
@@ -261,12 +318,18 @@ it('reads status once on startup and once per Refresh, even if clicked again whi
   const startup = daemon.sent('status').length;
   let respond!: () => void;
   daemon.override('status', () => new Promise(resolve => { respond = () => resolve(daemon.status); }));
+  let list!: () => void;
+  daemon.override('skills', () => new Promise(resolve => { list = () => resolve(daemon.content); }));
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   await user.click(refresh);
   await user.click(refresh);
   expect(refresh.getAttribute('aria-busy')).toBe('true');
   expect(document.activeElement).toBe(refresh);
   await act(async () => respond());
+  // Not before the screen shows what was read.
+  await new Promise(resolve => setTimeout(resolve, 450));
+  expect(refresh.getAttribute('aria-busy')).toBe('true');
+  await act(async () => list());
   await waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'));
   expect([startup, daemon.sent('status').length - startup]).toEqual([1, 1]);
 });
@@ -305,4 +368,50 @@ it('finishes a slow status read and queues one more during a stream of events', 
   }
   expect(daemon.sent('status')).toHaveLength(2);
   expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeTruthy();
+});
+
+it('shows a failed Harness update and a blocked update on every screen, each with its way out', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/activity' });
+  await heading('Activity');
+  Object.assign(daemon.status, { last_error: 'claude: permission denied' });
+  Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'] });
+  await notify('status');
+  expect(await main().findByText('claude: permission denied')).toBeTruthy();
+  await user.click(main().getByRole('button', { name: 'Update Harnesses…' }));
+  await user.click((await dialog('Update Harnesses')).getByRole('button', { name: 'Close' }));
+  expect(main().getByText('Update blocked: 1 item changed on both sides')).toBeTruthy();
+  expect(nav().getByLabelText(/update blocked$/)).toBeTruthy();
+  await user.click(main().getByRole('button', { name: 'Review in Draft' }));
+  await heading('Draft');
+  // Draft has the choices itself.
+  expect(main().queryByRole('button', { name: 'Review in Draft' })).toBeNull();
+});
+
+it('holds a closing window for typed text, a commit message and running work', async () => {
+  const inApp = globalThis as { isTauri?: boolean };
+  inApp.isTauri = true;
+  try {
+    const { daemon, user, view } = launch('linked', { hash: '#/draft' });
+    const state = async () => {
+      const before = daemon.sent('close_state').length;
+      await act(() => emit('window-close-requested'));
+      await waitFor(() => expect(daemon.sent('close_state').length).toBeGreaterThan(before));
+      return daemon.sent('close_state').at(-1)!.state;
+    };
+    await heading('Draft');
+    expect(await state()).toBe('clean');
+    await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+    const commit = await dialog('Commit changes');
+    await user.type(commit.getByRole('textbox', { name: 'Message' }), 'Mine');
+    expect(await state()).toBe('dirty');
+    await user.click(commit.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commit changes' })).toBeNull());
+    expect(await state()).toBe('dirty');
+    await user.click(screen.getByRole('button', { name: 'Commit (2)' }));
+    daemon.override('commit', () => new Promise(() => {}));
+    await user.click((await dialog('Commit changes')).getByRole('button', { name: 'Commit' }));
+    expect(await state()).toBe('saving');
+    view.unmount();
+    await act(async () => {});
+  } finally { delete inApp.isTauri; }
 });

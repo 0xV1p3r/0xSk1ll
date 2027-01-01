@@ -132,9 +132,13 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
     await user.clear(name); await user.type(name, taken);
     expect(isDisabled(form.getByRole('button', { name: 'Create' }))).toBe(true);
   }
-  await user.clear(name); await user.type(name, 'style{Enter}');
+  // Without a description its Harness can't tell when to load it, and its findings have an error.
+  await user.clear(name); await user.type(name, 'style');
+  expect(isDisabled(form.getByRole('button', { name: 'Create' }))).toBe(true);
+  expect(form.getByText(/^Say what it does and when to use it/)).toBeTruthy();
+  await user.type(form.getByLabelText('Description'), 'Use when writing{Enter}');
   await dialog('style');
-  expect(daemon.sent('create_item')).toEqual([{ request: { kind: 'skill', name: 'style' } }]);
+  expect(daemon.sent('create_item')).toEqual([{ request: { kind: 'skill', name: 'style', description: 'Use when writing' } }]);
   await user.keyboard('{Escape}');
 
   await user.click(screen.getByRole('row', { name: 'View Personal deploy' }));
@@ -163,7 +167,7 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
   await screen.findByText('Deleted');
   await user.click(detail.getByRole('button', { name: 'Delete…' }));
   const confirm = await dialog('Delete Skill ship?');
-  expect(confirm.getByText(/can't be recovered\. To get the last committed version back, discard the changes to deploy in Draft\./)).toBeTruthy();
+  expect(confirm.getByText(/is kept under Conflicts → Recovered content\. To get the last committed version back, discard the changes to deploy in Draft\./)).toBeTruthy();
   await user.click(confirm.getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'ship' })).toBeNull());
   expect(daemon.sent('delete_item')).toEqual([{ request: { kind: 'skill', name: 'ship' } }]);
@@ -174,8 +178,8 @@ it('says what deleting an item loses, by its Draft state', async () => {
   const { user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   for (const [row, title, text] of [
-    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This removes it from this Machine's Harnesses now. It was never committed, so it can't be recovered."],
-    [/^View Rule style, Modified/, 'Delete Rule style?', /Harnesses now, and your uncommitted edits can't be recovered\. To get the last committed version back, discard the deletion/],
+    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This removes it from this Machine's Harnesses now. It was never committed, so its files are kept under Conflicts → Recovered content."],
+    [/^View Rule style, Modified/, 'Delete Rule style?', /Harnesses now\. What you changed since the last commit is kept under Conflicts → Recovered content\. To get the last committed version back, discard the deletion/],
     [/^View Rule security/, 'Delete Rule security?', /Harnesses now\. Linked Machines keep it until you commit\. Until you commit, you can get it back/],
   ] as const) {
     await user.click(await screen.findByRole('row', { name: row }));
@@ -396,7 +400,7 @@ it('opens on Library and matches placements by ID across renames, offline report
   await heading('Library');
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');
-  expect(detail.getByText(/^On \d of \d Machines · 1 unknown$/)).toBeTruthy();
+  expect(detail.getByText(/^Placed on \d of \d Machines · 1 unknown$/)).toBeTruthy();
   await user.click(detail.getByText('Where it’s used'));
   const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
   expect(row('laptop')).toMatch(/as ship.*Draft.*claude_2/);

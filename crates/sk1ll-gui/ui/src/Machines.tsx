@@ -19,7 +19,7 @@ import { forApp } from './wording';
 
 const trust = 'Every commit made on either Machine is applied on the other automatically, without asking. Skills and Rules are instructions for your agents, so link only Machines you trust.';
 function Code({ children }: { children: ReactNode }) {
-  return <code className="font-mono text-2xl font-semibold tracking-[0.2em] tabular-nums">{children}</code>;
+  return <code className="font-mono text-2xl font-semibold text-foreground tracking-[0.2em] tabular-nums">{children}</code>;
 }
 export function MachinesDocs({ children }: { children: ReactNode }) {
   const docs = useMutation();
@@ -104,7 +104,7 @@ function CheckResult({ checked, destination, machine, recheck }: { checked: Peer
   if (!key) return problem && <><FailedCheck problem={problem} destination={destination} />{checked.offers_key && <Notice title="Log in with a dedicated key"><SetUpKey destination={destination} machine={machine} done={recheck} /></Notice>}</>;
   return <Notice title={`Do you trust ${key.host}?`} tone="warning"><div className="flex flex-col items-start gap-2">
     <p>SSH has never connected to this host. Its {key.kind} key has the fingerprint</p>
-    <code className="font-mono text-xs font-medium break-all">{key.fingerprint}</code>
+    <code className="font-mono text-xs font-medium break-all text-foreground">{key.fingerprint}</code>
     {key.known_as.length > 0 ? <p>You already trust the same key for {key.known_as.join(', ')}, so it is the same host.</p>
       : <><p>Compare it with what this prints on the other Machine:</p><CopyCommand command={`ssh-keygen -lf /etc/ssh/ssh_host_${key.kind.toLowerCase()}_key.pub`} /></>}
     <Action variant="default" label="Trust and continue" failure="Host not trusted" action={async () => recheck(await api.trustHost({ destination, fingerprint: key.fingerprint, machine }))} />
@@ -136,7 +136,8 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
   const [found, setFound] = useState<FoundMachine>();
   const [asked, setAsked] = useState<FoundMachine>();
   const current = useRef(initial);
-  const probe = useMutation(), add = useMutation();
+  // Nobody waits for a search any more once its dialog is closed; a request may still have gone out.
+  const probe = useMutation(undefined, null), add = useMutation(undefined, `Not linked to ${found?.machine.name ?? 'the other Machine'}`);
   if (asked) {
     const { name, id } = asked.machine, peer = peers.data?.peers.find(peer => peer.id === id);
     if (!peer || peer.link === 'declined' || peer.link === 'removed') return <><Notice title={`${name} turned the link down`} tone="warning">Nothing was exchanged.</Notice><div><Button variant="outline" onClick={() => { setAsked(undefined); setFound(undefined); }}>Start again</Button></div></>;
@@ -262,7 +263,7 @@ export function Machines({ peers, status, changed, target, connect = 0 }: { peer
     requestAnimationFrame(() => { row?.scrollIntoView?.({ block: 'center' }); row?.focus({ preventScroll: true }); });
   }, [target, view]);
   const update = (next: PeersView) => { peers.setData(next); changed(); };
-  return <><ErrorNotice title="Could not read the linked Machines" error={peers.error} />
+  return <><ErrorNotice title="Could not read the linked Machines" error={peers.error} read={peers} />
     {view && <PeerRequests requests={view.requests} answered={update} />}
     <Panel label="Linked Machines"><PanelToolbar><SectionTitle>Linked Machines</SectionTitle>
       <Button ref={title} className="ml-auto" onClick={() => open('')}>Connect a Machine</Button></PanelToolbar>
@@ -272,7 +273,7 @@ export function Machines({ peers, status, changed, target, connect = 0 }: { peer
     </Panel>
     {view && <p className="text-xs text-muted-foreground">This Machine is {view.machine.name}, <code className="font-mono break-all">{view.machine.id}</code>{view.listener && !view.listener.problem && <>. Linked Machines can connect to <code className="font-mono break-all">sk1ll://{view.listener.address}</code> without SSH</>}</p>}
     {view?.listener?.problem && <p role="status" className="text-xs text-warning-foreground">Linked Machines can connect over SSH only: {view.listener.problem}</p>}
-    <Dialog open={connecting} onOpenChange={setConnecting}><DialogContent className="sm:max-w-xl" finalFocus={title}><DialogHeader><DialogTitle>Connect a Machine</DialogTitle>
+    <Dialog open={connecting} onOpenChange={setConnecting}>{/* Its top stays put, so an answer that makes it taller moves nothing the user is reading. */}<DialogContent className="top-[8dvh] max-h-[calc(92dvh-1rem)] translate-y-0 sm:max-w-xl" finalFocus={title}><DialogHeader><DialogTitle>Connect a Machine</DialogTitle>
       <DialogDescription>0xSk1ll connects over SSH with the access you already have. The other Machine has to agree once.</DialogDescription></DialogHeader>
       <ConnectMachine peers={peers} initial={again} /></DialogContent></Dialog>
   </>;

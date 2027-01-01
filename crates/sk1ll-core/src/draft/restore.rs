@@ -21,6 +21,32 @@ impl Repo {
             return Ok(Vec::new());
         }
         crate::failpoint!(RestoreAside, self.root());
+        let held = self.set_all_aside(paths)?;
+        crate::failpoint!(RestorePlace, self.root());
+        let placed = self.place_restored(paths, st);
+        // Whatever git did, the entries hold the only copies now.
+        let finished = finish_all(held);
+        placed?;
+        finished
+    }
+
+    /// Moves what the last commit doesn't have of the item at `item` (its
+    /// path from the repo's root) into recovery, and returns the entries'
+    /// ids: what deleting that item calls first. Ignored files aren't in
+    /// the Draft, so they stay. If a file can't move, those that did go back.
+    pub(crate) fn set_uncommitted_aside(&self, item: &Path) -> Result<Vec<String>> {
+        let _operation = crate::recovery::Operation::begin(crate::recovery::Reason::Restore);
+        let mut drafted = self.draft()?;
+        for d in &mut drafted {
+            d.paths.retain(|path| path.starts_with(item));
+        }
+        drafted.retain(|d| !d.paths.is_empty());
+        self.refuse_nested_repos(&drafted, "deleted")?;
+        finish_all(self.set_all_aside(&drafted.iter().flat_map(|d| &d.paths).collect::<Vec<_>>())?)
+    }
+
+    /// Moves every file at `paths` into recovery, or none of them.
+    fn set_all_aside(&self, paths: &[&PathBuf]) -> Result<Vec<SetAside>> {
         let git_dir = PathBuf::from(self.git()?.args(["rev-parse", "--absolute-git-dir"]).text()?);
         let mut held = Vec::new();
         for rel in paths {
@@ -35,18 +61,7 @@ impl Repo {
                 }
             }
         }
-        crate::failpoint!(RestorePlace, self.root());
-        let placed = self.place_restored(paths, st);
-        // Whatever git did, the entries hold the only copies now.
-        let mut ids = Vec::new();
-        let mut finished = Ok(());
-        for aside in held {
-            ids.push(aside.id().to_string());
-            finished = finished.and(aside.finish().map(drop));
-        }
-        placed?;
-        finished?;
-        Ok(ids)
+        Ok(held)
     }
 
     /// Moves the file or symlink at `rel` into a recovery entry; `None` if
@@ -129,6 +144,17 @@ impl Repo {
             if taken.len() == 1 { "was" } else { "were" }
         )))
     }
+}
+
+/// The ids of the entries `held`, each finished even if another fails.
+fn finish_all(held: Vec<SetAside>) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let mut finished = Ok(());
+    for aside in held {
+        ids.push(aside.id().to_string());
+        finished = finished.and(aside.finish().map(drop));
+    }
+    finished.map(|()| ids)
 }
 
 fn names(paths: &[PathBuf]) -> String {

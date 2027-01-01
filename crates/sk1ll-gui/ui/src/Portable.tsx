@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { api, errorStatus } from './api';
 import { applyPreferences, readPreferences } from './appPreferences';
 import { Path, Placements } from './HarnessSettings';
+import { formatLabels, modeLabels } from './harnessKinds';
 import { useMutation, useResource } from './hooks';
 import { plural } from './model';
 import { ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
@@ -32,8 +33,8 @@ export function ConfigurationPanel({ preferredEditor, editors, changed }: {
     <div className="flex flex-col gap-3 p-3.5">
       <p className="text-sm text-muted-foreground">Save this Machine's Harnesses, Assignment, notifications, favorites, pins, saved searches and app preferences to a file, to restore them here or on another Machine. The file has no credentials, and leaves out the Git backup and linked Machines.</p>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending || !editors} onClick={run}><Pending pending={exporting.pending}>Export configuration</Pending></Button>
-        <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending} onClick={() => void opening.run(api.openConfigFile, chosen => { if (chosen) setFile(chosen); })}>
+        <Button id="export-configuration" variant="outline" size="sm" disabled={exporting.pending || opening.pending || !editors} onClick={run}><Pending pending={exporting.pending}>Export configuration</Pending></Button>
+        <Button id="restore-configuration" variant="outline" size="sm" disabled={exporting.pending || opening.pending} onClick={() => void opening.run(api.openConfigFile, chosen => { if (chosen) setFile(chosen); })}>
           <Pending pending={opening.pending}>Restore configuration…</Pending></Button>
       </div>
       <ErrorNotice error={exporting.error} title="Configuration not exported" />
@@ -184,8 +185,8 @@ function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: 
 
 // The settings of a Harness in words, to compare them before and after.
 function settings({ enabled, harness }: HarnessChoice): [string, string][] {
-  return [['Sync', onOff(enabled)], ['Config folder', harness.home ?? 'none'], ['Skills', harness.skills ?? 'none'], ['Rules', harness.instructions ?? 'none'],
-    ['Rules as', harness.instructions_format === 'rules' ? 'one file each' : 'one block'], ['Place skills as', harness.mode === 'copy' ? 'copies' : 'symbolic links']];
+  return [['On', enabled ? 'Yes' : 'No'], ['Config folder', harness.home ?? 'none'], ['Skills', harness.skills ?? 'none'], ['Rules', harness.instructions ?? 'none'],
+    ['Rules format', formatLabels[harness.instructions_format]], ['Place skills as', modeLabels[harness.mode]]];
 }
 
 function HarnessRow({ row }: { row: HarnessRestore }) {

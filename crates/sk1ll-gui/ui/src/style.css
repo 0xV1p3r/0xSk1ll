@@ -81,6 +81,9 @@
   --drafting-foreground: #b6a3ff;
 }
 
+/* A dialog is lighter than the page, and its tinted parts with it: the page's would be darker than their surface. */
+.dark [data-slot=dialog-content] { --muted: #1d2530; }
+
 @theme inline {
   --font-sans: "Geist Variable", sans-serif;
   --font-mono: "Geist Mono Variable", monospace;
@@ -155,6 +158,9 @@
 /* On the root element while the theme changes, so controls don't fade over from the old one. */
 .theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }
 
+/* Each block runs in the direction of its own text. */
+.skill-markdown :is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote) { unicode-bidi: plaintext; text-align: start; }
+
 /* Unified diff rows: a line-number gutter, a sign column, then the text. Colours tint the row; the text stays readable. */
 .diff > div > div { padding-right: 0.75rem; white-space: pre; }
 .diff [data-n] { display: inline-block; box-sizing: content-box; width: var(--diff-gutter, 2ch); padding: 0 0.5rem; text-align: right; color: var(--muted-foreground); user-select: none; }
@@ -172,7 +178,7 @@
 .diff > div > :first-child:is([data-kind="hunk"], [data-kind="file"]) { border-top: 0; }
 .diff [data-kind="file"] + [data-kind="hunk"] { border-top: 0; }
 
-.diff mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
+mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
 
 .skill-markdown { overflow-wrap: anywhere; line-height: 1.7; }
 [data-target-line] { background: color-mix(in srgb, var(--warning) 20%, transparent); border-radius: var(--radius-sm); }

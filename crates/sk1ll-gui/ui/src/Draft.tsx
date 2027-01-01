@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ArrowUpFromLine, Check, ChevronRight, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, CloudUpload, TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -15,7 +15,7 @@ import { sourceName } from './machines';
 import { plural, pullToast, pushToast, splitItem } from './model';
 import { Action, ChangeBadge, DiffView, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, diffCounts } from './shared';
 import { captureReview, confirmReview, itemLabel, itemLabels, loadDraft, reconcileReview, reviewedItems, type DraftReview } from './draftReview';
-import type { DraftEntry, CommitResponse, PeersView, PullKeepResult, PullResult, StatusView } from './types';
+import type { DraftEntry, CommitResponse, PeersView, PullKeepResult, PullResult, Source, StatusView } from './types';
 import { forApp } from './wording';
 
 function Diff({ item, diff, className }: { item: string; diff: string; className?: string }) {
@@ -29,7 +29,8 @@ function Counts({ diff }: { diff: string }) {
 function Inset({ children, focusRef }: { children: ReactNode; focusRef?: RefObject<HTMLDivElement | null> }) {
   return <div ref={focusRef} tabIndex={focusRef && -1} className="border-b px-3.5 py-3 outline-none">{children}</div>;
 }
-function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disabled, open, onOpenChange, unpushed }: {
+function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disabled, open, onOpenChange, unpushed, commitOnly }: {
+  /** Commits this item and leaves the others, when the user came for it alone. */ commitOnly?: () => void;
   item: string; change: DraftEntry['change']; paths: string[]; diff: string; diffError?: string; checked: boolean; toggle: () => void; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void; unpushed: boolean;
 }) {
   const { kind, name } = splitItem(item);
@@ -40,6 +41,7 @@ function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disa
       <CollapsibleTrigger tabIndex={-1} className="min-w-0 cursor-pointer text-left text-sm font-medium [overflow-wrap:anywhere] outline-none hover:underline hover:underline-offset-4">{name}</CollapsibleTrigger>
       <KindBadge kind={kind} /><ChangeBadge change={change} />{unpushed && <Badge variant="info">Not backed up</Badge>}<Counts diff={diff} />
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={paths.join(', ')}>{paths.join(', ')}</span>
+      {commitOnly && <Button variant="outline" size="sm" disabled={disabled} onClick={commitOnly}>Commit only this</Button>}
       <CollapsibleTrigger render={<Button variant="ghost" size="default" className="group/diff" data-diff aria-label={`Diff for ${item}`} />}>
         <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />Diff</CollapsibleTrigger>
     </div>
@@ -78,8 +80,12 @@ export type DraftTarget = { item: string };
 // The last commit; `pushed` or `pushError` if it was pushed along with it.
 type Result = CommitResponse & { pushed?: boolean; pushError?: string };
 // `target` is a request from another screen to show that item's diff; every new object is applied.
-export function Draft({ revision, status, peers, changed, target, session }: { revision: number; status: StatusView; peers?: PeersView; changed: () => void; target?: DraftTarget; session?: RefObject<DraftSession> }) {
+export function Draft({ revision, status, peers, changed, target, session, resolve }: { /** Opens the review of a history that diverged. */ resolve?: (source: Source) => void; revision: number; status: StatusView; peers?: PeersView; changed: () => void; target?: DraftTarget; session?: RefObject<DraftSession> }) {
   const { backup, stopped } = status, linked = !!peers?.peers.length;
+  // A Machine that diverged applies nothing until the two are merged.
+  const apart = status.divergences?.filter(value => value.source !== 'backup') ?? [], apartNames = apart.map(value => sourceName(value.source, peers));
+  const reaches = apart.length ? `${apartNames.join(' and ')} ${apart.length === 1 ? 'gets' : 'get'} it after you merge.${(peers?.peers.length ?? 0) > apart.length ? ' Other linked Machines apply it as soon as they are connected.' : ''}`
+    : linked ? 'Linked Machines apply it as soon as they are connected.' : '';
   // An update that came from a linked Machine is finished without the backup.
   const fromPeer = !!stopped && stopped.source !== 'backup';
   const canPull = !!backup || fromPeer;
@@ -113,10 +119,25 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const committing = useMutation(changed, 'Commit failed');
   const restoring = useMutation(changed, 'Changes not discarded');
   const keeping = useMutation(changed, 'Your version was not kept');
-  const prefill = useMutation(undefined, 'Commit message failed');
+  // The suggested message fills an open dialog, unless the user writes one first.
+  const [suggestion, setSuggestion] = useState({ pending: false, error: '' });
+  const asked = useRef(0);
+  const suggest = (items: string[]) => {
+    const id = ++asked.current;
+    setSuggestion({ pending: true, error: '' });
+    api.commitMessage(items).then(value => {
+      if (id !== asked.current) return;
+      setSuggestion({ pending: false, error: '' });
+      if (!editedFor(items)) setCommit(previous => previous && { ...previous, message: value.message });
+    }, error => { if (id === asked.current) setSuggestion({ pending: false, error: errorMessage(error) }); });
+  };
+  const stopSuggesting = () => { asked.current++; setSuggestion({ pending: false, error: '' }); };
   const push = useMutation(changed, 'Push failed');
   const saving = committing.pending || restoring.pending;
-  const pushNow = () => void push.run(api.push, value => { setResult(undefined); toast(pushToast(value)); });
+  const resetPush = push.reset, backedUp = !status.report.unpushed.length;
+  // Everything went out meanwhile, whoever pushed it.
+  useEffect(() => { if (backedUp) resetPush(); }, [backedUp, resetPush]);
+  const pushNow = () => void push.run(api.push, value => { setResult(undefined); toast({ id: 'push', ...pushToast(value) }); });
   // Latch changes across refreshes, even if an item later returns to its reviewed content. A running commit or Restore
   // changes the Draft itself; when it fails, this looks again.
   useEffect(() => {
@@ -184,24 +205,25 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const clashes = status.report.clashes;
   const keepItems = keep?.all ? clashes : keep?.items ?? [];
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
-  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull from backup'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
+  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull from backup'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast({ id: 'pull', ...pullToast(value) }); }} onDone={changed} />;
   const { unpushed, push_refused: refused } = status.report;
   const pushFailed = !!result?.pushError && unpushed.some(item => result.items.includes(item));
   const reason = refused ? `The backup refused the last push: ${refused}. Fix what it names and commit the fix.`
     : pushFailed ? result.pushError : backup?.error ? `The backup is out of reach: ${backup.error}`
     : backup?.automatic ? 'On the way to the backup in the background.' : undefined;
+  const pushButton = <Button size="sm" variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>;
   const waiting = !!refused || pushFailed || !!backup?.error;
 
   // An edited message belongs to the items it was written for, also once some more are checked.
   const editedFor = (items: string[]) => { const edited = memory.current.message; return edited?.items.some(item => items.includes(item)) ? edited : undefined; };
-  const openCommit = () => {
+  const openCommit = (chosen: string[]) => {
     if (!data) return;
     setResult(undefined); committing.reset(); push.reset();
-    const review = captureReview(data, items), edited = editedFor(review.items);
-    if (edited) { prefill.reset(); setCommit({ review, message: edited.text }); }
-    else void prefill.run(() => api.commitMessage(review.items), value => setCommit({ review, message: value.message }));
+    const review = captureReview(data, chosen), edited = editedFor(review.items);
+    setCommit({ review, message: edited?.text ?? '' });
+    if (edited) stopSuggesting(); else suggest(review.items);
   };
-  const closeCommit = () => { prefill.reset(); setCommit(undefined); };
+  const closeCommit = () => { stopSuggesting(); setCommit(undefined); };
   const editMessage = (message: string) => {
     if (!commit) return;
     memory.current.message = message.trim() ? { items: commit.review.items, text: message } : undefined;
@@ -213,9 +235,9 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     setCommit(value => value && { ...value, review });
     // The suggested message names the items.
     if (!editedFor(review.items) && review.items.length && review.items.length !== commitReview.items.length)
-      void prefill.run(() => api.commitMessage(review.items), value => { if (!editedFor(review.items)) setCommit(previous => previous && { ...previous, message: value.message }); });
+      suggest(review.items);
   };
-  const canCommit = !!commit?.message.trim() && !!commitReview?.items.length && !commitReview.changes.length && !reviewDisabled && !prefill.pending;
+  const canCommit = !!commit?.message.trim() && !!commitReview?.items.length && !commitReview.changes.length && !reviewDisabled && (!suggestion.pending || !!editedFor(commitReview.items));
   const submitCommit = () => {
     if (!canCommit || !commit || !commitReview) return;
     void committing.run(async (): Promise<Result | undefined> => {
@@ -268,22 +290,23 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
       Your version of {itemLabels(kept.kept)} is in the Draft, on top of the update. It replaces the other change to {kept.kept.length > 1 ? 'these items' : 'this item'}. Review the diff below, then commit.</Notice>}
     <Panel label="Draft">{(!!backup || data?.length !== 0) && <PanelToolbar>
       {backup && <>{(!unpushed.length || refused) && <Button variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>}{!blocked && pullAction('default')}</>}
-      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || prefill.pending || reviewDisabled} onClick={openCommit}>
-        <Pending pending={prefill.pending && !commit}>Commit {items.length > 0 ? `(${items.length})` : ''}</Pending></Button>
+      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || reviewDisabled} onClick={() => openCommit(items)}>Commit {items.length > 0 ? `(${items.length})` : ''}</Button>
       <Button variant="destructive-outline" disabled={!items.length || reviewDisabled}
         onClick={event => openRestore(event.currentTarget, items)}>Discard changes {items.length > 0 ? `(${items.length})` : ''}</Button></>}
       {!!data?.length && <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button>}
     </PanelToolbar>}
-    {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" /></Inset>}
-    {prefill.error && !commit && <Inset><ErrorNotice error={prefill.error} title="Could not suggest a commit message" /></Inset>}
+    {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} /></Inset>}
     {push.error && <Inset><ErrorNotice error={push.error} title="Push failed" /></Inset>}
-    {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={dismissResult}>
-      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{linked && ' Linked Machines apply it as soon as they are connected.'}</Notice></Inset>}
-    {unpushed.length > 0 && <Inset><Alert role="status" variant={waiting ? 'warning' : 'default'} className={`px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto] ${waiting ? '' : 'border-info/30 bg-brand-soft'}`}>
-      {waiting ? <TriangleAlert /> : <ArrowUpFromLine />}<AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
+    {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={<div className="flex gap-2">{resolve && apart.map((value, i) => <Button key={value.source} size="sm" variant="outline" onClick={() => resolve(value.source)}>Review and merge{apart.length > 1 ? ` ${apartNames[i]}` : ''}</Button>)}{dismissResult}</div>}>
+      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{reaches && ` ${reaches}`}</Notice></Inset>}
+    {unpushed.length > 0 && (waiting ? <Inset><Alert role="status" variant="warning" className="px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto]">
+      <TriangleAlert /><AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
       <AlertDescription className="col-start-2 min-w-0">{reason && <p className="text-foreground/85 [overflow-wrap:anywhere]">{reason}</p>}
         <ul className="mt-1 flex flex-wrap gap-1" aria-label="Items not backed up">{unpushed.map(item => <li className="max-w-full truncate rounded border bg-background/40 px-1.5 py-0.5 font-mono text-xs text-foreground/85" key={item} title={item}>{itemLabel(item, unpushed)}</li>)}</ul></AlertDescription>
-      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && <Button size="sm" variant={data?.length ? 'outline' : 'default'} disabled={push.pending} onClick={pushNow}>Push to backup</Button>}</div></Alert></Inset>}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && pushButton}</div></Alert></Inset>
+      // Nothing to do about it, so one quiet line.
+      : <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3.5 py-2 text-xs text-muted-foreground"><CloudUpload aria-hidden className="size-3.5 shrink-0" />
+        <span title={itemLabels(unpushed)}>{plural(unpushed.length, 'item')} not backed up yet</span>{reason && <span>{reason}</span>}<span className="ml-auto">{pushButton}</span></div>)}
     {pull?.state === 'updated' && !kept?.kept?.length && <Inset><Notice title="Pull complete">Now at commit <code className="font-mono text-xs">{pull.to}</code></Notice></Inset>}
     {loading && !data && <Loading />}{data?.length === 0 && <Nothing className="rounded-none border-0" icon={Check} title="No changes">Everything on this Machine is committed.</Nothing>}
     {!!data?.length && <FieldSet className="min-w-0 w-full max-w-full gap-0"><FieldLegend className="sr-only">Draft items</FieldLegend>
@@ -296,19 +319,20 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
         </div>
         {data.map(entry => <DraftItem key={entry.item} {...entry} checked={items.includes(entry.item)}
           open={expanded.includes(entry.item)} onOpenChange={open => setExpanded(previous => open ? [...previous, entry.item] : previous.filter(item => item !== entry.item))} unpushed={unpushed.includes(entry.item)}
+          commitOnly={target?.item === entry.item && data.length > 1 ? () => openCommit([entry.item]) : undefined}
           disabled={busy} toggle={() => setExcluded(previous => previous.includes(entry.item) ? previous.filter(item => item !== entry.item) : [...previous, entry.item])} />)}
       </div>
     </FieldSet>}</Panel>
     <Dialog open={!!commit} onOpenChange={open => { if (!open && !committing.pending) closeCommit(); }}>
       <DialogContent className="sm:max-w-2xl" finalFocus={() => { if (!completion.current) return commitTrigger.current; completion.current.focus(); return false; }} busy={committing.pending}
         onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>Commit changes</DialogTitle>
-        <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
+        <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${apart.length ? ` ${reaches}` : linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
         {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled || loading} accept={acceptCommit} />}
-        <ErrorNotice error={error} title="Could not read the Draft" />
-        <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message"
+        <ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} />
+        <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message" placeholder={suggestion.pending ? 'Suggesting a message…' : undefined} aria-busy={suggestion.pending || undefined}
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
         {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
-        <ErrorNotice error={prefill.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
+        <ErrorNotice error={suggestion.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
           <span className="mr-auto hidden self-center text-xs text-muted-foreground sm:inline"><kbd className="rounded border px-1 font-mono text-[10px]">Ctrl Enter</kbd> to commit</span>
           <Button variant="outline" disabled={committing.pending} onClick={closeCommit}>Cancel</Button>
           <Button disabled={!canCommit} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={submitCommit}><Pending pending={committing.pending}>Commit</Pending></Button>
@@ -336,7 +360,7 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
       </DialogHeader>
         {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled || loading}
           accept={() => setRestore({ review: confirmReview(restoreReview) })} />}
-        <ErrorNotice error={error} title="Could not read the Draft" /><ErrorNotice error={restoring.error} title="Changes not discarded" /><DialogFooter>
+        <ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} /><ErrorNotice error={restoring.error} title="Changes not discarded" /><DialogFooter>
           <Button variant="outline" disabled={restoring.pending} onClick={() => setRestore(undefined)}>Cancel</Button>
           <Button variant="destructive" disabled={!restoreCount || !!restoreReview?.changes.length || reviewDisabled} onClick={submitRestore}><Pending pending={restoring.pending}>Discard changes</Pending></Button>
         </DialogFooter></DialogContent>

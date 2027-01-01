@@ -81,8 +81,16 @@ it('deletes a selection only once its only copies are confirmed, and keeps one w
   const button = confirm.getByRole('button', { name: 'Delete 3 copies' });
   expect(isDisabled(button)).toBe(true);
   await user.click(confirm.getByRole('checkbox', { name: 'Delete the 2 copies that may be the only ones of a change' }));
-  daemon.recovered[0].state = 'changed';
+  // Consent was for what this review listed, not for the next one.
+  daemon.override('discard_reviewed', () => Promise.reject({ message: 'the copies changed' }));
   await user.click(button);
+  await user.click(await confirm.findByRole('button', { name: 'Review again' }));
+  daemon.restore('discard_reviewed');
+  const agree = await confirm.findByRole('checkbox', { name: 'Delete the 2 copies that may be the only ones of a change' });
+  expect(agree.getAttribute('aria-checked')).toBe('false');
+  await user.click(agree);
+  daemon.recovered[0].state = 'changed';
+  await user.click(confirm.getByRole('button', { name: 'Delete 3 copies' }));
   expect(await screen.findByText('2 copies deleted')).toBeTruthy();
   expect(screen.getByText('1 copy not deleted')).toBeTruthy();
   expect(daemon.recovered.map(entry => entry.id)).toEqual(['d-1', 'r-1', 'r-2', 'r-5']);

@@ -123,7 +123,7 @@ it('asks before the matrix turns off what others need, here and on a linked Mach
 
   // A bulk change is one question for all Machines; its Undo asks nothing.
   await user.click(screen.getByRole('button', { name: 'Actions for rule:style' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn off in all visible Harnesses' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Turn off' }));
   await user.click((await dialog('Turn off style?')).getByRole('button', { name: 'Turn off anyway' }));
   expect(await screen.findByText(/^Disabled style in/)).toBeTruthy();
   await user.click(toastButton('Undo'));
