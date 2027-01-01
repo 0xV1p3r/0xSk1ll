@@ -2,8 +2,8 @@
 //! links, backup or credentials (ADR 0015).
 //!
 //! The document is TOML: a `kind` and a `version`, then the Harness entries
-//! of `machine.toml`, the notification preference, the Assignment and the
-//! app's preferences. [`Document::of`] builds it from an allow-list, field
+//! of `machine.toml`, the notification preference, the Assignment, the
+//! Library's marks and the app's preferences. [`Document::of`] builds it from an allow-list, field
 //! by field, so something new in `machine.toml` stays out until it is let in
 //! here. [`Document::parse`] takes a file from anywhere: it is bounded, an
 //! unknown key is refused, and no name, id or path in it holds a control
@@ -20,11 +20,16 @@ use serde::{Deserialize, Serialize};
 use toml_edit::{Array, DocumentMut, InlineTable, Item, Table, value};
 
 use crate::assignment::ToggleKind;
+use crate::collections::{COLLECTIONS_FILE, CollectionChange};
 use crate::config_file::Snapshot;
 use crate::harness_change::left_part;
+use crate::library::Library;
 use crate::machine::{Harness, HarnessEntry, HarnessOrigin, MachineConfig, check_name, portable_path, real};
 use crate::sync::{self, Action, PlanOptions};
-use crate::{Assignment, Error, HarnessAssignment, HarnessChoice, IoExt, ItemId, ItemRef, Repo, Result, expand_tilde};
+use crate::{
+    Assignment, Collections, Error, HarnessAssignment, HarnessChoice, IoExt, ItemId, ItemRef, Repo, Result,
+    expand_tilde,
+};
 
 pub const KIND: &str = "sk1ll-machine-configuration";
 /// Bump it on any change an older sk1ll would misread. It refuses unknown
@@ -34,6 +39,8 @@ pub const VERSION: i64 = 1;
 pub const MAX_BYTES: usize = 4 * 1024 * 1024;
 /// The longest name, Item ID or path in one.
 const MAX_TEXT: usize = 4096;
+
+mod library;
 
 const HEADER: &str = "\
 # The configuration of a sk1ll Machine, made by `sk1ll config export` or the app.
@@ -52,8 +59,10 @@ pub struct Document {
     pub detected: BTreeSet<String>,
     pub notifications: Option<bool>,
     pub assignment: Option<Assignment>,
-    /// What the Assignment's items were called, for display only.
+    /// What the Assignment's items and collections were called, for display only.
     pub names: BTreeMap<ItemId, String>,
+    /// Favorites, pins and saved searches ([`crate::library`]).
+    pub library: Option<Library>,
     pub app: Option<AppPreferences>,
 }
 
@@ -97,6 +106,7 @@ struct Written {
     harnesses: BTreeMap<String, HarnessEntry>,
     notifications: Option<WrittenNotifications>,
     assignment: Option<WrittenAssignment>,
+    library: Option<library::Written>,
     app: Option<AppPreferences>,
 }
 
@@ -123,6 +133,8 @@ struct WrittenHarness {
     skills: Vec<WrittenToggle>,
     #[serde(default)]
     rules: Vec<WrittenToggle>,
+    #[serde(default)]
+    collections: Vec<WrittenToggle>,
 }
 
 #[derive(Deserialize)]
@@ -148,10 +160,12 @@ impl Document {
         config: &MachineConfig,
         assignment: &Assignment,
         items: &[(ItemRef, Option<ItemId>)],
+        collections: &Collections,
         app: Option<AppPreferences>,
     ) -> Self {
         let toggled: BTreeSet<&ItemId> =
             assignment.harnesses.values().flat_map(|h| h.skills.keys().chain(h.rules.keys())).collect();
+        let set: BTreeSet<&ItemId> = assignment.harnesses.values().flat_map(|h| h.collections.keys()).collect();
         Self {
             harnesses: config.harnesses.iter().map(|(name, entry)| (name.clone(), portable_entry(entry))).collect(),
             detected: config
@@ -164,12 +178,26 @@ impl Document {
             assignment: Some(assignment.clone()),
             names: items
                 .iter()
-                .filter_map(|(item, id)| Some((id.as_ref().filter(|id| toggled.contains(id))?, item)))
-                .filter(|(_, item)| check_text("name", item.name()).is_ok())
-                .map(|(id, item)| (id.clone(), item.name().to_string()))
+                .filter_map(|(item, id)| Some((id.as_ref().filter(|id| toggled.contains(id))?, item.name())))
+                .chain(collections.iter().filter(|c| set.contains(&c.id)).map(|c| (&c.id, c.name.as_str())))
+                .filter(|(_, name)| check_text("name", name).is_ok())
+                .map(|(id, name)| (id.clone(), name.to_string()))
                 .collect(),
+            library: None,
             app,
         }
+    }
+
+    /// This with the Library's marks, and the names of the marked `items`.
+    pub fn with_library(mut self, library: Library, items: &[(ItemRef, Option<ItemId>)]) -> Self {
+        let marked: BTreeSet<&ItemId> = library.marked().collect();
+        for (item, id) in items {
+            if let Some(id) = id.as_ref().filter(|id| marked.contains(id) && check_text("name", item.name()).is_ok()) {
+                self.names.insert(id.clone(), item.name().to_string());
+            }
+        }
+        self.library = Some(library);
+        self
     }
 
     /// The document's text. Fails if it couldn't be read back.
@@ -214,11 +242,11 @@ impl Document {
             table["new_harnesses_default"] = value(assignment.new_harnesses_default);
             let mut harnesses = implicit();
             for (name, h) in &assignment.harnesses {
-                let HarnessAssignment { new_skills_default, new_rules_default, skills, rules } = h;
+                let HarnessAssignment { new_skills_default, new_rules_default, skills, rules, collections } = h;
                 let mut table = Table::new();
                 table["new_skills_default"] = value(*new_skills_default);
                 table["new_rules_default"] = value(*new_rules_default);
-                for (key, toggles) in [("skills", skills), ("rules", rules)] {
+                for (key, toggles) in [("skills", skills), ("rules", rules), ("collections", collections)] {
                     if !toggles.is_empty() {
                         table[key] = value(self.toggles(toggles));
                     }
@@ -227,6 +255,9 @@ impl Document {
             }
             table["harnesses"] = Item::Table(harnesses);
             doc["assignment"] = Item::Table(table);
+        }
+        if let Some(library) = &self.library {
+            doc["library"] = Item::Table(library::table(library, &self.names));
         }
         if let Some(AppPreferences { theme, sidebar, editor, check_updates }) = &self.app {
             let mut table = Table::new();
@@ -300,7 +331,7 @@ impl Document {
             }
         }
         // From the text again, not the table: its errors name the line.
-        let Written { _kind, _version, detected, harnesses, notifications, assignment, app } =
+        let Written { _kind, _version, detected, harnesses, notifications, assignment, library, app } =
             toml::from_str(text).map_err(|e| invalid(&e))?;
         for name in detected.iter().chain(harnesses.keys()) {
             check_text("Harness name", name)?;
@@ -315,12 +346,14 @@ impl Document {
         }
         let mut names = BTreeMap::new();
         let assignment = assignment.map(|a| read_assignment(a, &mut names)).transpose()?;
+        let library = library.map(|l| l.read(&mut names)).transpose()?;
         Ok(Self {
             harnesses,
             detected: detected.into_iter().collect(),
             notifications: notifications.map(|n| n.enabled),
             assignment,
             names,
+            library,
             app,
         })
     }
@@ -347,9 +380,11 @@ fn read_assignment(written: WrittenAssignment, names: &mut BTreeMap<ItemId, Stri
     let mut out = Assignment { harnesses: BTreeMap::new(), new_harnesses_default: written.new_harnesses_default };
     for (name, h) in written.harnesses {
         check_text("Harness name", &name)?;
-        let WrittenHarness { new_skills_default, new_rules_default, skills, rules } = h;
-        let (skills, rules) = (toggles(&name, skills)?, toggles(&name, rules)?);
-        out.harnesses.insert(name, HarnessAssignment { new_skills_default, new_rules_default, skills, rules });
+        let WrittenHarness { new_skills_default, new_rules_default, skills, rules, collections } = h;
+        let (skills, rules, collections) =
+            (toggles(&name, skills)?, toggles(&name, rules)?, toggles(&name, collections)?);
+        let entry = HarnessAssignment { new_skills_default, new_rules_default, skills, rules, collections };
+        out.harnesses.insert(name, entry);
     }
     Ok(out)
 }
@@ -441,11 +476,14 @@ pub struct Parts {
     pub harnesses: bool,
     pub assignment: bool,
     pub notifications: bool,
+    /// The Library's marks, which the engine keeps apart from the rest
+    /// ([`Library::restored`]).
+    pub library: bool,
 }
 
 impl Default for Parts {
     fn default() -> Self {
-        Self { harnesses: true, assignment: true, notifications: true }
+        Self { harnesses: true, assignment: true, notifications: true, library: true }
     }
 }
 
@@ -525,13 +563,15 @@ pub struct HarnessAssignmentRestore {
     pub synced: bool,
     pub new_skills_default: Option<Switched>,
     pub new_rules_default: Option<Switched>,
+    /// The collections set here before or after, where that differs.
+    pub collections: Vec<CollectionChange>,
     /// Items of this repo that come on, and that go off.
     pub on: Vec<ItemRef>,
     pub off: Vec<ItemRef>,
 }
 
-/// A toggle's item that this repo doesn't have: the toggle is kept, and does
-/// nothing until the item is here.
+/// An item or collection that this repo doesn't have: its toggle is kept, and
+/// does nothing until it is here.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MissingItem {
     pub kind: ToggleKind,
@@ -693,6 +733,13 @@ pub fn plan(repo: &Repo, path: &Path, assignment: &Assignment, request: &Request
     }
     let sync = if blocked { Vec::new() } else { sync::plan(repo, &after, restored, PlanOptions::default())? };
 
+    // What a collection holds decides what its setting does.
+    let sets = |a: &Assignment| a.harnesses.values().any(|h| !h.collections.is_empty());
+    let collections = match sets(assignment) || sets(restored) {
+        true => crate::config_file::read_text(&repo.root().join(COLLECTIONS_FILE), false)?,
+        false => None,
+    };
+
     let next = next.filter(|next| next != assignment);
     let moved: Vec<String> = before
         .iter()
@@ -701,7 +748,9 @@ pub fn plan(repo: &Repo, path: &Path, assignment: &Assignment, request: &Request
         .map(|(name, _)| name.clone())
         .collect();
     let pause = if moved.is_empty() { None } else { Some(MachineConfig::with_off(&snapshot, &moved)?) };
-    if document.harnesses.is_empty() && document.assignment.is_none() && document.notifications.is_none() {
+    let no_settings =
+        document.harnesses.is_empty() && document.assignment.is_none() && document.notifications.is_none();
+    if no_settings && document.library.is_none() {
         problems.push("this configuration file holds nothing to restore".into());
     }
     let before_text = snapshot.text()?;
@@ -711,7 +760,7 @@ pub fn plan(repo: &Repo, path: &Path, assignment: &Assignment, request: &Request
             &before,
             &after,
             assignment,
-            context,
+            (context, collections),
             request,
             &placed,
             &sync,
@@ -897,6 +946,11 @@ fn compare(
     synced: &BTreeMap<String, Harness>,
 ) -> Result<AssignmentRestore> {
     let items = repo.item_ids()?;
+    let set = |a: &&Assignment| a.harnesses.values().any(|h| !h.collections.is_empty());
+    let collections = match [before, after].iter().any(set) {
+        true => Collections::load(repo.root())?,
+        false => Collections::default(),
+    };
     let names: BTreeSet<&String> = before.harnesses.keys().chain(after.harnesses.keys()).chain(synced.keys()).collect();
     let mut harnesses = Vec::new();
     for name in names {
@@ -906,14 +960,15 @@ fn compare(
             synced: synced.contains_key(name),
             new_skills_default: Switched::between(old.new_skills_default, new.new_skills_default),
             new_rules_default: Switched::between(old.new_rules_default, new.new_rules_default),
+            collections: collections.changes(old, new),
             on: Vec::new(),
             off: Vec::new(),
         };
         for (item, id) in &items {
             let Some(id) = id else { continue };
             let enabled = |h: &HarnessAssignment| match item {
-                ItemRef::Rule(_) => h.rule_enabled(id),
-                _ => h.skill_enabled(id),
+                ItemRef::Rule(_) => h.rule_enabled(Some(id), &collections),
+                _ => h.skill_enabled(Some(id), &collections),
             };
             match (enabled(old), enabled(new)) {
                 (false, true) => row.on.push(item.clone()),
@@ -923,6 +978,7 @@ fn compare(
         }
         if row.new_skills_default.is_some()
             || row.new_rules_default.is_some()
+            || !row.collections.is_empty()
             || !row.on.is_empty()
             || !row.off.is_empty()
         {
@@ -935,6 +991,7 @@ fn compare(
             let kind = if matches!(item, ItemRef::Rule(_)) { ToggleKind::Rule } else { ToggleKind::Skill };
             Some((kind, id.as_ref()?))
         })
+        .chain(collections.iter().map(|c| (ToggleKind::Collection, &c.id)))
         .collect();
     let missing: BTreeSet<MissingItem> = document
         .assignment
@@ -942,7 +999,8 @@ fn compare(
         .flat_map(|a| a.harnesses.values())
         .flat_map(|h| {
             let skills = h.skills.keys().map(|id| (ToggleKind::Skill, id));
-            skills.chain(h.rules.keys().map(|id| (ToggleKind::Rule, id)))
+            let rules = h.rules.keys().map(|id| (ToggleKind::Rule, id));
+            skills.chain(rules).chain(h.collections.keys().map(|id| (ToggleKind::Collection, id)))
         })
         .filter(|toggle| !known.contains(toggle))
         .map(|(kind, id)| MissingItem { kind, id: id.clone(), name: document.names.get(id).cloned() })

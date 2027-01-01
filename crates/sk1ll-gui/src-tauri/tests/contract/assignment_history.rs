@@ -12,7 +12,8 @@ fn change() -> AssignmentChangeView {
             AssignedItem { id: id("01J0DEPLOY"), item: Some(item("skill:deploy")) },
             AssignedItem { id: id("01J0GONE"), item: None },
         ],
-        values: 2,
+        collections: vec![ChangedCollection { id: id("01J0RELEASE"), name: Some("Release work".into()) }],
+        values: 3,
         complete: true,
     }
 }
@@ -26,6 +27,12 @@ fn comparison() -> AssignmentComparison {
         own_after: true,
         new_skills_default: default,
         new_rules_default: None,
+        collections: vec![CollectionChange {
+            id: id("01J0RELEASE"),
+            name: Some("Release work".into()),
+            before: None,
+            after: Some(true),
+        }],
         items: vec![ItemToggleChange {
             item: AssignedItem { id: id("01J0DEPLOY"), item: Some(item("skill:deploy")) },
             kind: ToggleKind::Skill,
@@ -97,6 +104,7 @@ pub fn golden() -> Value {
                 harness: "claude".into(),
                 kind: ToggleKind::Skill,
                 item: AssignedItem { id: id("01J0DEPLOY"), item: None },
+                collection: Some("Release work".into()),
                 before: None,
                 now: Some(true),
                 included: false,

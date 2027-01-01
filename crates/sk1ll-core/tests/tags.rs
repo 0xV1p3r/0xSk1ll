@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Scratch, commit_all, write};
-use sk1ll_core::tags::{EditTags, TAGS_FILE, edit};
+use sk1ll_core::tags::{EditTags, TAGS_FILE, edit, edit_many};
 use sk1ll_core::{Assignment, Error, ItemRef, Repo, content};
 use std::{collections::BTreeMap, fs};
 
@@ -124,4 +124,30 @@ fn an_item_id_spelled_twice_is_refused_rather_than_edited_in_one_place() {
     let error = edit(&repo, &change(skill("pdf"), &["fresh"], &[])).unwrap_err();
     assert!(error.to_string().contains("\"pdf-id\" is there twice"), "{error}");
     assert_eq!(fs::read_to_string(repo.root().join(TAGS_FILE)).unwrap(), text);
+}
+
+#[test]
+fn several_items_are_tagged_in_one_write_or_not_at_all() {
+    let tmp = Scratch::new();
+    let repo = tmp.init();
+    for name in ["pdf", "web", "full"] {
+        repo.create_item("skill", name, "").unwrap();
+    }
+    let twenty: Vec<String> = (0..20).map(|i| format!("t{i:02}")).collect();
+    edit_many(&repo, &[skill("full")], &twenty, &[]).unwrap();
+    edit(&repo, &change(skill("web"), &["old"], &[])).unwrap();
+    let path = repo.root().join(TAGS_FILE);
+    let before = common::read(&path);
+
+    let docs = ["Docs".to_string()];
+    for (other, why) in [("full", "`skill:full` would have 21"), ("gone", "no Skill or Rule `skill:gone`")] {
+        let error = edit_many(&repo, &[skill("pdf"), skill(other)], &docs, &[]).unwrap_err().to_string();
+        assert!(error.contains(why), "{error}");
+        assert_eq!(common::read(&path), before, "{other}");
+    }
+    let done = edit_many(&repo, &[skill("web"), skill("pdf"), skill("web")], &docs, &["OLD".into()]).unwrap();
+    let tags: Vec<_> = done.iter().map(|d| (d.item.name(), d.tags.join(","))).collect();
+    let docs = || "docs".to_string();
+    assert_eq!(tags, [("web", docs()), ("pdf", docs()), ("web", docs())]);
+    assert_eq!(shown(&repo, "web"), ["docs"]);
 }

@@ -17,7 +17,7 @@ const LINE_CHARS: usize = 160;
 const MAX_QUERY_CHARS: usize = 200;
 /// How much text one search reads, so a keystroke in the Library never
 /// starts an unbounded read.
-const MAX_READ: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_READ: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SearchQuery {
@@ -315,7 +315,7 @@ fn lines(text: &str, words: &[String], path: &str, matches: &mut Matches) {
 }
 
 /// At most [`LINE_CHARS`] of `line`, around its first match.
-fn shorten(line: &str, lower: &str, words: &[String]) -> String {
+pub(crate) fn shorten(line: &str, lower: &str, words: &[String]) -> String {
     let indent = line.len() - line.trim_start().len();
     let trimmed = line.trim();
     let length = trimmed.chars().count();

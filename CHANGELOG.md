@@ -9,6 +9,32 @@ break compatibility.
 
 ### Added
 
+- **Collections.** Group Skills, Imports and Rules under a name, and turn the
+  group on or off in a Harness as one, here or on a linked Machine. An item added
+  later follows it, and an item's own toggle still wins. The groups are shared with
+  linked Machines in `collections.toml`; where one is on stays on each Machine. Use
+  the new **Collections** screen, which says what each choice turns on or off before
+  you make it, or `sk1ll collection`. The Assignment matrix, its history and
+  **Where it's used** show when a collection decides. See
+  [Collections](docs/configuration.md#collections).
+- **Library.** Mark favorites, pin items to the top and save searches, in the app or
+  with `sk1ll favorite`, `sk1ll pin` and `sk1ll searches`. They stay on this
+  Machine, and an item keeps its marks through a rename.
+- The Library and `sk1ll list` sort by when an item last changed, and filter by
+  favorites, pins, collection, recent changes, errors, and where an item is on
+  this Machine: on nowhere, on but not placed, or unknown.
+- Select several items in the Library to edit their tags or collection in one
+  change. `sk1ll tag --also` does it for tags.
+- **Requirements and recommendations.** Declare what a Skill, Import or Rule needs,
+  under **Relations** in a Library item or with `sk1ll requires` and
+  `sk1ll recommends`. **Relations** and `sk1ll relations` show what an item needs,
+  what needs it, where that isn't met, and which other items its text mentions.
+  The app and the commands ask before a change takes away something another item
+  requires; scripts need `--yes`. `sk1ll lint` reports requirements that are
+  missing or go in a circle. See [Relations](docs/gui.md#relations).
+- **Add Import**, `sk1ll add` and `sk1ll update` list the skills an Import
+  mentions. Nothing is imported unless you choose it: in the app, or with
+  `sk1ll add --with <name,...>`. `--require` also declares them as required.
 - Item history. **History** in a Library item and `sk1ll history` list the
   commits that changed a Skill, Import or Rule, across renames, and compare any
   two of them or one with the Draft. **Restore into Draft** brings an old version
@@ -23,8 +49,8 @@ break compatibility.
   restore an earlier Assignment, and keep Assignments under names. It is in
   **History** on the Assignment screen and in `sk1ll assignments`. The history
   starts with the first run after the upgrade.
-- Export this Machine's Harnesses, Assignment, notification setting and app
-  preferences to a file, and restore it here or on another Machine, in Settings or
+- Export this Machine's Harnesses, Assignment, notification setting, favorites,
+  pins, saved searches and app preferences to a file, and restore it here or on another Machine, in Settings or
   with `sk1ll config export` and `sk1ll config restore`. You see every change, and
   can map paths, before anything is applied. See
   [Export and restore](docs/configuration.md#export-and-restore).

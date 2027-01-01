@@ -17,7 +17,7 @@ export function launch(scenario = 'linked', { hash = '', setup, ...options }: La
 }
 
 // The Daemon's change notification, as the Tauri bridge forwards it.
-export const notify = (event: 'status' | 'draft' | 'peers' | 'assignment' | 'imports' | 'daemon-connection', payload?: unknown) =>
+export const notify = (event: 'status' | 'draft' | 'peers' | 'assignment' | 'imports' | 'library' | 'daemon-connection', payload?: unknown) =>
   act(() => emit(event, payload));
 export const heading = (name: string) => screen.findByRole('heading', { name, level: 1 });
 export const nav = () => within(screen.getByRole('navigation', { name: 'Main navigation' }));

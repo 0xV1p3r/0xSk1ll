@@ -2,7 +2,7 @@
 //! through.
 
 use sk1ll_core::assignment::{Applied, ExistingItems, InvalidToggle, Materialized, Toggle, ToggleKind};
-use sk1ll_core::{Assignment, HarnessAssignment, ItemId};
+use sk1ll_core::{Assignment, Collections, HarnessAssignment, ItemId};
 
 use ToggleKind::{NewRulesDefault, NewSkillsDefault, Rule, Skill};
 
@@ -36,8 +36,8 @@ fn a_harness_without_an_entry_has_the_new_harnesses_default() {
         assert_eq!(a.value("new", NewSkillsDefault, None), Some(enabled), "{name}");
         assert_eq!(a.value("new", NewRulesDefault, None), Some(enabled), "{name}");
         assert_eq!(a.value("new", Skill, Some(&id("a"))), None, "{name}: no explicit toggle");
-        assert_eq!(a.skill_enabled("new", &id("a")), enabled, "{name}");
-        assert_eq!(a.rule_enabled("new", &id("r")), enabled, "{name}");
+        assert_eq!(a.skill_enabled("new", Some(&id("a")), &Collections::default()), enabled, "{name}");
+        assert_eq!(a.rule_enabled("new", Some(&id("r")), &Collections::default()), enabled, "{name}");
     }
 }
 
@@ -202,8 +202,8 @@ fn setting_the_earlier_value_again_undoes_a_change() {
         toggle("other", Skill, Some(&a), Some(true)),
     ];
     let effective = |x: &Assignment, harness: &str| {
-        let skills = [&a, &b].map(|id| x.skill_enabled(harness, id));
-        (skills, x.rule_enabled(harness, &r))
+        let skills = [&a, &b].map(|id| x.skill_enabled(harness, Some(id), &Collections::default()));
+        (skills, x.rule_enabled(harness, Some(&r), &Collections::default()))
     };
     for (which, original) in both() {
         for change in changes {
@@ -245,9 +245,13 @@ fn a_change_of_the_wrong_shape_is_refused() {
         (
             toggle("h", Skill, None, Some(true)),
             InvalidToggle::MissingItemId,
-            "skill and rule toggles need an `item_id`",
+            "skill, rule and collection toggles need an `item_id`",
         ),
-        (toggle("h", Rule, None, None), InvalidToggle::MissingItemId, "skill and rule toggles need an `item_id`"),
+        (
+            toggle("h", Rule, None, None),
+            InvalidToggle::MissingItemId,
+            "skill, rule and collection toggles need an `item_id`",
+        ),
         (
             toggle("h", NewSkillsDefault, Some(&x), Some(true)),
             InvalidToggle::UnexpectedItemId,

@@ -10,6 +10,7 @@ use walkdir::WalkDir;
 #[cfg(unix)]
 pub(crate) mod pinned;
 
+use crate::collections::Collections;
 use crate::git::Git;
 use crate::sync::unmanaged::{self, Variant};
 use crate::{Assignment, Change, Error, Harness, IoExt, ItemId, ItemRef, Origin, Repo, Result};
@@ -152,6 +153,8 @@ pub fn list(
     // A file that doesn't parse costs only the tags; editing them and
     // `sk1ll lint` say what is wrong with it.
     let tags = crate::tags::load(repo.root()).unwrap_or_default();
+    // Nor does this one hide the Library; sync is what it stops.
+    let collections = Collections::for_assignment(repo.root(), assignment).unwrap_or_default();
     let mut head_ids = None;
     let mut entries = BTreeMap::new();
     let mut insert = |name: String, item: ItemRef, id, kind, path: PathBuf, description| {
@@ -245,19 +248,13 @@ pub fn list(
         entry.tags = entry.id.as_ref().and_then(|id| tags.get(id)).cloned().unwrap_or_default();
         entry.enabled_harnesses = harnesses
             .iter()
-            // An item without an Item ID yet has no toggle: the default applies.
-            .filter(|(h, config)| match (&entry.item, &entry.id) {
-                (Some(ItemRef::Skill(_)), id) => {
-                    config.skills_dir().is_some()
-                        && id
-                            .as_ref()
-                            .map_or(assignment.harness(h).new_skills_default, |id| assignment.skill_enabled(h, id))
+            .filter(|(h, config)| match &entry.item {
+                Some(ItemRef::Skill(_)) => {
+                    config.skills_dir().is_some() && assignment.skill_enabled(h, entry.id.as_ref(), &collections)
                 }
-                (Some(ItemRef::Rule(n)), id) => {
+                Some(ItemRef::Rule(n)) => {
                     config.instructions_file().is_some()
-                        && id
-                            .as_ref()
-                            .map_or(assignment.harness(h).new_rules_default, |id| assignment.rule_enabled(h, id))
+                        && assignment.rule_enabled(h, entry.id.as_ref(), &collections)
                         && rules.iter().find(|f| f.name == *n).is_none_or(|f| f.applies_to(h, config.kind.as_deref()))
                 }
                 _ => false,

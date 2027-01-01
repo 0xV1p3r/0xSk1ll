@@ -42,6 +42,11 @@ fn a_machine_report_has_golden_json() {
             ],
             unpushed: vec![ItemRef::Skill("wip".into())],
             items: vec![ReportedItem { placed_in: None, item: ItemRef::Skill("pdf".into()), id: id("01J0") }],
+            collections: Some(vec![ReportedCollection {
+                id: id("01JC"),
+                name: "Docs".into(),
+                items: vec![id("01J0")],
+            }]),
             inventory_complete: true,
             inventory_error: Some("bad Rule ID".into()),
             conflicts: vec![ConflictRef { item: ItemRef::Rule("git".into()), harness: "codex".into() }],
@@ -59,6 +64,7 @@ fn a_machine_report_has_golden_json() {
         json!({
             "baseline": "abc", "drafts": ["skill:pdf", "rule:git", "manifest", "other:README.md"],
             "unpushed": ["skill:wip"], "items": [{"item": "skill:pdf", "id": "01J0"}],
+            "collections": [{"id": "01JC", "name": "Docs", "items": ["01J0"]}],
             "inventory_complete": true, "inventory_error": "bad Rule ID",
             "conflicts": [{"item": "rule:git", "harness": "codex"}],
             "harnesses": [{"name": "claude_2", "kind": "claude"}, {"name": "agents", "kind": null}],
@@ -87,6 +93,7 @@ fn every_enum_variant_has_its_wire_name() {
     for (kind, name, has_item) in [
         (ToggleKind::Skill, "skill", true),
         (ToggleKind::Rule, "rule", true),
+        (ToggleKind::Collection, "collection", true),
         (ToggleKind::NewSkillsDefault, "new_skills_default", false),
         (ToggleKind::NewRulesDefault, "new_rules_default", false),
     ] {

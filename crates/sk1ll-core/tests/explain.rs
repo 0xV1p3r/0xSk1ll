@@ -67,6 +67,7 @@ impl World {
         };
         let state = State {
             assignment: &self.assignment,
+            collections: sk1ll_core::Collections::load(repo.root()).unwrap(),
             repo: Some(&repo),
             pull: &Pull::UpToDate,
             stopped: None,

@@ -1,5 +1,6 @@
 use super::*;
 
+use sk1ll_core::collections::Collections;
 use sk1ll_core::explain::{Issue, Machine, Pull, Subject, Target, Unsent};
 use sk1ll_core::git::plumbing;
 use sk1ll_core::sync::{self, unmanaged};
@@ -70,6 +71,8 @@ impl Daemon {
         let unsent = if shared { self.unsent(&lifecycle, &subject, standing.backup.is_some())? } else { None };
         let machine = Machine {
             assignment: &assignment,
+            // If it can't be read, no plan can be made either, which says so.
+            collections: Collections::for_assignment(root, &assignment).unwrap_or_default(),
             repo: repo.as_ref().ok(),
             pull: &pull,
             stopped,
@@ -111,7 +114,7 @@ impl Daemon {
     }
 }
 
-fn unknown_item(repo: Option<&Repo>, config: &MachineConfig, input: &str) -> Error {
+pub(super) fn unknown_item(repo: Option<&Repo>, config: &MachineConfig, input: &str) -> Error {
     let name = input.strip_prefix("skill:").unwrap_or(input);
     let found = repo.and_then(|repo| unmanaged::discover(repo, &config.harnesses()).ok()).unwrap_or_default();
     let location = found

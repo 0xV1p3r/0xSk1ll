@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, ChevronRight } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -26,20 +26,28 @@ function originOf({ origin, previous }: T.AssignmentChange): string {
   return origin.by === 'undo' ? `Undo of revision ${origin.revision}` : originLabels[origin.by];
 }
 const itemName = ({ id, item }: T.AssignedItem) => item ? splitItem(item).name : id;
+// The repo's collections as they are now: their names, and which items may follow one.
+const Collections = createContext<T.CollectionView[]>([]);
+const follows = (collections: T.CollectionView[], id: string) => collections.some(({ items }) => items.some(item => item.id === id));
 function summary(change: T.AssignmentChange): string {
   if (change.renamed) return `${change.renamed.from} renamed to ${change.renamed.to}`;
   if (change.previous === null) return 'The Assignment as it was then';
   if (!change.complete) return 'What changed could not be read';
-  const what = change.items.length ? change.items.map(itemName).join(', ') : change.values ? 'Defaults' : 'Settings';
+  const names = [...change.collections.map(c => c.name ?? c.id), ...change.items.map(itemName)];
+  const what = names.length ? names.join(', ') : change.values ? 'Defaults' : 'Settings';
   return change.harnesses.length ? `${what} in ${change.harnesses.join(', ')}` : 'Default for new Harnesses';
 }
 const onOff = (on: boolean) => on ? 'On' : 'Off';
-const shown = (value: boolean | null, on: boolean) => value === null ? `Default (${onOff(on).toLowerCase()})` : onOff(value);
+const setting = (value: boolean | null) => value === null ? 'Not set' : onOff(value);
+const shown = (value: boolean | null, on: boolean, unset = 'Default') => value === null ? `${unset} (${onOff(on).toLowerCase()})` : onOff(value);
 const Arrow = () => <>{' '}<span aria-hidden>→</span><span className="sr-only">to</span>{' '}</>;
 
 /** What differs between two Assignments, a table for each Harness. */
 function Comparison({ comparison, empty }: { comparison: T.AssignmentComparison; empty: string }) {
   const { harnesses, new_harnesses_default: fallback, renamed } = comparison;
+  const collections = useContext(Collections);
+  // Whether it follows a collection or the default isn't said, so an item that is in one is only "not set".
+  const unset = (item: T.ItemToggleChange) => follows(collections, item.id) ? 'Not set' : undefined;
   if (!harnesses.length && !fallback) return <p className="text-muted-foreground">{empty}</p>;
   const defaultRow = (label: string, change: T.DefaultChange | null) => change && <TableRow><TableCell className="whitespace-normal">{label}</TableCell>
     <TableCell>{onOff(change.before)}<Arrow />{onOff(change.after)}</TableCell><TableCell /></TableRow>;
@@ -50,13 +58,17 @@ function Comparison({ comparison, empty }: { comparison: T.AssignmentComparison;
       <h3 className="mb-1 flex flex-wrap items-center gap-2 text-sm font-medium [overflow-wrap:anywhere]">{h.harness}{!h.here && <Badge variant="secondary">Not in use here now</Badge>}</h3>
       {h.own_before && !h.own_after && <p className="mb-1 text-xs text-muted-foreground">It loses its own settings and uses the default for new Harnesses.</p>}
       {!h.own_before && h.own_after && <p className="mb-1 text-xs text-muted-foreground">It gets settings of its own.</p>}
-      {(h.items.length > 0 || h.new_skills_default || h.new_rules_default) && <div className="overflow-hidden rounded-md border"><Table aria-label={`Changes in ${h.harness}`}>
+      {(h.items.length > 0 || h.collections.length > 0 || h.new_skills_default || h.new_rules_default) && <div className="overflow-hidden rounded-md border"><Table aria-label={`Changes in ${h.harness}`}>
         <TableHeader><TableRow><TableHead>Item</TableHead><TableHead>Setting</TableHead><TableHead>Effect</TableHead></TableRow></TableHeader>
         <TableBody>
           {defaultRow('Default for new Skills', h.new_skills_default)}{defaultRow('Default for new Rules', h.new_rules_default)}
+          {h.collections.map(collection => <TableRow key={collection.id}>
+            <TableCell className="whitespace-normal [overflow-wrap:anywhere]">{collection.name ?? collection.id} <KindBadge kind="collection" />{!collection.name && <> <Badge variant="outline">Deleted</Badge></>}</TableCell>
+            <TableCell>{setting(collection.before)}<Arrow />{setting(collection.after)}</TableCell>
+            <TableCell className="whitespace-normal text-muted-foreground">{collection.after === null ? "Members don't follow it any more" : 'Members follow it'}</TableCell></TableRow>)}
           {h.items.map(item => <TableRow key={`${item.kind}:${item.id}`}>
             <TableCell className="whitespace-normal [overflow-wrap:anywhere]">{itemName(item)} <KindBadge kind={item.kind} />{!item.item && <> <Badge variant="outline">Not in the Library</Badge></>}</TableCell>
-            <TableCell>{shown(item.before, item.on_before)}<Arrow />{shown(item.after, item.on_after)}</TableCell>
+            <TableCell>{shown(item.before, item.on_before, unset(item))}<Arrow />{shown(item.after, item.on_after, unset(item))}</TableCell>
             <TableCell>{item.on_before === item.on_after ? <span className="text-muted-foreground">Stays {onOff(item.on_after).toLowerCase()}</span>
               : <Badge variant={item.on_after ? 'success' : 'warning'}>Turns {onOff(item.on_after).toLowerCase()}</Badge>}</TableCell>
           </TableRow>)}
@@ -185,6 +197,7 @@ const toggleKey = ({ harness, kind, id }: T.AssignmentToggle) => JSON.stringify(
 /** Shows what an undo or a restore would do, and does exactly that. */
 function Restore({ target, revision, back, done, busy }: { target: T.RestoreTarget; revision: number | string; back: () => void; done: () => void; busy: (busy: boolean) => void }) {
   const undo = target.what === 'undo';
+  const collections = useContext(Collections);
   const [include, setInclude] = useState<T.AssignmentToggle[]>([]);
   const load = useCallback(() => api.previewAssignmentRestore({ target, include }), [target, include]);
   const { data, error, loading, refresh } = useResource(load, revision);
@@ -202,10 +215,14 @@ function Restore({ target, revision, back, done, busy }: { target: T.RestoreTarg
       <Comparison comparison={data.changes} empty={undo ? 'Nothing to undo: these settings are back already.' : 'Nothing to restore: the Assignment is the same now.'} />
       {data.changed_since.length > 0 && <fieldset className="flex flex-col gap-2 rounded-lg border p-3"><legend className="px-1 font-medium">Changed since</legend>
         <p className="text-muted-foreground">These were changed again later and stay as they are. Select those to undo too.</p>
-        {data.changed_since.map(since => { const key = toggleKey(since); return <label key={key} className="flex items-start gap-2 [overflow-wrap:anywhere]">
+        {data.changed_since.map(since => {
+          const key = toggleKey(since), collection = since.kind === 'collection';
+          const name = collection ? `the collection ${since.collection ?? since.id}` : itemName(since);
+          const unset = collection || follows(collections, since.id) ? ['not set', 'not set'] : ['uses the default', 'used the default'];
+          return <label key={key} className="flex items-start gap-2 [overflow-wrap:anywhere]">
           <Checkbox checked={include.some(toggle => toggleKey(toggle) === key)} disabled={pending}
             onCheckedChange={checked => setInclude(old => checked ? [...old, { harness: since.harness, kind: since.kind, id: since.id }] : old.filter(toggle => toggleKey(toggle) !== key))} />
-          <span>{itemName(since)} in {since.harness}: {since.now === null ? 'uses the default' : onOff(since.now).toLowerCase()} now, {since.before === null ? 'used the default' : onOff(since.before).toLowerCase()} before</span></label>; })}
+          <span>{name} in {since.harness}: {since.now === null ? unset[0] : onOff(since.now).toLowerCase()} now, {since.before === null ? unset[1] : onOff(since.before).toLowerCase()} before</span></label>; })}
       </fieldset>}
       {data.missing_harnesses.length > 0 && <Notice title="Not in use here now">{names(data.missing_harnesses)}: the settings are saved, and apply once sk1ll uses the Harness again.</Notice>}
       {data.new_harnesses.length > 0 && <Notice title="Not part of it">{names(data.new_harnesses)} had no settings of its own then, so it uses the default for new Harnesses.</Notice>}
@@ -236,6 +253,7 @@ export function AssignmentHistory({ revision, linked, changed, close }: { revisi
   const [own, setOwn] = useState(0);
   const read = `${revision}/${own}`;
   const snapshots = useResource(api.namedAssignments, read);
+  const collections = useResource(api.collections, read);
   const saved = () => setOwn(n => n + 1);
   const title = useRef<HTMLHeadingElement>(null);
   const step = useRef(target);
@@ -249,12 +267,12 @@ export function AssignmentHistory({ revision, linked, changed, close }: { revisi
     return { title: 'Assignment history', description: `What changed the Skills and Rules this Machine's Harnesses get.${linked ? " A linked Machine keeps its own history: undo changes to its Assignment there." : ''}` };
   };
   const words = describe();
-  return <Dialog {...exit} onOpenChange={open => { if (!open && !busy) leave(); }}>
+  return <Collections value={collections.data?.collections ?? []}><Dialog {...exit} onOpenChange={open => { if (!open && !busy) leave(); }}>
     <DialogContent busy={busy} className="sm:max-w-2xl">
       <DialogHeader><DialogTitle ref={title} tabIndex={-1} className="pr-8 leading-snug outline-none [overflow-wrap:anywhere]">{words.title}</DialogTitle><DialogDescription>{words.description}</DialogDescription></DialogHeader>
       {target ? <Restore key={JSON.stringify(target)} target={target} revision={read} busy={setBusy} back={() => setTarget(undefined)} done={() => { setTarget(undefined); setTab('changes'); saved(); changed(); }} />
         : <><Segmented label="Show" value={tab} onChange={setTab} className="justify-self-start" options={[{ value: 'changes', label: 'Changes' }, { value: 'snapshots', label: 'Snapshots', count: snapshots.data?.length }]} />
           {tab === 'changes' ? <Changes revision={read} restore={setTarget} onSaved={saved} /> : <Snapshots snapshots={snapshots} revision={read} restore={setTarget} changed={saved} />}</>}
     </DialogContent>
-  </Dialog>;
+  </Dialog></Collections>;
 }

@@ -36,12 +36,12 @@ fn a_change_is_listed_shown_undone_and_brought_back() {
     assert!(lines[1].ends_with("the history starts"), "{history}");
     let revision = lines[0].split_whitespace().next().unwrap();
     let shown = ok(&m, &["assignments", "show", revision]);
-    assert!(shown.contains("skill:pdf: following the default -> off (is then off)"), "{shown}");
+    assert!(shown.contains("skill:pdf: not set -> off (is then off)"), "{shown}");
     assert!(ok(&m, &["assignments", "history", "--origin", "hand-edit"]).contains("no such change"));
 
     let undo = ["assignments", "undo"];
     let dry = ok(&m, &["assignments", "undo", "--dry-run"]);
-    assert!(dry.contains("off -> following the default (is then on)") && dry.contains("+ h"), "{dry}");
+    assert!(dry.contains("off -> not set (is then on)") && dry.contains("+ h"), "{dry}");
     let json: serde_json::Value =
         serde_json::from_str(&ok(&m, &["assignments", "undo", "--dry-run", "--json"])).unwrap();
     assert_eq!(json["changes"]["harnesses"][0]["harness"], "h");

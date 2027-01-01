@@ -1,0 +1,230 @@
+{
+  "edit_relations": {
+    "item": "skill:deploy",
+    "remove": [
+      "rule:style"
+    ],
+    "set": [
+      {
+        "kind": "requires",
+        "source": "github:owner/repo",
+        "target": "skill:grilling"
+      }
+    ]
+  },
+  "impact": {
+    "harnesses": [
+      {
+        "harness": "claude",
+        "off": [
+          "skill:grilling"
+        ],
+        "on": [
+          "rule:style"
+        ],
+        "unmet": [
+          {
+            "item": "skill:deploy",
+            "needs": "skill:grilling",
+            "via": [
+              "skill:review"
+            ],
+            "why": "off"
+          }
+        ]
+      }
+    ],
+    "problem": "the collections of laptop are not known",
+    "required_by": [
+      "skill:deploy"
+    ]
+  },
+  "item_relations": {
+    "collections": [
+      {
+        "id": "01J0RELEASE",
+        "name": "Release work"
+      }
+    ],
+    "cycles": [
+      [
+        "skill:deploy",
+        "skill:review"
+      ]
+    ],
+    "deletion": {
+      "collections": [
+        {
+          "id": "01J0RELEASE",
+          "name": "Release work"
+        }
+      ],
+      "harnesses": [
+        "claude"
+      ],
+      "recommended_by": [
+        "skill:notes"
+      ],
+      "referred_by": [
+        "rule:style"
+      ],
+      "required_by": [
+        "skill:review"
+      ]
+    },
+    "harnesses": [
+      {
+        "enabled": true,
+        "harness": "claude",
+        "unmet": [
+          {
+            "needs": "skill:grilling",
+            "via": [
+              "skill:review"
+            ],
+            "why": "missing"
+          }
+        ]
+      }
+    ],
+    "id": "01J0DEPLOY",
+    "incoming": [
+      {
+        "evidence": [
+          {
+            "line": 12,
+            "path": "SKILL.md",
+            "text": "Run the `/grilling` skill first."
+          }
+        ],
+        "id": "01J0STYLE",
+        "item": "rule:style",
+        "kind": "refers"
+      }
+    ],
+    "item": "skill:deploy",
+    "outgoing": [
+      {
+        "evidence": [
+          {
+            "line": 12,
+            "path": "SKILL.md",
+            "text": "Run the `/grilling` skill first."
+          }
+        ],
+        "id": "01J0GRILL",
+        "kind": "requires",
+        "present": false,
+        "source": "github:owner/repo",
+        "target": "skill:grilling"
+      }
+    ],
+    "problem": "relations.toml does not parse"
+  },
+  "link_kind": {
+    "recommends": "recommends",
+    "refers": "refers",
+    "requires": "requires"
+  },
+  "planned_change": {
+    "assignment": {
+      "changes": {
+        "changes": []
+      },
+      "do": "assignment",
+      "machine": "peer-laptop"
+    },
+    "delete_collection": {
+      "do": "delete_collection",
+      "id": "01J0RELEASE"
+    },
+    "delete_item": {
+      "do": "delete_item",
+      "item": "skill:deploy"
+    },
+    "edit_collection": {
+      "do": "edit_collection",
+      "edit": {
+        "add": [
+          "rule:style"
+        ],
+        "description": "",
+        "id": "01J0RELEASE",
+        "name": "Releases",
+        "remove": [
+          "skill:deploy"
+        ],
+        "remove_ids": [
+          "01J0GONE"
+        ]
+      }
+    },
+    "harness": {
+      "do": "harness",
+      "enabled": false,
+      "harness": "claude"
+    }
+  },
+  "related_imports": {
+    "related": [
+      {
+        "description": "Grill a plan.",
+        "evidence": [
+          {
+            "line": 12,
+            "path": "SKILL.md",
+            "text": "Run the `/grilling` skill first."
+          }
+        ],
+        "installed": "skill:grilling",
+        "mentioned_by": [
+          "review"
+        ],
+        "name": "grilling",
+        "path": "skills/grilling"
+      }
+    ]
+  },
+  "related_imports_request": {
+    "commit": "9f3c2a17d4e1",
+    "git_ref": "HEAD",
+    "paths": [
+      "skills/review"
+    ],
+    "source": "github:owner/repo"
+  },
+  "relation_kind": {
+    "recommends": "recommends",
+    "requires": "requires"
+  },
+  "relations_view": {
+    "cycles": [
+      [
+        "skill:deploy",
+        "skill:review"
+      ]
+    ],
+    "items": [
+      {
+        "id": "01J0DEPLOY",
+        "item": "skill:deploy",
+        "missing": [
+          "skill:grilling"
+        ],
+        "requires": [
+          "skill:grilling"
+        ],
+        "suggestions": 2,
+        "unmet_in": [
+          "claude"
+        ]
+      }
+    ],
+    "problem": "relations.toml does not parse"
+  },
+  "unmet_why": {
+    "missing": "missing",
+    "not_applicable": "not_applicable",
+    "off": "off"
+  }
+}

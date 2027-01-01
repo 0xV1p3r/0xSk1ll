@@ -332,3 +332,67 @@ it('warns when a saved Assignment was not placed', async () => {
   expect(await screen.findByText('Saved, but not placed')).toBeTruthy();
   expect(screen.getByText('workstation: claude: permission denied')).toBeTruthy();
 });
+
+// In workstation / claude, Release work is on and Writing off; in codex, Review is on and Writing off.
+it.each([
+  ['skill:release-notes', 'claude', 'follows a collection', true, 'On because the collection Release work is on here. Writing is off, but one that is on is enough.'],
+  ['rule:style', 'codex', 'follows a collection', true, 'On because the collection Review is on here. Writing is off, but one that is on is enough.'],
+  ['skill:deploy', 'claude', 'set here', false, 'This overrules the collection Release work, which is on here.'],
+  ['rule:style', 'claude', 'set here', true, 'This overrules the collection Writing, which is off here.'],
+  ['skill:code-review', 'claude', 'uses default', true, null],
+])('shows %s in %s as what decides it: %s', async (item, harness, state, on, description) => {
+  launch('collections', { hash: '#/assignment' });
+  const box = await screen.findByRole('checkbox', { name: `${item} in workstation / ${harness}, ${state}` });
+  expect(checked(box)).toBe(on);
+  expect(box.getAttribute('aria-description')).toBe(description);
+});
+
+it('lets a toggle overrule a collection and go back to it, and a changed default leaves its members alone', async () => {
+  const { daemon, user } = launch('collections', { hash: '#/assignment' });
+  const column = 'workstation / claude', box = (state: string) => screen.findByRole('checkbox', { name: `skill:release-notes in ${column}, ${state}` });
+  await user.click(await box('follows a collection'));
+  expect(checked(await box('set here'))).toBe(false);
+  await user.click(screen.getByRole('button', { name: `Follow the collection again for skill:release-notes in ${column}` }));
+  expect(checked(await box('follows a collection'))).toBe(true);
+  await waitFor(() => expect(savingAssignments()).toBe(false));
+
+  await user.click(screen.getByRole('switch', { name: `Default for new skills in ${column}` }));
+  expect(await screen.findByText('1 existing Skill kept its value, now set here. 2 follow a collection and stay as they are.')).toBeTruthy();
+  expect(daemon.assignments.here.harnesses.claude.skills).toEqual({ 'id-deploy': false, 'id-old-skill': true, 'id-code-review': true });
+  await waitFor(() => expect(savingAssignments()).toBe(false));
+
+  // A bulk change sets the members too, and its Undo lets them follow again.
+  await user.click(screen.getByRole('button', { name: `Actions for ${column}` }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+  await screen.findByText(`Disabled 5 items in ${column}`);
+  await user.click(toastButton('Undo'));
+  await screen.findByText('Undid 5 changes');
+  expect(checked(await box('follows a collection'))).toBe(true);
+  await user.click(screen.getByRole('button', { name: 'Actions for skill:deploy' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Use its collections or the default everywhere' }));
+  expect(await screen.findByText('Reset deploy to its collections or the default in 1 Harness')).toBeTruthy();
+  expect(checked(await screen.findByRole('checkbox', { name: `skill:deploy in ${column}, follows a collection` }))).toBe(true);
+});
+
+it('copies collections with an Assignment, but not to a Machine that knows none', async () => {
+  const { daemon, user } = launch('collections', { hash: '#/assignment' });
+  const copyTo = async (column: string) => {
+    await user.click(await screen.findByRole('button', { name: `Actions for ${column}` }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Copy Assignment from…' }));
+    const copy = await dialog('Copy Assignment from…');
+    await user.selectOptions(copy.getByLabelText('Copy from'), 'workstation / codex');
+    return copy;
+  };
+  const refused = await copyTo('build-box / claude');
+  expect(refused.getByText(/^build-box can't take collection changes/)).toBeTruthy();
+  expect(isDisabled(refused.getByRole('button', { name: 'Copy Assignment' }))).toBe(true);
+  await user.click(refused.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  const copy = await copyTo('laptop / claude');
+  expect(within(copy.getByRole('table', { name: 'Changes' })).getAllByRole('row').slice(1).map(row => row.textContent)).toEqual([
+    'Release work CollectionOn →to Not set', 'Review CollectionNot set →to On', 'Writing CollectionNot set →to Off',
+    'code-review SkillOn →to Follows a collection', 'security RuleDefault →to On']);
+  await user.click(copy.getByRole('button', { name: 'Copy Assignment' }));
+  await screen.findByText('Copied the Assignment of workstation / codex to laptop / claude');
+  expect(daemon.assignments['peer-laptop'].harnesses.claude).toEqual(daemon.assignments.here.harnesses.codex);
+});

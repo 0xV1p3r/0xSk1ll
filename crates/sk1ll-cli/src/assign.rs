@@ -4,25 +4,27 @@
 use anyhow::{Result, bail};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AssignmentSnapshot, CopyAssignmentRequest, Expected, HarnessCopyRequest, HarnessOf, PeerView, RepoContent,
+    AssignmentSnapshot, CopyAssignmentRequest, Expected, HarnessCopyRequest, HarnessOf, PeerView, PlannedChange,
+    RepoContent,
 };
 use sk1ll_proto::{AssignmentChanges, AssignmentUpdate, ItemId, ToggleChange, ToggleKind};
 
+use crate::relations::confirm_impact;
 use crate::session::Session;
 use crate::{Kind, Switch, peer, require_harness};
 
 /// The Machine whose Assignment is changed, as this one knows it.
-struct Target {
+pub(crate) struct Target {
     /// `None`: this Machine.
-    peer: Option<PeerView>,
-    name: String,
+    pub(crate) peer: Option<PeerView>,
+    pub(crate) name: String,
     /// The revision the user acts on.
-    revision: u64,
+    pub(crate) revision: u64,
 }
 
 impl Target {
     /// `machine` by name or identity; `None` is this one.
-    fn find(s: &Session, machine: Option<&str>) -> Result<Self> {
+    pub(crate) fn find(s: &Session, machine: Option<&str>) -> Result<Self> {
         let own = &s.status.machine_id;
         let here = || Self { peer: None, name: own.clone(), revision: s.status.assignment_revision };
         let Some(machine) = machine else { return Ok(here()) };
@@ -47,7 +49,7 @@ impl Target {
         self.peer.as_ref().map(|peer| peer.id.clone())
     }
 
-    fn require_harness(&self, s: &Session, harness: &str) -> Result<()> {
+    pub(crate) fn require_harness(&self, s: &Session, harness: &str) -> Result<()> {
         let Some(peer) = &self.peer else { return require_harness(s, harness) };
         let names: Vec<_> = peer.report.iter().flat_map(|r| &r.harnesses).map(|h| h.name.as_str()).collect();
         if !names.contains(&harness) {
@@ -56,8 +58,31 @@ impl Target {
         Ok(())
     }
 
+    /// Makes `changes` as one write, on another Machine only if its
+    /// Assignment is still the one this one knows. Asks first if that takes
+    /// away what an item requires, unless told `yes`.
+    pub(crate) fn write(
+        &self,
+        s: &Session,
+        changes: Vec<ToggleChange>,
+        yes: bool,
+    ) -> Result<(AssignmentChanges, AssignmentUpdate)> {
+        let expected = self.peer.is_some().then_some(Expected { revision: self.revision });
+        let request = AssignmentChanges { changes, expected, ..Default::default() };
+        // Clearing a setting can turn something off too.
+        if request.changes.iter().any(|c| c.enabled != Some(true)) {
+            let planned = PlannedChange::Assignment { machine: self.id(), changes: request.clone() };
+            confirm_impact(s, &planned, yes)?;
+        }
+        let update = match &self.peer {
+            None => s.block(s.client.set_assignment(&request))?,
+            Some(peer) => s.block(s.client.call::<ep::SetPeerAssignment>(&peer.id, &request))?,
+        };
+        Ok((request, update))
+    }
+
     /// Says how the write went.
-    fn report(&self, update: &AssignmentUpdate) -> Result<()> {
+    pub(crate) fn report(&self, update: &AssignmentUpdate) -> Result<()> {
         let name = &self.name;
         if !update.errors.is_empty() {
             println!("Assignment of {name} was saved at revision {}.", update.revision);
@@ -82,6 +107,8 @@ pub(crate) struct Change {
     pub(crate) default_skills: Option<Switch>,
     pub(crate) default_rules: Option<Switch>,
     pub(crate) all: Option<Switch>,
+    /// Without asking about requirements it would break.
+    pub(crate) yes: bool,
 }
 
 pub(crate) fn assign(s: &Session, machine: Option<&str>, harness: &str, change: Change) -> Result<()> {
@@ -89,6 +116,9 @@ pub(crate) fn assign(s: &Session, machine: Option<&str>, harness: &str, change: 
     let target = Target::find(s, machine)?;
     target.require_harness(s, harness)?;
     if let (Some(state), None) = (change.all, &target.peer) {
+        if !state.on() {
+            confirm_impact(s, &PlannedChange::Harness { harness: harness.into(), enabled: false }, change.yes)?;
+        }
         let update = s.block(s.client.set_harness_assignment(harness, state.on()))?;
         if update.errors.is_empty() {
             println!("{harness}: skills and rules {}, and both defaults", state.label());
@@ -116,12 +146,7 @@ pub(crate) fn assign(s: &Session, machine: Option<&str>, harness: &str, change: 
     if changes.is_empty() {
         return Ok(());
     }
-    let expected = target.peer.is_some().then_some(Expected { revision: target.revision });
-    let request = AssignmentChanges { changes, expected, ..Default::default() };
-    let update = match &target.peer {
-        None => s.block(s.client.set_assignment(&request))?,
-        Some(peer) => s.block(s.client.call::<ep::SetPeerAssignment>(&peer.id, &request))?,
-    };
+    let (request, update) = target.write(s, changes, change.yes)?;
     if update.errors.is_empty() {
         if let Some(state) = change.all {
             println!("{harness}: skills and rules {}, and both defaults", state.label());
@@ -135,24 +160,35 @@ pub(crate) fn assign(s: &Session, machine: Option<&str>, harness: &str, change: 
     target.report(&update)
 }
 
-/// Both defaults, and each item the Machine has or has a toggle for.
+/// Both defaults, each collection set there, and each item the Machine has or
+/// has a toggle for. An item that follows a collection set there goes on
+/// following it.
 fn everything(peer: &PeerView, harness: &str, on: bool) -> Vec<ToggleChange> {
     let toggle = |kind, item_id| ToggleChange { harness: harness.into(), kind, item_id, name: None, enabled: Some(on) };
     let mut items: std::collections::BTreeSet<(bool, ItemId)> = std::collections::BTreeSet::new();
-    for item in peer.report.iter().flat_map(|report| &report.items) {
+    let set = peer.assignment.as_ref().and_then(|a| a.assignment.harnesses.get(harness));
+    // One that reports no collections takes no change of them either.
+    let known = peer.report.as_ref().and_then(|report| report.collections.as_ref());
+    let collections: Vec<ItemId> = match (set, known) {
+        (Some(set), Some(_)) => set.collections.keys().cloned().collect(),
+        _ => Vec::new(),
+    };
+    let follows = |id| known.into_iter().flatten().any(|c| collections.contains(&c.id) && c.items.contains(id));
+    for item in peer.report.iter().flat_map(|report| &report.items).filter(|item| !follows(&item.id)) {
         match item.item {
             sk1ll_core::ItemRef::Skill(_) => items.insert((true, item.id.clone())),
             sk1ll_core::ItemRef::Rule(_) => items.insert((false, item.id.clone())),
             _ => false,
         };
     }
-    if let Some(set) = peer.assignment.as_ref().and_then(|a| a.assignment.harnesses.get(harness)) {
+    if let Some(set) = set {
         items.extend(set.skills.keys().map(|id| (true, id.clone())));
         items.extend(set.rules.keys().map(|id| (false, id.clone())));
     }
     // Defaults first: changing one gives existing items toggles of the old value.
     [toggle(ToggleKind::NewSkillsDefault, None), toggle(ToggleKind::NewRulesDefault, None)]
         .into_iter()
+        .chain(collections.iter().map(|id| toggle(ToggleKind::Collection, Some(id.clone()))))
         .chain(items.into_iter().map(|(skill, id)| {
             let kind = if skill { ToggleKind::Skill } else { ToggleKind::Rule };
             toggle(kind, Some(id))
@@ -193,11 +229,12 @@ fn toggle_text(kind: ToggleKind, name: Option<&str>, value: Option<bool>) -> Str
         (ToggleKind::NewRulesDefault, _) => "rules default".to_string(),
         (ToggleKind::Skill, name) => format!("skill {}", name.unwrap_or("?")),
         (ToggleKind::Rule, name) => format!("rule {}", name.unwrap_or("?")),
+        (ToggleKind::Collection, name) => format!("collection {}", name.unwrap_or("?")),
     };
     let value = match value {
         Some(true) => "on",
         Some(false) => "off",
-        None => "default",
+        None => "not set",
     };
     format!("{what} {value}")
 }

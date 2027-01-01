@@ -240,11 +240,47 @@ fn references_that_lead_nowhere() {
 /// Errors with the repo and with single items at once: each is reported,
 /// and so is what is wrong with the rest.
 #[test]
+fn requirements_must_be_there_and_not_go_in_a_circle() {
+    let f = Fixture::new();
+    for name in ["a", "b", "c"] {
+        f.repo.skill(skill(name));
+    }
+    let relations = r#"
+[relations.a-id]
+requires = [{ item = "skill:b", id = "b-id" }, { item = "skill:gone", source = "github:o/r" }]
+[relations.b-id]
+requires = [{ item = "skill:a", id = "a-id" }]
+recommends = [{ item = "skill:not-there" }]
+[relations.c-id]
+requires = [{ item = "skill:$(x)", id = "x" }]
+[relations.deleted-id]
+requires = [{ item = "skill:gone" }]
+"#;
+    f.repo.write("relations.toml", relations);
+    let report = f.lint();
+    assert_eq!(
+        briefs(&report),
+        [
+            "error missing-requirement relations.toml",
+            "error missing-requirement relations.toml",
+            "warning requirement-cycle relations.toml",
+        ]
+    );
+    let [gone, hostile, cycle] = &report.findings[..] else { unreachable!() };
+    assert_eq!(gone.item, Some("skill:a".parse().unwrap()));
+    assert!(gone.action.contains("github:o/r") && gone.action.contains("sk1ll requires skill:a --remove skill:gone"));
+    assert!(!hostile.action.contains("$("), "{hostile:?}");
+    assert!(cycle.message.ends_with("`skill:a` requires `skill:b` requires `skill:a`"), "{cycle:?}");
+}
+
+#[test]
 fn a_damaged_repo_is_linted_whole() {
     let f = Fixture::new();
     f.repo.write("sk1ll.toml", "[import.web]\nsource = \n");
     f.repo.write("sk1ll.lock", "skills = 1\n");
     f.repo.write("tags.toml", "[tags]\na = 'docs'\n");
+    f.repo.write("collections.toml", "[collections.c]\nname = 1\n");
+    f.repo.write("relations.toml", "[relations.a]\nrequires = 'x'\n");
     f.repo.skill(Skill::new("a").id("same"));
     f.repo.skill(Skill::new("b").id("same"));
     f.repo.skill(skill("c").body("[x](gone.md)"));
@@ -260,7 +296,9 @@ fn a_damaged_repo_is_linted_whole() {
     assert_eq!(
         found.iter().filter(|line| !line.contains("instructions/bad.md")).collect::<Vec<_>>(),
         [
+            "error invalid-collections collections.toml:2",
             "error stranded-rename personal/.sk1ll-stage-rename-1-x",
+            "error invalid-relations relations.toml:2",
             "error invalid-lock sk1ll.lock:1",
             "error invalid-manifest sk1ll.toml:2",
             "error invalid-tags tags.toml:2",
@@ -284,6 +322,23 @@ fn a_damaged_repo_is_linted_whole() {
     fs::remove_file(f.repo.root().join("sk1ll.toml")).unwrap();
     assert!(briefs(&f.lint()).contains(&"error invalid-manifest sk1ll.toml".into()));
     assert!(lint(&f.repo.root().join("nowhere")).is_err());
+}
+
+#[test]
+fn collections_a_merge_left_odd_are_warnings_at_most() {
+    let f = Fixture::new();
+    f.repo.skill(skill("a"));
+    f.repo.write(
+        "collections.toml",
+        "[collections.c1]\nname = \"Docs\"\nitems = [\"a-id\"]\n[collections.c2]\nname = \"docs\"\nitems = [\"gone\"]\n",
+    );
+    let report = f.lint();
+    assert_eq!(
+        briefs(&report),
+        ["possible absent-member collections.toml", "warning duplicate-collection collections.toml"]
+    );
+    assert!(report.findings[1].message.contains("`Docs` (c1), `docs` (c2)"), "{report:?}");
+    assert!(report.findings[0].message.contains("gone"), "{report:?}");
 }
 
 #[test]

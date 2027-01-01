@@ -38,9 +38,12 @@ use crate::store::AssignmentWrite;
 
 mod activity;
 mod assignment_history;
+mod collections;
 mod history;
+mod library;
 mod portable;
 mod recovery;
+mod relations;
 
 type St = State<Arc<Daemon>>;
 
@@ -76,6 +79,16 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::Lint, lint)
         .at(ep::Explain, explain)
         .at(ep::EditTags, edit_tags)
+        .at(ep::EditTagsOfMany, collections::edit_tags_of_many)
+        .at(ep::Collections, collections::collections)
+        .at(ep::CreateCollection, collections::create)
+        .at(ep::EditCollection, collections::edit)
+        .at(ep::DeleteCollection, collections::delete)
+        .at(ep::Relations, relations::relations)
+        .at(ep::ItemRelations, relations::item)
+        .at(ep::EditRelations, relations::edit)
+        .at(ep::Impact, relations::impact)
+        .at(ep::RelatedImports, relations::related)
         .at_with(
             ep::WriteSkillFile,
             handle(ep::WriteSkillFile, write_skill_file).layer(axum::extract::DefaultBodyLimit::max(7 * 1024 * 1024)),
@@ -139,6 +152,10 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::CompareRevisions, history::compare)
         .at(ep::PreviewRestoreRevision, history::preview)
         .at(ep::RestoreRevision, history::restore)
+        .at(ep::Library, library::library)
+        .at(ep::EditLibrary, library::edit)
+        .at(ep::SaveSearch, library::save_search)
+        .at(ep::DeleteSearch, library::delete_search)
         .at(ep::Activity, activity::activity)
         .at(ep::AssignmentHistory, assignment_history::history)
         .at(ep::AssignmentChange, assignment_history::change)

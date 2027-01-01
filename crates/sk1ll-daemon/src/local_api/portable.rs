@@ -10,7 +10,7 @@ pub use sk1ll_core::portable::{
     Parts as RestoreParts, PathMapping, PathReview, Switched, Theme,
 };
 
-use super::PlacementView;
+use super::{LibraryRestore, PlacementView};
 
 /// `POST /config/export`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,6 +58,9 @@ pub struct RestoreConfigPreview {
     pub assignment: Option<AssignmentRestore>,
     /// `None`: it stays as it is.
     pub notifications: Option<Switched>,
+    /// What is added to the Library's marks. `None`: the file has none, or
+    /// that part isn't restored.
+    pub library: Option<LibraryRestore>,
     /// The app's preferences in the file, for the app to apply.
     pub app: Option<AppPreferences>,
     /// What sk1ll placed where a Harness stops being synced, which stays.

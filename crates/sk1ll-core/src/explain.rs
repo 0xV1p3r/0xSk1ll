@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::collections::{Collections, Decided};
 use crate::draft::{Change, shell_quote};
 use crate::git::{RepoGit, plumbing};
 use crate::instructions::{self, INSTRUCTIONS_DIR};
@@ -13,7 +14,6 @@ use crate::recovery;
 use crate::sync::{EDITED, IndexEntry, PLACEMENT_MARKER, unmanaged};
 use crate::{
     Action, ActionKind, Assignment, Error, Harness, Item, ItemId, ItemRef, LinkMode, MachineConfig, Repo, Result, Rule,
-    ToggleKind,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,6 +41,18 @@ pub struct HarnessExplanation {
 pub struct Setting {
     pub source: SettingSource,
     pub enabled: bool,
+    /// The collections it is in that are set in this Harness, those that are
+    /// on first. They decide unless the item has a toggle of its own.
+    #[serde(default)]
+    pub collections: Vec<CollectionSetting>,
+}
+
+/// A collection's setting in one Harness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CollectionSetting {
+    pub id: ItemId,
+    pub name: String,
+    pub on: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +60,8 @@ pub struct Setting {
 pub enum SettingSource {
     /// A toggle set for this item in this Harness.
     Explicit,
+    /// The collections it is in that are set there: on if any of them is.
+    Collection,
     /// The Harness's default for new Skills or Rules.
     HarnessDefault,
     /// The Harness has no Assignment of its own: what a new Harness gets.
@@ -252,19 +266,23 @@ impl Subject {
         shell_quote(&self.item.to_string())
     }
 
-    fn setting(&self, assignment: &Assignment, harness: &str) -> Setting {
-        let (toggle, default) = match self.is_skill() {
-            true => (ToggleKind::Skill, ToggleKind::NewSkillsDefault),
-            false => (ToggleKind::Rule, ToggleKind::NewRulesDefault),
-        };
+    fn setting(&self, assignment: &Assignment, collections: &Collections, harness: &str) -> Setting {
         let (source, enabled) = match assignment.harnesses.get(harness) {
             None => (SettingSource::NewHarnessDefault, assignment.new_harnesses_default),
-            Some(entry) => match entry.value(toggle, self.id.as_ref()) {
-                Some(enabled) => (SettingSource::Explicit, enabled),
-                None => (SettingSource::HarnessDefault, entry.value(default, None).unwrap_or(false)),
-            },
+            Some(entry) => {
+                let resolved = collections.resolve(entry, !self.is_skill(), self.id.as_ref());
+                let source = match resolved.by {
+                    Decided::Toggle => SettingSource::Explicit,
+                    Decided::Collection => SettingSource::Collection,
+                    Decided::Default => SettingSource::HarnessDefault,
+                };
+                (source, resolved.enabled)
+            }
         };
-        Setting { source, enabled }
+        let set = self.id.as_ref().map(|id| collections.set_in(assignment.harness(harness), id)).unwrap_or_default();
+        let collections =
+            set.into_iter().map(|(c, on)| CollectionSetting { id: c.id.clone(), name: c.name.clone(), on }).collect();
+        Setting { source, enabled, collections }
     }
 
     /// Where the item goes in `harness`: `None` if it has no place for it.
@@ -387,7 +405,7 @@ impl Subject {
         machine: &Machine<'_>,
     ) -> HarnessExplanation {
         let (name, harness) = (target.name.as_str(), &target.harness);
-        let setting = self.setting(machine.assignment, name);
+        let setting = self.setting(machine.assignment, &machine.collections, name);
         let not_applicable = self.not_applicable(target);
         let on = setting.enabled;
         let wanted = on && not_applicable.is_none() && self.in_repo();
@@ -506,7 +524,7 @@ impl Subject {
             ));
         }
         if !setting.enabled
-            && setting.source != SettingSource::Explicit
+            && !matches!(setting.source, SettingSource::Explicit | SettingSource::Collection)
             && not_applicable.is_none()
             && self.in_repo()
             && self.id.is_some()
@@ -812,6 +830,7 @@ impl Target {
 /// What is the same for every Harness of this Machine.
 pub struct Machine<'a> {
     pub assignment: &'a Assignment,
+    pub collections: Collections,
     /// `None` if it can't be opened.
     pub repo: Option<&'a Repo>,
     pub pull: &'a Pull,

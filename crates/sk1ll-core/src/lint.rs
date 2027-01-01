@@ -8,8 +8,8 @@ use crate::{ItemRef, Result};
 
 #[cfg(unix)]
 mod check;
-#[cfg(unix)]
-mod markdown;
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) mod markdown;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

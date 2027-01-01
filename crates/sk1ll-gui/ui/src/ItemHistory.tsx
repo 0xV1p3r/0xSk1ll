@@ -12,7 +12,7 @@ import { api, errorStatus } from './api';
 import { useMutation, useResource } from './hooks';
 import { plural, shortSha, splitItem, time } from './model';
 import { DiffView, ErrorNotice, Loading, Nothing, Notice, Pending, When } from './shared';
-import { typeLabels } from './LibrarySearch';
+import { typeLabels } from './library';
 import { toast } from './toast';
 import type { DeletedItem, ItemHistory, RestoredRevision, Revision } from './types';
 import { forApp } from './wording';

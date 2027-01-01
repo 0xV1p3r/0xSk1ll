@@ -1,6 +1,6 @@
 ---
 name: sk1ll
-description: Manage the user's agent skills with the sk1ll CLI. Use when the user asks to install, add or import a skill from a link or owner/repo (e.g. "add this skill https://github.com/...", "install the pdf skill from owner/repo"), to update a skill, to add the other skills a skill depends on, or asks what skills they have.
+description: Manage the user's agent skills with the sk1ll CLI. Use when the user asks to install, add or import a skill from a link or owner/repo (e.g. "add this skill https://github.com/...", "install the pdf skill from owner/repo"), to update a skill, to add the other skills a skill needs, or asks what skills they have.
 ---
 
 # sk1ll
@@ -29,36 +29,45 @@ sk1ll add <link> --name <name>    # add it under another name
   (without a daemon, run `sk1ll sync`). Report the name, the source and the
   commit.
 
-## Add the skills it depends on
+## Add the skills it needs
 
-Skills can tell the agent to use other skills, usually in prose: "run the
-`/grilling` skill", "use the codebase-design skill". sk1ll doesn't resolve
-these or warn about them, so check after every `add`:
+Skills can tell the agent to use other skills. `add` lists the ones it finds
+in the new skill's text, and whether the same source has them. It never
+imports them by itself. After every `add` that lists some:
 
-1. Read the added skill's files, not only its `SKILL.md`. They are in
-   `imported/<name>/` in the skills repo: `$SK1LL_REPO` if set, else
-   `~/.local/share/sk1ll/repo`.
-2. Note each skill it tells the agent to use. A passing mention, an example
-   or a slash command built into the agent is not a dependency.
-3. Leave out the ones `sk1ll list` already shows. Look up the rest with
-   `sk1ll add --list <link>` on the whole source repo, not the one skill's
-   folder. Add each match with `--path`, and with the same `--ref` if you
-   used one.
-4. Repeat for every skill you added, until nothing new turns up.
+1. Decide for each whether the skill needs it. Read the line that is shown,
+   and the skill's file if that isn't enough. A passing mention or an example
+   is not a need. The list comes from the text and can miss one or be wrong.
+2. Import each needed one that is in the source with the `sk1ll add` command
+   printed for it. Each of those lists what it mentions in turn.
+3. Declare what is needed, so that sk1ll warns before it goes missing:
 
-- Take dependencies only from the repo the skill came from. If one isn't
+```sh
+sk1ll requires <skill> <needed>...   # it doesn't work without them
+sk1ll recommends <skill> <other>...  # it only works better with them
+sk1ll relations <skill>              # what it needs, and where that is off or missing
+```
+
+If you know beforehand what is needed, do it in one step. With `--list`, a
+single skill's mentions are shown and nothing is added:
+
+```sh
+sk1ll add --list <link> --path <path>
+sk1ll add <link> --path <path> --with <name>,<name> --require
+```
+
+- Take needed skills only from the repo the skill came from. If one isn't
   there, name it and ask the user for a link.
-- Keep a dependency's original name: the skills that refer to it use that
+- Keep a needed skill's original name: the skills that refer to it use that
   name. If it is taken by an unrelated skill, don't add it under another
   name; tell the user about the clash.
-- If the references would pull in most of a large repo, show the list and ask
+- If the mentions would pull in most of a large repo, show the list and ask
   first.
-- A skill only works in a harness where its dependencies are on too. New
-  skills follow each harness's default, so ones added together match. If the
-  skill was already installed, tell the user they may need
-  `sk1ll assign <harness> skill <dependency> on`.
-- Report which skills you added as dependencies, which skill needs each one,
-  and any you couldn't find.
+- A skill only works in a harness where what it requires is on too.
+  `sk1ll relations <skill>` shows where it isn't. Tell the user they may need
+  `sk1ll assign <harness> skill <needed> on`.
+- Report which skills you added because another needs them, which skill needs
+  each one, and any you couldn't find.
 
 ## Look and update
 
@@ -72,8 +81,8 @@ sk1ll update <name>       # re-fetch an import from its source into the Draft
 ```
 
 `update` refuses to overwrite local edits; tell the user instead of forcing it.
-It doesn't add skills that the new version has started to refer to, so check
-the updated skill's dependencies as above.
+It lists skills that the new version has started to mention and doesn't add
+them, so go through those as above.
 
 ## Rules
 
@@ -82,3 +91,5 @@ the updated skill's dependencies as above.
 - Never run `commit`, `push`, `restore`, `remove`, `delete`, `rename`, `fork`
   or `sync --force`. Those are the user's decisions; tell them the command if
   they want it.
+- Never pass `--yes` to get past a warning that another skill requires what you
+  turn off. Show the user the warning and ask.

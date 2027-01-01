@@ -80,6 +80,25 @@ endpoints! {
     RenameItem: POST "/items/rename", (), RenameItemRequest => RenameItemResponse;
     /// Adds and removes an item's tags, a Draft change of `tags.toml`.
     EditTags: POST "/items/tags", (), super::EditTags => ItemTags;
+    /// The same for several items at once: all of them, or none.
+    EditTagsOfMany: POST "/items/tags/bulk", (), super::EditTagsOfMany => Vec<ItemTags>;
+    /// The repo's collections. One `collections.toml` nobody can read is a
+    /// `problem` here, not a failure.
+    Collections: GET "/collections", (), () => CollectionsView;
+    /// Adds a collection, a Draft change of `collections.toml`.
+    CreateCollection: POST "/collections", (), super::CreateCollection => CollectionView;
+    EditCollection: POST "/collections/edit", (), super::EditCollection => CollectionView;
+    /// None of its items are deleted, and no Assignment is changed.
+    DeleteCollection: POST "/collections/delete", (), super::DeleteCollection => ();
+    /// What every item requires, and where that isn't met.
+    Relations: GET "/relations", (), () => RelationsView;
+    /// What one item needs, what needs it, and what its text mentions.
+    ItemRelations: GET "/relations/item", &'a RelationsQuery, () => super::ItemRelations;
+    /// Declares and removes relations, a Draft change of `relations.toml`.
+    EditRelations: POST "/relations/edit", (), super::EditRelations => super::ItemRelations;
+    /// What a change would turn on and off, and which requirements it would
+    /// break. Changes nothing.
+    Impact: POST "/impact", (), PlannedChange => super::Impact;
     /// The Draft; without `fresh`, from the daemon's last Snapshot: never
     /// waits, so it may lag behind an edit made a moment ago while an engine
     /// operation runs.
@@ -158,6 +177,9 @@ endpoints! {
     ImportChanges: GET "/imports/{name}/changes", (&'a str, &'a ImportChangesQuery), () => super::ImportChanges;
     /// What a pasted link leads to; the repo is not changed.
     ResolveImport: POST "/imports/resolve", (), ResolveImportRequest => ResolvedSource;
+    /// What skills of a resolved source mention, without fetching; the repo
+    /// is not changed.
+    RelatedImports: POST "/imports/related", (), RelatedImportsRequest => super::RelatedImports;
     AddImport: POST "/imports/add", (), AddImportRequest => ImportUpdated;
     /// Updates one import or all.
     UpdateImports: POST "/imports/update", (), UpdateImportsRequest => ImportsUpdated;
@@ -216,6 +238,13 @@ endpoints! {
     PreviewRestoreRevision: GET "/history/restore", &'a super::RestoreRevision, () => super::RestorePreview;
     /// 409 if it changed since its preview, or has Draft changes nobody said to replace.
     RestoreRevision: POST "/history/restore", (), super::RestoreRevisionRequest => super::RestoredRevision;
+    /// This Machine's favorites, pins and saved searches, and when each item
+    /// last changed.
+    Library: GET "/library", (), () => super::LibraryView;
+    EditLibrary: POST "/library/edit", (), super::EditLibrary => super::LibraryMarks;
+    /// 409 if the name is taken, unless it says to replace.
+    SaveSearch: POST "/library/searches", (), super::SaveSearch => super::LibraryMarks;
+    DeleteSearch: POST "/library/searches/delete", (), super::DeleteSearch => super::LibraryMarks;
     /// This Machine's activity log, newest first.
     Activity: GET "/activity", &'a crate::local_api::ActivityQuery, () => crate::local_api::ActivityPage;
     /// The recorded changes of this Machine's Assignment, newest first.

@@ -29,6 +29,16 @@ export const api = {
   lint: () => invoke<T.LintReport>('lint'),
   explain: (query: T.ExplainQuery) => invoke<T.Explanation>('explain', { query }),
   editTags: (request: T.EditTags) => invoke<T.ItemTags>('edit_tags', { request }),
+  editTagsOfMany: (request: T.EditTagsOfMany) => invoke<T.ItemTags[]>('edit_tags_of_many', { request }),
+  collections: () => invoke<T.CollectionsView>('collections'),
+  createCollection: (request: T.CreateCollection) => invoke<T.CollectionView>('create_collection', { request }),
+  editCollection: (request: T.EditCollection) => invoke<T.CollectionView>('edit_collection', { request }),
+  deleteCollection: (id: T.ItemId) => invoke<void>('delete_collection', { id }),
+  // This Machine's favorites, pins and saved searches. Each change answers with all of them.
+  library: () => invoke<T.LibraryView>('library'),
+  editLibrary: (request: T.EditLibrary) => invoke<T.LibraryMarks>('edit_library', { request }),
+  saveSearch: (request: T.SaveSearch) => invoke<T.LibraryMarks>('save_search', { request }),
+  deleteSearch: (name: string) => invoke<T.LibraryMarks>('delete_search', { name }),
   adoptUnmanaged: (target: T.ConflictTarget) => invoke<void>('adopt_unmanaged', { target }),
   fork: (name: string) => invoke<void>('fork', { name }),
   editors: (refresh = false) => invoke<T.EditorsView>('editors', { refresh }),
@@ -130,6 +140,12 @@ export const api = {
   previewRecoveryDiscard: (select: T.RecoverySelection) => invoke<T.DiscardPlan>('preview_recovery_discard', { select }),
   discardReviewed: (request: T.DiscardReviewed) => invoke<T.Discarded[]>('discard_reviewed', { request }),
   exportRecovered: (request: T.ExportRecovered) => invoke<T.RecoveryExport>('export_recovered', { request }),
+  relations: () => invoke<T.RelationsView>('relations'),
+  itemRelations: (item: string) => invoke<T.ItemRelations>('item_relations', { item }),
+  editRelations: (request: T.EditRelations) => invoke<T.ItemRelations>('edit_relations', { request }),
+  // What a change would do, before it is made; changes nothing.
+  impact: (change: T.PlannedChange) => invoke<T.Impact>('impact', { change }),
+  relatedImports: (request: T.RelatedImportsRequest) => invoke<T.RelatedImports>('related_imports', { request }),
   connectionInfo: () => invoke<string>('connection_info'),
 };
 

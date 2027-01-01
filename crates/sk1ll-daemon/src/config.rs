@@ -186,6 +186,11 @@ impl Config {
         self.state.with_file_name("assignment-history.json")
     }
 
+    /// This Machine's marks on the Library, next to the Assignment.
+    pub fn library_path(&self) -> PathBuf {
+        self.assignment.with_file_name("library.json")
+    }
+
     /// This Machine's identity towards others, next to the state file.
     pub fn identity_path(&self) -> PathBuf {
         self.state.with_file_name("machine-identity.json")
@@ -263,6 +268,7 @@ impl Config {
             self.assignment.clone(),
             self.assignment_revision_path(),
             self.assignment_history_path(),
+            self.library_path(),
             self.notifications_path(),
             self.activity_path(),
             self.config_copy(),

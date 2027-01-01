@@ -3,11 +3,14 @@
 
 mod activity;
 mod assignment_history;
+mod collections;
 mod explain;
 mod history;
+mod library;
 mod portable;
 mod races;
 mod recovery;
+mod relations;
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -273,7 +276,7 @@ fn the_assignment_tracks_item_ids_through_adopt_and_recreate() {
         let c = engine.client();
         let assignment = c.set_harness_assignment("agent", false).await.unwrap();
         assert!(assignment.errors.is_empty());
-        assert!(!assignment.assignment.skill_enabled("agent", &"spaced".parse().unwrap()));
+        assert!(!assignment.assignment.skill_enabled("agent", Some(&"spaced".parse().unwrap()), &Default::default()));
         c.call::<ep::AdoptUnmanaged>(
             (),
             &ConflictTarget {
@@ -288,7 +291,7 @@ fn the_assignment_tracks_item_ids_through_adopt_and_recreate() {
         assert_eq!(read(&source), "unmanaged");
         let id = || m.repo.open().skills().unwrap().into_iter().find(|s| s.name == "pdf").unwrap().id.unwrap();
         let old = id();
-        assert!(Assignment::load(&cfg.assignment).unwrap().skill_enabled("agent", &old));
+        assert!(Assignment::load(&cfg.assignment).unwrap().skill_enabled("agent", Some(&old), &Default::default()));
         let index = source.ancestors().nth(2).unwrap().join(sk1ll_core::sync::INDEX_PATH);
         let entry: serde_json::Value = serde_json::from_str(&read(&index)).unwrap();
         assert_eq!(entry["entries"]["pdf"]["kind"], "copy");
@@ -319,7 +322,7 @@ fn the_assignment_tracks_item_ids_through_adopt_and_recreate() {
         .unwrap();
         assert_ne!(id(), old);
         assert!(source.exists());
-        assert!(!c.assignment().await.unwrap().assignment.skill_enabled("agent", &old));
+        assert!(!c.assignment().await.unwrap().assignment.skill_enabled("agent", Some(&old), &Default::default()));
     });
 }
 

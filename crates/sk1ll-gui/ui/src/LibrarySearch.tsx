@@ -1,14 +1,16 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { ListFilter, X } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { TableCell, TableRow } from '@/components/ui/table';
 import { api, errorMessage } from './api';
 import { useResource } from './hooks';
+import { daysLabel, isFiltered, placementLabels, typeLabels, type LibraryFilters } from './library';
 import { plural } from './model';
-import type { ContentEntry, ContentType, FileMatch, ItemMatches, SearchResults } from './types';
-
-export const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
+import type { CollectionView, FileMatch, ItemMatches, LibraryPlacement, SearchResults } from './types';
 
 const debounceMs = 200, minimumLength = 2;
 type Answer = { query: string; results?: SearchResults; error?: string };
@@ -61,33 +63,64 @@ export function MatchRow({ name, found, search, columns, open }: { name: string;
   </TableRow>;
 }
 
-/** `type` is 'all' or a ContentType; an empty `tag` or `harness` is any, since either can be named "all". */
-export type LibraryFilters = { type: string; tag: string; harness: string; diagnostics: boolean };
-export const noFilters: LibraryFilters = { type: 'all', tag: '', harness: '', diagnostics: false };
-export const isFiltered = (filters: LibraryFilters) => filters.type !== 'all' || !!filters.tag || !!filters.harness || filters.diagnostics;
+const marked = [['favorite', 'Favorites'], ['pinned', 'Pinned'], ['broken', 'Broken']] as const;
+const placementChoices: LibraryPlacement[] = ['unassigned', 'unplaced', 'unknown', 'placed'];
+const dayChoices = [1, 7, 30];
+/** The filters that are not a list to choose from in the toolbar. Those that are on show as chips (`FilterChips`). */
+function FilterMenu({ filters, change, linked }: { filters: LibraryFilters; change: (filters: Partial<LibraryFilters>) => void; linked: boolean }) {
+  const days = filters.days && !dayChoices.includes(filters.days) ? [...dayChoices, filters.days].sort((a, b) => a - b) : dayChoices;
+  return <DropdownMenu><DropdownMenuTrigger render={<Button variant="outline" />}><ListFilter data-icon="inline-start" />Filters</DropdownMenuTrigger>
+    <DropdownMenuContent className="max-w-72">
+      <DropdownMenuGroup>{marked.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={filters[name]} onCheckedChange={on => change({ [name]: on })}
+        title={name === 'broken' ? 'Has errors in its findings, such as a broken link or a required item that is missing' : undefined}>{label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuRadioGroup value={filters.placement} onValueChange={(placement: '' | LibraryPlacement) => change({ placement })}>
+        <DropdownMenuLabel>On this Machine{linked && <span className="block font-normal">Linked Machines don't count. An item's details say where it is on each.</span>}</DropdownMenuLabel>
+        <DropdownMenuRadioItem value="">Any placement</DropdownMenuRadioItem>
+        {placementChoices.map(placement => <DropdownMenuRadioItem key={placement} value={placement}>{placementLabels[placement]}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup>
+      <DropdownMenuSeparator />
+      <DropdownMenuRadioGroup value={filters.days} onValueChange={(days: number) => change({ days })}>
+        <DropdownMenuLabel>Last changed</DropdownMenuLabel>
+        <DropdownMenuRadioItem value={0}>At any time</DropdownMenuRadioItem>
+        {days.map(days => <DropdownMenuRadioItem key={days} value={days}>{daysLabel(days).replace('Changed in', 'In')}</DropdownMenuRadioItem>)}</DropdownMenuRadioGroup>
+    </DropdownMenuContent></DropdownMenu>;
+}
 
-/** The Harnesses an item is enabled in, or found in when it is Unmanaged. */
-export const harnessesOf = (entry: ContentEntry) => entry.type === 'unmanaged'
-  ? [...new Set(entry.variants.flatMap(variant => variant.locations.map(location => location.harness)))] : entry.enabled_harnesses;
+/** The filters of the menu that are on, each with a button to take it off. */
+export function FilterChips({ filters, change }: { filters: LibraryFilters; change: (filters: Partial<LibraryFilters>) => void }) {
+  const on: [string, Partial<LibraryFilters>][] = [...marked.flatMap(([name, label]): [string, Partial<LibraryFilters>][] => filters[name] ? [[label, { [name]: false }]] : []),
+    ...filters.placement ? [[placementLabels[filters.placement], { placement: '' }] as [string, Partial<LibraryFilters>]] : [],
+    ...filters.days ? [[daysLabel(filters.days), { days: 0 }] as [string, Partial<LibraryFilters>]] : []];
+  return on.map(([label, off]) => <Badge key={label} variant="secondary" className="h-6 text-foreground">{label}
+    <button type="button" aria-label={`Remove filter ${label}`} title="Remove this filter" onClick={() => change(off)}
+      className="-mr-1 grid size-4 shrink-0 cursor-pointer place-items-center rounded-full outline-none hover:bg-foreground/10 focus-visible:ring-2 focus-visible:ring-ring"><X aria-hidden className="size-3" /></button></Badge>);
+}
 
-export function FilterBar({ filters, change, tags, harnesses, withDiagnostics, clear }: {
-  filters: LibraryFilters; change: (filters: Partial<LibraryFilters>) => void; tags: string[]; harnesses: string[];
+export function FilterBar({ filters, change, tags, harnesses, collections, withDiagnostics, linked, clear }: {
+  filters: LibraryFilters; change: (filters: Partial<LibraryFilters>) => void; tags: string[]; harnesses: string[]; collections: CollectionView[];
   /** How many items have diagnostics. */
-  withDiagnostics: number; clear: () => void;
+  withDiagnostics: number; /** There are linked Machines. */ linked: boolean; clear: () => void;
 }) {
-  const choice = (id: string, label: string, any: string, value: string, options: string[], set: (value: string) => void) =>
+  const choice = (id: string, label: string, any: string, value: string, options: { value: string; label: string }[], set: (value: string) => void) =>
     <Field className="w-36"><FieldLabel className="sr-only" htmlFor={id}>{label}</FieldLabel><NativeSelect id={id} className="w-full" value={value} onChange={event => set(event.target.value)}>
-      <NativeSelectOption value="">{any}</NativeSelectOption>{options.map(option => <NativeSelectOption key={option} value={option}>{option}</NativeSelectOption>)}
+      <NativeSelectOption value="">{any}</NativeSelectOption>{options.map(option => <NativeSelectOption key={option.value} value={option.value}>{option.label}</NativeSelectOption>)}
     </NativeSelect></Field>;
+  const same = (values: string[]) => values.map(value => ({ value, label: value }));
+  const named = collections.map(({ id, name }) => ({ value: id, label: name }));
+  // Kept while the collections can't be read, so the filter that hides everything can be taken off.
+  if (filters.collection && !collections.some(({ id }) => id === filters.collection)) named.push({ value: filters.collection, label: 'Unknown collection' });
   return <>
     <Field className="w-36"><FieldLabel className="sr-only" htmlFor="skill-type">Type</FieldLabel><NativeSelect id="skill-type" value={filters.type} onChange={event => change({ type: event.target.value })}>
       <NativeSelectOption value="all">All Types</NativeSelectOption>
       {Object.entries(typeLabels).map(([type, label]) => <NativeSelectOption key={type} value={type}>{label}</NativeSelectOption>)}
     </NativeSelect></Field>
-    {tags.length > 0 && choice('skill-tag', 'Tag', 'All tags', filters.tag, tags, tag => change({ tag }))}
-    {harnesses.length > 0 && choice('skill-harness', 'Harness', 'All Harnesses', filters.harness, harnesses, harness => change({ harness }))}
+    {tags.length > 0 && choice('skill-tag', 'Tag', 'All tags', filters.tag, same(tags), tag => change({ tag }))}
+    {harnesses.length > 0 && choice('skill-harness', 'Harness', 'All Harnesses', filters.harness, same(harnesses), harness => change({ harness }))}
+    {named.length > 0 && choice('skill-collection', 'Collection', 'All collections', filters.collection, named, collection => change({ collection }))}
     {(withDiagnostics > 0 || filters.diagnostics) && <Button variant="outline" aria-pressed={filters.diagnostics} className="aria-pressed:border-ring aria-pressed:bg-accent aria-pressed:text-accent-foreground"
       title={`${plural(withDiagnostics, 'item')} with findings`} onClick={() => change({ diagnostics: !filters.diagnostics })}>Has findings</Button>}
+    <FilterMenu filters={filters} change={change} linked={linked} />
+    <FilterChips filters={filters} change={change} />
     {isFiltered(filters) && <Button variant="link" className="px-1" onClick={clear}>Clear filters</Button>}
   </>;
 }

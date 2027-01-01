@@ -25,17 +25,23 @@ pub mod endpoints;
 
 mod activity;
 mod assignment_history;
+mod collections;
 mod history;
+mod library;
 mod portable;
 mod recovery;
+mod relations;
 mod types;
 
 pub use activity::*;
 pub use assignment_history::*;
+pub use collections::*;
 pub use history::*;
 pub use hyper::Method;
+pub use library::*;
 pub use portable::*;
 pub use recovery::*;
+pub use relations::*;
 use serde::Serialize;
 pub use types::*;
 
@@ -122,6 +128,12 @@ impl Url for &DivergenceQuery {
 impl Url for &ExplainQuery {
     fn url(&self, route: &str) -> String {
         query(route, &[("item", Some(&self.item)), ("harness", self.harness.as_deref())])
+    }
+}
+
+impl Url for &RelationsQuery {
+    fn url(&self, route: &str) -> String {
+        query(route, &[("item", Some(&self.item))])
     }
 }
 

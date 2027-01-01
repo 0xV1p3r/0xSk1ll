@@ -9,6 +9,8 @@
 //! 3. The Assignment is written, which syncs the Harnesses still on.
 //! 4. `machine.toml` is written as restored, and synced.
 //!
+//! The Library's marks, which place nothing, go last.
+//!
 //! If 3 fails, 2 is taken back. Stopped after 2 or 3, some Harnesses are off
 //! and the copy stays under its pending name, so the next preview says so.
 //! Restoring the file again finishes it: its result doesn't depend on what
@@ -26,10 +28,11 @@ use sk1ll_core::portable::{AppPreferences, Document, HarnessEffect, Plan, Reques
 use crate::activity::NewActivity;
 use crate::error::{Error, Result};
 use crate::local_api::{
-    ActivityAction, AssignmentOrigin, Event, ExportedConfig, RestoreConfigPreview, RestoreConfigRequest, RestoreParts,
-    RestoredConfig,
+    ActivityAction, AssignmentOrigin, Event, ExportedConfig, LibraryRestore, RestoreConfigPreview,
+    RestoreConfigRequest, RestoreParts, RestoredConfig,
 };
 use crate::store::AssignmentWrite;
+use crate::store::library::Marks;
 
 impl Daemon {
     /// The configuration as readers see it. It takes the engine only to
@@ -38,14 +41,24 @@ impl Daemon {
         self.no_pending_rename()?;
         let config = MachineConfig::load(&self.cfg.machine_config)?;
         let items = Repo::open(self.repo_root())?.item_ids()?;
-        let exported = Document::of(&config, &self.current_assignment()?, &items, app).export()?;
+        // Unreadable, they go without their names; the IDs are what counts.
+        let collections = sk1ll_core::Collections::load(self.repo_root()).unwrap_or_default();
+        let marks = self.library.read();
+        let mut document = Document::of(&config, &self.current_assignment()?, &items, &collections, app);
+        if marks.problem.is_none() {
+            document = document.with_library(marks.library, &items);
+        }
+        let mut exported = document.export()?;
+        exported.warnings.extend(
+            marks.problem.map(|problem| format!("favorites, pins and saved searches are left out, because {problem}")),
+        );
         self.record(NewActivity::new(ActivityAction::ConfigExported));
         Ok(ExportedConfig { text: exported.text, warnings: exported.warnings })
     }
 
     /// A reader: what restoring `request` would do. Writes nothing.
     pub(crate) fn preview_restore_config(&self, request: &Request) -> Result<RestoreConfigPreview> {
-        let (plan, _) = self.plan_restore(request)?;
+        let (plan, _, library) = self.plan_restore(request)?;
         let mut warnings = plan.warnings;
         if plumbing::needs_harness_review(self.repo_root())? {
             warnings.push(
@@ -70,6 +83,7 @@ impl Daemon {
                 harnesses: !plan.document.harnesses.is_empty(),
                 assignment: plan.document.assignment.is_some(),
                 notifications: plan.document.notifications.is_some(),
+                library: plan.document.library.is_some(),
             },
             harnesses: plan.harnesses,
             kept: plan.kept,
@@ -77,6 +91,7 @@ impl Daemon {
             paths: plan.paths,
             assignment: plan.assignment,
             notifications: plan.notifications,
+            library,
             app: plan.document.app,
             placed: plan.placed.iter().map(placement_view).collect(),
             sync: plan.sync.iter().map(placement_view).collect(),
@@ -86,17 +101,25 @@ impl Daemon {
         })
     }
 
-    /// The plan, and the Assignment revision it was made from. The
-    /// fingerprint covers that, the repo and the review besides what the
-    /// plan itself reads.
-    fn plan_restore(&self, request: &Request) -> Result<(Plan, u64)> {
+    /// The plan, the Assignment revision it was made from, and what it adds
+    /// to the Library's marks. The fingerprint covers the revision, the
+    /// marks, the repo and the review besides what the plan itself reads.
+    fn plan_restore(&self, request: &Request) -> Result<(Plan, u64, Option<LibraryRestore>)> {
         self.no_pending_rename()?;
         let root = self.repo_root();
         let current = self.store.get(self)?;
         let review = plumbing::needs_harness_review(root)?;
-        let context = format!("{:?} {} {review}", RepoIdentity::of(root), current.revision);
-        let plan = plan(&Repo::open(root)?, &self.cfg.machine_config, &current.assignment, request, &context)?;
-        Ok((plan, current.revision))
+        let repo = Repo::open(root)?;
+        let marks = request.parts.library.then(|| self.library.read());
+        let seen = marks.as_ref().map(|marks| (&marks.library, &marks.problem));
+        let context = format!("{:?} {} {review} {seen:?}", RepoIdentity::of(root), current.revision);
+        let mut plan = plan(&repo, &self.cfg.machine_config, &current.assignment, request, &context)?;
+        let mut library = None;
+        if let (Some(Marks { library: here, problem }), Some(wanted)) = (marks, &plan.document.library) {
+            plan.warnings.extend(problem);
+            library = Some(here.restored(wanted, &repo.item_ids()?, &plan.document.names)?.1);
+        }
+        Ok((plan, current.revision, library))
     }
 
     /// A rename that stopped between its writes has the Harness under either
@@ -122,7 +145,7 @@ impl Daemon {
         self.lock_repo(eng)?;
         let expected =
             req.fingerprint.as_deref().ok_or_else(|| Error::BadRequest("preview the restore first".into()))?;
-        let (plan, revision) = self.plan_restore(&req.request)?;
+        let (plan, revision, library) = self.plan_restore(&req.request)?;
         if plan.fingerprint != expected {
             return Err(Error::Conflict(
                 "this Machine's configuration changed since the preview; preview again".into(),
@@ -201,6 +224,10 @@ impl Daemon {
         match self.reconcile(eng) {
             Ok(failed) => errors.extend(failed.into_iter().filter(|e| !errors.contains(e)).collect::<Vec<_>>()),
             Err(e) => errors.push(format!("sync: {e}")),
+        }
+        if let Some(wanted) = plan.document.library.as_ref().filter(|_| library.is_some_and(|l| l.changes())) {
+            let restored = self.change_library(|here| Ok(here.restored(wanted, &[], &plan.document.names)?.0));
+            errors.extend(restored.err().map(|e| format!("favorites, pins and saved searches are not restored: {e}")));
         }
         self.event(Event::Status);
         for harness in plan.harnesses.iter().filter(|h| h.effect != HarnessEffect::Unchanged) {

@@ -181,7 +181,7 @@ You can save how this Machine is configured to a file, and restore it here later
 sk1ll config export laptop.toml             # readable only by you; --force replaces an existing file
 sk1ll config restore laptop.toml --dry-run  # what it would change here
 sk1ll config restore laptop.toml            # the same, then asks
-sk1ll config restore laptop.toml --only harnesses,assignment --map /mnt/data=~/data
+sk1ll config restore laptop.toml --only harnesses,assignment,library --map /mnt/data=~/data
 ```
 
 In the app, use **Export configuration** and **Restore configuration…** in Settings.
@@ -212,6 +212,17 @@ skills = [
   { name = "pdf", id = "01JX4M0V6Q8Z2N5T7R9W3Y1K4P", enabled = false },
 ]
 
+[library]
+favorites = [
+  { name = "pdf", id = "01JX4M0V6Q8Z2N5T7R9W3Y1K4P" },
+]
+pins = []
+
+[[library.searches]]
+name = "Recent imports"
+search = ""
+filters = { type = "import", changed_days = 7 }
+
 [app]
 theme = "dark"
 sidebar = true
@@ -220,7 +231,8 @@ check_updates = true
 ```
 
 - `[harnesses]` has the entries of `machine.toml` as you set them, with the same keys.
-- `[assignment]` has both defaults and every toggle of each Harness, by Item ID. A `name` is there for you to read, and restoring ignores it.
+- `[assignment]` has both defaults and every toggle of each Harness, by Item ID, and the [collections](#collections) that are on or off there, by their IDs. What a collection holds is in the skills repo, not here. A `name` is there for you to read, and restoring ignores it.
+- `[library]` has this Machine's favorites, pins and saved searches, by Item ID. A `name` is only for you to read here too.
 - `[app]` has the app's theme, sidebar, preferred editor and whether it looks for updates at startup. Only the app writes and restores this part. `sk1ll config export` leaves it out, and `sk1ll config restore` says that it skipped it.
 
 A part that is missing is left alone. The file can be 4 MiB at most. A file with a newer `version` is refused, and so is one with a key sk1ll doesn't know.
@@ -241,11 +253,13 @@ Paths inside your home folder are written as `~/…`. Any other path is written 
 
 ### What restoring does
 
-The Machine needs a skills repo first. The preview lists what changes for each Harness, the Assignment, notifications and the app, what sync would then place, and what stays behind in a Harness that is no longer synced. If anything it was based on changes before you confirm, restoring is refused and you preview again.
+The Machine needs a skills repo first. The preview lists what changes for each Harness, the Assignment, notifications, the Library's marks and the app, what sync would then place, and what stays behind in a Harness that is no longer synced. If anything it was based on changes before you confirm, restoring is refused and you preview again.
 
 - An entry in the file replaces the whole entry of that name in `machine.toml`. Comments and other keys there stay.
 - A Harness that is here but not in the file is left alone, with its Assignment.
-- Toggles for items this repo doesn't have are kept, and apply once the item arrives.
+- The preview names the collections that come on or go off in each Harness, and the items that change with them by what those collections hold here.
+- Toggles for items and collections this repo doesn't have are kept, listed, and apply once the item or collection arrives.
+- Favorites and pins are added to yours, new pins after the ones you have, and nothing is removed. A saved search in the file replaces yours of the same name. Marks of items this repo doesn't have are kept until it does.
 - A path that is outside your home folder or doesn't exist here is listed. Map it with `--map FROM=TO` or in the dialog. The longest matching `FROM` applies. A missing folder isn't an error: sync creates it when it first needs it.
 - A Harness that can't be restored, because its folder overlaps another's for example, stops the whole restore until you map its path or leave Harnesses out.
 - Nothing a Harness holds is removed or replaced other than by the usual sync, which keeps [recovered copies](#conflicts-and-adopt).
@@ -313,13 +327,15 @@ sk1ll assign codex --default-skills off     # default for new skills
 sk1ll assign codex --default-rules on       # default for new rules
 ```
 
-Changing a default first records every existing item's current value as an explicit toggle, so existing items keep their state.
+Changing a default first records the current value of every existing item that follows it as an explicit toggle, so existing items keep their state. An item that follows a collection gets no toggle and goes on following it.
 
-`sk1ll assign <harness> --copy-from <other>` gives a Harness exactly what another Harness of the same Machine has: both defaults and every explicit toggle, replacing its own, without recording anything for items that follow a default. Add `--from <machine>` to copy a linked Machine's Harness, and `--machine <machine>` to change one there. `sk1ll harnesses add --copy-assignment-from` does it for a Harness as it is added (see [Several config directories of one tool](#several-config-directories-of-one-tool)).
+Turning off something that an item still on there [requires](cli.md#requirements-and-recommendations) asks first. Scripts need `--yes`.
+
+`sk1ll assign <harness> --copy-from <other>` gives a Harness exactly what another Harness of the same Machine has: both defaults, every explicit toggle and every collection setting, replacing its own, without recording anything for items that follow a default. Add `--from <machine>` to copy a linked Machine's Harness, and `--machine <machine>` to change one there. `sk1ll harnesses add --copy-assignment-from` does it for a Harness as it is added (see [Several config directories of one tool](#several-config-directories-of-one-tool)).
 
 Item toggles use Item IDs. `sk1ll assign` resolves the name in the local repo and fails if there is no such item. A rename preserves the Item ID and keeps the Assignment on every Machine. Deleting an item and creating it again gives it a new ID, so it follows the defaults. That holds for an item re-created by hand too: Item IDs are never derived from names, so the Daemon or the next mutating command writes it a fresh one. Until an item has an Item ID it has no toggle and follows the defaults. Changing a default records every item's value by Item ID, so it is refused while a pending Pull leaves an item without one.
 
-An `assignment.json` file has this shape. The keys under `skills` and `rules` are Item IDs. Imports use the `skills` map. `new_harnesses_default` is what a harness without an entry gets: everything enabled (`true`, the default when it's missing) or everything off (`false`).
+An `assignment.json` file has this shape. The keys under `skills` and `rules` are Item IDs, and those under `collections`, which may be missing, are collection IDs. Imports use the `skills` map. `new_harnesses_default` is what a harness without an entry gets: everything enabled (`true`, the default when it's missing) or everything off (`false`).
 
 ```json
 {
@@ -328,7 +344,8 @@ An `assignment.json` file has this shape. The keys under `skills` and `rules` ar
       "new_skills_default": true,
       "new_rules_default": false,
       "skills": { "01KAC9SRJZ9Z5SSWRBQE76YS69": false },
-      "rules": {}
+      "rules": {},
+      "collections": { "01KACB2D8YV0M6T3QJ5N7RXW4E": true }
     }
   },
   "new_harnesses_default": true
@@ -336,6 +353,30 @@ An `assignment.json` file has this shape. The keys under `skills` and `rules` ar
 ```
 
 The file is `~/.local/state/sk1ll/assignment.json` (override with `--assignment` or `SK1LL_ASSIGNMENT`). It never enters the repo, and this Machine is the only one that decides it ([ADR 0004](adr/0004-assignment-is-machine-local.md)). The daemon watches it and applies hand edits as well as changes from the app and the CLI. A toggle whose Item ID no item has is inert and stays, so an item that comes back finds its toggle again. The app's Assignment matrix offers Undo for the latest change while the Assignment is still what that change left. Linked Machines can see the Assignment, and change it only [if you let them](machines.md#change-another-machines-assignment).
+
+### Collections
+
+A collection is a named group of Skills, Imports and Rules that you turn on or off in a Harness as one.
+
+```sh
+sk1ll collection create 'Rust development' clippy cargo-audit rule:rust-style
+sk1ll collection on 'Rust development' --harness claude
+sk1ll collection add 'Rust development' miri      # on in claude too, from now on
+```
+
+What it holds is in `collections.toml` in the skills repo, by Item ID. An edit is a Draft change, `other:collections.toml`; commit it to share it with linked Machines. Where it is on is in this Machine's Assignment and is never shared.
+
+In each Harness, the first of these that applies decides whether an item is on:
+
+1. The item's own toggle.
+2. The collections it is in that are on or off there. If they disagree, on wins.
+3. The Harness's default.
+
+So an item with a toggle of its own doesn't follow its collections. `sk1ll collection on` and `off` say how many such items there are, and `--clear-items` removes those toggles in the same change. `sk1ll collection unset` lets a collection decide nothing in a Harness any more, which is how a new one starts.
+
+A commit from another Machine that adds an item to a collection turns that item on wherever the collection is on here. Renaming or forking an item keeps it in its collections. A deleted item is a member again once you restore it, and a deleted collection is on where it was once you restore `other:collections.toml`.
+
+If `collections.toml` can't be read, a Machine that has a collection on or off doesn't sync until it can be. `sk1ll lint` says what is wrong with it. [ADR 0018](adr/0018-collections-are-shared-their-activation-is-not.md) has the reasons.
 
 ## Backup
 
@@ -347,3 +388,7 @@ automatic = true   # push every commit in the background; default: false
 ```
 
 The backup itself is the skills repo's `origin` remote. See [Back up to a Git remote](machines.md#back-up-to-a-git-remote).
+
+## Favorites, pins and saved searches
+
+This Machine's favorites, pins and saved searches are in `library.json`, in the same directory as `assignment.json`. They never enter the repo ([ADR 0020](adr/0020-library-marks-are-machine-local.md)). Change them in the app's Library or with `sk1ll favorite`, `sk1ll pin` and `sk1ll searches`, not in the file. If sk1ll can't read the file, the Library goes on without them, and the next change moves it to `library.json.unreadable` first.

@@ -8,12 +8,14 @@ use std::path::{Component, Path, PathBuf};
 use super::markdown::{self, Frontmatter, Reference};
 use super::{Finding, LintReport, Severity};
 use crate::baseline_check::{Metadata, TreeFile};
+use crate::collections::{COLLECTIONS_FILE, Collections};
 use crate::config_file::{Entry, open_entry};
 use crate::content::{MAX_FILE_BYTES, pinned};
 use crate::instructions::INSTRUCTIONS_DIR;
 use crate::item_id::{item_for_path, working_inventory};
 use crate::lock::LOCK_FILE;
 use crate::manifest::{MANIFEST_FILE, Manifest};
+use crate::relations::{RELATIONS_FILE, Relations};
 use crate::skill::{ID_FILE, IMPORTED_DIR, PERSONAL_DIR, frontmatter_field, split_frontmatter};
 use crate::tags::TAGS_FILE;
 use crate::{Error, IoExt, ItemRef, Result};
@@ -29,6 +31,7 @@ pub(super) fn lint(root: &Path) -> Result<LintReport> {
     let mut lint = Lint { root: root.canonicalize().at(root)?, findings: Vec::new(), checked: BTreeSet::new() };
     let manifest = lint.metadata();
     lint.tags();
+    lint.collections();
     for dir in [PERSONAL_DIR, IMPORTED_DIR] {
         for (name, kind) in lint.entries(dir) {
             lint.skill(dir, &name, kind, manifest.as_ref());
@@ -43,6 +46,7 @@ pub(super) fn lint(root: &Path) -> Result<LintReport> {
         lint.vendored(name);
     }
     lint.item_ids(manifest.as_ref());
+    lint.relations();
     let Lint { mut findings, checked, .. } = lint;
     findings.sort_by_cached_key(|f| {
         (f.severity, f.item.clone(), f.path.clone(), f.line, f.code.clone(), f.message.clone())
@@ -183,6 +187,140 @@ impl Lint {
             format!("{TAGS_FILE} can't be read, so no item shows its tags and none can be edited: {why}"),
             format!("Fix {TAGS_FILE}, or go back to the last commit's with `sk1ll restore other:{TAGS_FILE}`"),
         );
+    }
+
+    /// `collections.toml`, which decides what the Harnesses get that have a
+    /// collection on or off.
+    fn collections(&mut self) {
+        let all = match Collections::load(&self.root) {
+            Ok(all) => all,
+            Err(e) => {
+                let (why, line) = one_line(&reason(&e));
+                self.push(
+                    "invalid-collections",
+                    Grade::Error,
+                    None,
+                    COLLECTIONS_FILE,
+                    line,
+                    format!(
+                        "{COLLECTIONS_FILE} can't be read, so no collection is shown or can be edited, and a Machine \
+                         with any of them on or off doesn't sync until it can be: {why}"
+                    ),
+                    format!(
+                        "Fix {COLLECTIONS_FILE}, or go back to the last commit's with \
+                         `sk1ll restore other:{COLLECTIONS_FILE}`"
+                    ),
+                );
+                return;
+            }
+        };
+        let mut named: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for c in all.iter() {
+            named.entry(c.name.trim().to_lowercase()).or_default().push(format!("`{}` ({})", c.name, c.id));
+        }
+        for same in named.values().filter(|same| same.len() > 1) {
+            self.push(
+                "duplicate-collection",
+                Grade::Warning,
+                None,
+                COLLECTIONS_FILE,
+                None,
+                format!("{} collections have the same name, as after a merge: {}", same.len(), same.join(", ")),
+                "Rename or delete one by its ID (`sk1ll collection rename <id> <name>`, `sk1ll collection delete <id>`)",
+            );
+        }
+        // An item that couldn't be read may be the one that is missing.
+        let inventory = working_inventory(&self.root);
+        if !inventory.errors.is_empty() {
+            return;
+        }
+        let known: BTreeSet<_> = inventory.items.iter().filter_map(|(_, id)| id.as_ref()).collect();
+        for c in all.iter() {
+            let absent: Vec<String> =
+                c.items.iter().filter(|id| !known.contains(id)).map(ToString::to_string).collect();
+            if absent.is_empty() {
+                continue;
+            }
+            self.push(
+                "absent-member",
+                Grade::Possible,
+                None,
+                COLLECTIONS_FILE,
+                None,
+                format!("The collection `{}` holds IDs that no item here has: {}", c.name, absent.join(", ")),
+                format!(
+                    "Nothing, if those items were deleted on purpose or are still to come: restoring one makes it a \
+                     member again. Or take them out (`sk1ll collection remove {} <id>`)",
+                    c.id
+                ),
+            );
+        }
+    }
+
+    /// `relations.toml`: what is declared must be there, and lead somewhere.
+    /// Where it is on differs by Machine, so that is no finding here.
+    fn relations(&mut self) {
+        let relations = match Relations::load(&self.root) {
+            Ok(relations) => relations,
+            Err(e) => {
+                let (why, line) = one_line(&reason(&e));
+                return self.push(
+                    "invalid-relations",
+                    Grade::Error,
+                    None,
+                    RELATIONS_FILE,
+                    line,
+                    format!(
+                        "{RELATIONS_FILE} can't be read, so what the items require and recommend is unknown: {why}"
+                    ),
+                    format!(
+                        "Fix {RELATIONS_FILE}, or go back to the last commit's with `sk1ll restore \
+                         other:{RELATIONS_FILE}`"
+                    ),
+                );
+            }
+        };
+        let inventory = working_inventory(&self.root);
+        let items = inventory.items;
+        // An item that couldn't be read may be the one that is missing.
+        let missing = match inventory.errors.is_empty() {
+            true => crate::relations::missing(&items, &relations),
+            false => Vec::new(),
+        };
+        for (item, needed, source) in missing {
+            let title = |item: &ItemRef| match item {
+                ItemRef::Rule(name) => format!("Rule `{name}`"),
+                other => format!("Skill `{}`", other.name()),
+            };
+            let from = source.map(|source| format!(" from {source}")).unwrap_or_default();
+            self.push(
+                "missing-requirement",
+                Grade::Error,
+                Some(&item),
+                RELATIONS_FILE,
+                None,
+                format!("{} requires the {}, which the repo doesn't have", title(&item), title(&needed)),
+                // A name from the file could mean anything to a shell.
+                match [&item, &needed].iter().all(|item| crate::imports::validate_name(item.name()).is_ok()) {
+                    true => format!(
+                        "Add `{needed}`{from}, or remove the requirement (`sk1ll requires {item} --remove {needed}`)"
+                    ),
+                    false => format!("Add what is missing, or remove the requirement from {RELATIONS_FILE}"),
+                },
+            );
+        }
+        for cycle in crate::relations::Graph::new(&items, &relations).cycles() {
+            let way: Vec<_> = cycle.iter().chain(cycle.first()).map(|item| format!("`{item}`")).collect();
+            self.push(
+                "requirement-cycle",
+                Grade::Warning,
+                cycle.first(),
+                RELATIONS_FILE,
+                None,
+                format!("Requirements go in a circle: {}", way.join(" requires ")),
+                "Remove a requirement, or make it a recommendation, if one of them works without the other",
+            );
+        }
     }
 
     /// The entries of a content folder. sk1ll's staging directories are left

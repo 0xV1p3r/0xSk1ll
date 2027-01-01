@@ -7,6 +7,7 @@
 pub mod assignment;
 pub mod baseline_check;
 pub mod bundled;
+pub mod collections;
 pub mod config_file;
 pub mod content;
 pub mod draft;
@@ -22,6 +23,7 @@ pub mod history;
 pub mod imports;
 pub mod instructions;
 pub mod item_id;
+pub mod library;
 pub mod lint;
 pub mod lock;
 pub mod machine;
@@ -32,6 +34,7 @@ pub mod portable;
 pub mod real_path;
 pub mod recovery;
 pub mod redact;
+pub mod relations;
 pub mod repo;
 pub mod search;
 pub mod skill;
@@ -91,6 +94,7 @@ macro_rules! failpoint_error {
 pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " (", env!("SK1LL_COMMIT"), ")");
 
 pub use assignment::{Assignment, HarnessAssignment, ToggleKind};
+pub use collections::{Collection, Collections};
 pub use draft::{
     Change, DraftItem, ItemRef, PullOutcome, REPO_BRANCH, Relation, default_commit_message, machine_author,
 };

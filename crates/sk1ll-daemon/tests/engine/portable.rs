@@ -331,7 +331,12 @@ fn a_restore_that_fails_half_way_says_what_it_did() {
         assert_eq!(read(&cfg.pending_config_copy()), original);
         assert!(done.errors[0].contains("the Assignment is restored, but machine.toml is not"), "{done:?}");
         assert!(read(&cfg.machine_config).ends_with("# by hand\n"));
-        assert!(!Assignment::load(&cfg.assignment).unwrap().harness("agent").skill_enabled(&id("pdf")));
+        assert!(
+            !Assignment::load(&cfg.assignment)
+                .unwrap()
+                .harness("agent")
+                .skill_enabled(Some(&id("pdf")), &Default::default())
+        );
         nothing_unwanted(&m, "left off");
 
         let done = restore(c, &req).await.unwrap();
@@ -405,5 +410,41 @@ fn a_bad_file_is_the_clients_mistake() {
         }
         let blocked = request(&format!("kind = \"{KIND}\"\nversion = 1\n[harnesses.x]\nskills = \"nowhere\"\n"));
         assert_eq!(restore(engine.client(), &blocked).await.unwrap_err().status, Some(400));
+    });
+}
+
+#[test]
+fn a_restore_adds_to_the_librarys_marks_as_previewed() {
+    use sk1ll_daemon::local_api::EditLibrary;
+    let (m, cfg) = fixture();
+    let _home = m.home.enter();
+    with_items(&m, &cfg);
+    runtime(m.home.dirs()).block_on(async {
+        let engine = writer(&cfg);
+        let c = engine.client();
+        let edit = |edit: EditLibrary| async move { c.call::<ep::EditLibrary>((), &edit).await.unwrap() };
+        edit(EditLibrary { favorite: vec![id("pdf")], pin: vec![id("web")], ..Default::default() }).await;
+        let file = export(c).await;
+        assert!(file.contains("name = \"pdf\", id = \"pdf\" }"), "{file}");
+        let same = preview(c, &request(&file)).await.unwrap();
+        assert!(same.contents.library && !same.library.unwrap().changes());
+
+        let other = EditLibrary { unfavorite: vec![id("pdf")], unpin: vec![id("web")], ..Default::default() };
+        edit(EditLibrary { pin: vec![id("pdf")], ..other }).await;
+        let seen = preview(c, &request(&file)).await.unwrap();
+        let library = seen.library.as_ref().unwrap();
+        assert_eq!((library.favorites.len(), library.pins[0].name.as_deref()), (1, Some("web")));
+        // A mark set since the preview makes it another restore.
+        edit(EditLibrary { favorite: vec![id("web")], ..Default::default() }).await;
+        let stale = RestoreConfigRequest { fingerprint: Some(seen.fingerprint), ..request(&file) };
+        assert_eq!(c.call::<ep::RestoreConfig>((), &stale).await.unwrap_err().status, Some(409));
+
+        let mut without = request(&file);
+        without.request.parts.library = false;
+        assert_eq!(preview(c, &without).await.unwrap().library, None);
+        let done = restore(c, &request(&file)).await.unwrap();
+        assert!(done.complete && done.errors.is_empty(), "{done:?}");
+        let marks = c.call::<ep::Library>((), &()).await.unwrap().marks;
+        assert_eq!((marks.favorites, marks.pins), (vec![id("pdf"), id("web")], vec![id("pdf"), id("web")]));
     });
 }

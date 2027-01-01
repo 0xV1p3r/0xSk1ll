@@ -6,14 +6,17 @@
 import activity from '../../contract/activity.json';
 import app from '../../contract/app.json';
 import assignmentHistory from '../../contract/assignment_history.json';
+import collections from '../../contract/collections.json';
 import content from '../../contract/content.json';
 import draft from '../../contract/draft.json';
 import harness from '../../contract/harness.json';
 import history from '../../contract/history.json';
 import imports from '../../contract/imports.json';
+import library from '../../contract/library.json';
 import machines from '../../contract/machines.json';
 import portable from '../../contract/portable.json';
 import recovery from '../../contract/recovery.json';
+import relations from '../../contract/relations.json';
 import status from '../../contract/status.json';
 import wire from '../../../sk1ll-proto/tests/wire.json';
 import type * as T from './types';
@@ -198,4 +201,24 @@ export const contract = [
   value<T.Discarded[]>()(recovery.discarded),
   value<T.ExportRecovered>()(recovery.export_recovered),
   value<T.RecoveryExport>()(recovery.recovery_export),
+  value<T.CollectionsView>()(collections.collections_view),
+  value<T.CreateCollection>()(collections.create_collection),
+  value<T.EditCollection>()(collections.edit_collection),
+  value<T.EditTagsOfMany>()(collections.edit_tags_of_many),
+  value<T.LibraryView>()(library.view),
+  value<T.LibraryMarks>()(library.marks),
+  tagged<T.ItemChanged, 'source'>()(library.changed_source),
+  names<T.LibraryPlacement>()(library.placement),
+  value<T.EditLibrary[]>()(library.edit),
+  value<T.SaveSearch>()(library.save_search),
+  names<T.RelationKind>()(relations.relation_kind),
+  names<T.LinkKind>()(relations.link_kind),
+  names<T.UnmetWhy>()(relations.unmet_why),
+  value<T.ItemRelations>()(relations.item_relations),
+  value<T.RelationsView>()(relations.relations_view),
+  value<T.EditRelations>()(relations.edit_relations),
+  tagged<T.PlannedChange, 'do'>()(relations.planned_change),
+  value<T.Impact>()(relations.impact),
+  value<T.RelatedImportsRequest>()(relations.related_imports_request),
+  value<T.RelatedImports>()(relations.related_imports),
 ];

@@ -257,13 +257,7 @@ pub fn without_cwd(source: &str) -> Option<String> {
 /// sources fetch in parallel. Auto-gc is off, so a fetch never repacks or
 /// prunes objects another caller is reading at a pinned commit.
 pub(crate) fn fetch(source: &str, base: &Path) -> Result<PathBuf> {
-    let url = resolve_url(source);
-    let url = if is_local_path(&url) && Path::new(&url).is_relative() {
-        base.join(&url).to_string_lossy().into_owned()
-    } else {
-        url
-    };
-    let cache = cache_dir_for(&url);
+    let (url, cache) = cached(source, base);
     let parent = cache.parent().expect("cache dir has a parent");
     fs::create_dir_all(parent).at(parent)?;
     let _turn = lock_cache(&cache)?;
@@ -291,6 +285,27 @@ pub(crate) fn fetch(source: &str, base: &Path) -> Result<PathBuf> {
     };
     fetched.map_err(|e| explain_github_failure(source, e))?;
     Ok(cache)
+}
+
+/// The URL git gets for `source`, and where its cache repo is.
+fn cached(source: &str, base: &Path) -> (String, PathBuf) {
+    let url = resolve_url(source);
+    let url = if is_local_path(&url) && Path::new(&url).is_relative() {
+        base.join(&url).to_string_lossy().into_owned()
+    } else {
+        url
+    };
+    let cache = cache_dir_for(&url);
+    (url, cache)
+}
+
+/// The cache repo of a `source` that was [fetched](fetch) before.
+pub(crate) fn fetched(source: &str, base: &Path) -> Result<PathBuf> {
+    let (_, cache) = cached(source, base);
+    match cache.join(".git").is_dir() {
+        true => Ok(cache),
+        false => Err(Error::Invalid(format!("{source} hasn't been fetched yet; resolve it first"))),
+    }
 }
 
 /// The source's `HEAD` as of the last fetch, in its cache repo. The cache's

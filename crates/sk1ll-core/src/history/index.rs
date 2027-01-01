@@ -358,6 +358,22 @@ impl Index {
         Lineage { events, ambiguous }
     }
 
+    /// When the newest commit of [`lineage`](Self::lineage) was made.
+    pub(super) fn last_change(&self, key: &Key, here: &Place) -> Option<i64> {
+        let named = match key {
+            Key::Id(id) => {
+                let older = self.links.get(id).into_iter().flatten().filter_map(|link| link.older.first());
+                self.ids.get(id).and_then(|events| events.first()).into_iter().chain(older).map(|e| e.commit).min()
+            }
+            Key::Path(_) => None,
+        };
+        let unnamed = || {
+            let events = self.unnamed.get(here).filter(|_| self.head.get(here).is_some_and(Option::is_none))?;
+            events.first().map(|e| e.commit)
+        };
+        named.or_else(unnamed).map(|at| self.commits[at].at)
+    }
+
     /// Where the item is in the commit `at`; `None` if it isn't there.
     pub(super) fn place_in(&self, repo: &Repo, key: &Key, lineage: &Lineage, at: usize) -> Result<Option<Place>> {
         if let Some(event) = lineage.events.iter().find(|e| e.commit == at) {

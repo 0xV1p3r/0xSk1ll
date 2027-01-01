@@ -65,6 +65,7 @@ use crate::local_api::{AssignmentOrigin, Event, StatusView};
 use crate::peers::Peers;
 use crate::state::{self, PullRecord, RepoIdentity};
 use crate::store::AssignmentStore;
+use crate::store::library::LibraryFile;
 use crate::watch::WatchRoot;
 use crate::{Config, MachineLock};
 
@@ -72,6 +73,7 @@ mod activity;
 mod adopt;
 mod assignment;
 mod assignment_history;
+mod collections;
 mod content;
 mod explain;
 mod harness_rename;
@@ -79,6 +81,7 @@ mod harnesses;
 mod history;
 mod import;
 mod incoming;
+mod library;
 mod peers;
 mod placement;
 mod portable;
@@ -86,6 +89,7 @@ mod pull;
 mod read;
 mod reconcile;
 mod recovery;
+mod relations;
 mod snapshot;
 mod views;
 
@@ -123,6 +127,8 @@ pub(crate) struct Daemon {
     /// The skills repo: fixed for the life of the process.
     repo: PathBuf,
     pub(crate) store: AssignmentStore,
+    /// The marks on the Library ([`library`]).
+    library: LibraryFile,
     /// The Machines linked to this one.
     pub(crate) peers: Peers,
     /// What happened on this Machine ([`Daemon::record`]).
@@ -256,6 +262,7 @@ impl Daemon {
         };
         lifecycle.apply(&mut view);
         let d = Arc::new(Self {
+            library: LibraryFile::new(cfg.library_path()),
             cfg,
             machine_id,
             repo,

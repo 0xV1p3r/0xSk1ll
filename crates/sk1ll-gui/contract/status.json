@@ -118,6 +118,9 @@
         }
       ]
     },
+    "library": {
+      "type": "library"
+    },
     "peers": {
       "type": "peers"
     },
@@ -201,6 +204,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {

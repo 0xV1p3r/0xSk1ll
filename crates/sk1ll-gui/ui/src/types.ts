@@ -5,6 +5,8 @@ export type ItemId = string;
 export type MachineStatus = 'blocked' | 'diverged' | 'conflict' | 'behind' | 'drafting' | 'in_sync';
 export interface MachineReport {
   items: { item: ItemRef; id: ItemId; placed_in?: string[] }[];
+  // Its working tree's collections. Absent: a sk1ll that knows none, or they can't be read.
+  collections?: ReportedCollection[];
   inventory_complete?: boolean; inventory_error?: string;
   baseline: string | null; drafts: ItemRef[]; unpushed: ItemRef[];
   // `kind`: the preset a Harness is, or is an instance of (`claude` for a second Claude Code config directory); null for a custom one.
@@ -14,6 +16,7 @@ export interface MachineReport {
   pull_pending?: ItemRef[];
   push_refused?: string;
 }
+export interface ReportedCollection { id: ItemId; name: string; items: ItemId[] }
 // Where commits come from besides this Machine: `backup`, or a linked Machine's identity.
 export type Source = string;
 export interface StatusView {
@@ -86,10 +89,13 @@ export interface AddPeerRequest { destination: string; machine: string }
 export interface HarnessAssignment {
   new_skills_default: boolean; new_rules_default: boolean;
   skills: Record<string, boolean>; rules: Record<string, boolean>;
+  // By collection ID: on or off; one that isn't there decides nothing.
+  collections?: Record<string, boolean>;
 }
 // `new_harnesses_default`: what a Harness without an entry has.
 export interface Assignment { harnesses: Record<string, HarnessAssignment>; new_harnesses_default: boolean }
-export type ToggleKind = 'skill' | 'rule' | 'new_skills_default' | 'new_rules_default';
+// `collection`: `item_id` is the collection's.
+export type ToggleKind = 'skill' | 'rule' | 'collection' | 'new_skills_default' | 'new_rules_default';
 export interface ToggleChange { harness: string; kind: ToggleKind; item_id?: ItemId; name?: string; enabled: boolean | null }
 // `expected`: apply only to this revision, else HTTP 409 and nothing changes.
 export interface Expected { revision: number }
@@ -211,7 +217,7 @@ export interface ImportsView { imports?: ImportEntry[]; checked_at: number | nul
 export interface ImportUpdated { name: string; old_commit: string | null; new_commit: string; changed: boolean }
 export interface CommandError { message: string; status: number | null; unreachable: boolean }
 export interface DaemonConnection { reachable: boolean; message: string | null; retry_in_ms: number }
-export type DaemonEvent = { type: 'status' | 'draft' | 'peers' } | { type: 'assignment'; revision: number }
+export type DaemonEvent = { type: 'status' | 'draft' | 'peers' | 'library' } | { type: 'assignment'; revision: number }
   | { type: 'imports'; updates: ImportUpdate[] };
 
 export interface ItemView { id: ItemId | null;
@@ -253,11 +259,13 @@ export interface Finding { code: string; severity: Severity; uncertain: boolean;
 export interface LintReport { findings: Finding[]; checked: number }
 // Why an item is, or isn't, in this Machine's Harnesses (one, or all).
 export interface ExplainQuery { item: string; harness?: string }
-export type SettingSource = 'explicit' | 'harness_default' | 'new_harness_default';
+export type SettingSource = 'explicit' | 'collection' | 'harness_default' | 'new_harness_default';
 export type PlacementState = 'placed' | 'pending' | 'pending_removal' | 'conflict' | 'not_placed' | 'unknown';
 export interface ExplainIssue { message: string; action: string | null; command: string | null }
+// A collection the item is in that is set in the Harness; those that are on come first.
+export interface CollectionSetting { id: ItemId; name: string; on: boolean }
 export interface HarnessExplanation {
-  harness: string; setting: { source: SettingSource; enabled: boolean };
+  harness: string; setting: { source: SettingSource; enabled: boolean; collections: CollectionSetting[] };
   // Why it can't go there whatever its Assignment says; null: it applies.
   not_applicable: string | null;
   placement: { state: PlacementState; dest: string | null; mode: 'symlink' | 'copy' | null };
@@ -344,7 +352,7 @@ export interface AssignedItem { id: ItemId; item: ItemRef | null }
 // `previous` null: the history starts here. `origin` null: not recorded. `values`: how many toggles and defaults it changed.
 export interface AssignmentChange {
   revision: number; previous: number | null; at: number; origin: AssignmentOrigin | null; renamed: HarnessRenamed | null;
-  harnesses: string[]; items: AssignedItem[]; values: number; complete: boolean;
+  harnesses: string[]; items: AssignedItem[]; collections: { id: ItemId; name: string | null }[]; values: number; complete: boolean;
 }
 // `revision`: the Assignment's now. `problem`: why some of the history can't be shown.
 export interface AssignmentHistory { changes: AssignmentChange[]; more: boolean; revision: number; problem: string | null }
@@ -353,10 +361,12 @@ export interface CompareAssignmentsRequest { from: AssignmentPoint; to: Assignme
 export interface DefaultChange { before: boolean; after: boolean }
 // `before`, `after`: the explicit toggle, or null where it follows the default. `on_…`: whether it is on either way.
 export interface ItemToggleChange extends AssignedItem { kind: ToggleKind; before: boolean | null; after: boolean | null; on_before: boolean; on_after: boolean }
+// A collection's setting. `name` null: the repo has no such collection now.
+export interface CollectionChange { id: ItemId; name: string | null; before: boolean | null; after: boolean | null }
 // `here`: sk1ll syncs into it now. `own_…`: it has an entry; without one it has the default for new Harnesses.
 export interface HarnessComparison {
   harness: string; here: boolean; own_before: boolean; own_after: boolean;
-  new_skills_default: DefaultChange | null; new_rules_default: DefaultChange | null; items: ItemToggleChange[];
+  new_skills_default: DefaultChange | null; new_rules_default: DefaultChange | null; collections: CollectionChange[]; items: ItemToggleChange[];
 }
 export interface AssignmentComparison { from: number; to: number; renamed: HarnessRenamed[]; new_harnesses_default: DefaultChange | null; harnesses: HarnessComparison[] }
 export interface AssignmentChangeDetails { change: AssignmentChange; comparison: AssignmentComparison | null }
@@ -365,7 +375,7 @@ export type RestoreTarget = { what: 'undo'; revision: number } | { what: 'revisi
 export interface AssignmentToggle { harness: string; kind: ToggleKind; id: ItemId }
 // `include`: toggles changed again since that an undo takes back too. `fingerprint`: the preview's, which a restore needs.
 export interface RestoreAssignmentRequest { target: RestoreTarget; include?: AssignmentToggle[]; fingerprint?: string }
-export interface ChangedSince extends AssignedItem { harness: string; kind: ToggleKind; before: boolean | null; now: boolean | null; included: boolean }
+export interface ChangedSince extends AssignedItem { harness: string; kind: ToggleKind; collection: string | null; before: boolean | null; now: boolean | null; included: boolean }
 // `placements`: what the sync does because of it; null if that can't be told now.
 export interface AssignmentRestorePreview {
   fingerprint: string; changes: AssignmentComparison; changed_since: ChangedSince[];
@@ -377,7 +387,7 @@ export interface AppPreferences { theme?: ThemePreference; sidebar?: boolean; ed
 export interface ExportConfigRequest { app: AppPreferences | null }
 export interface ExportedConfig { text: string; warnings: string[] }
 export interface ConfigFile { path: string; text: string }
-export interface RestoreParts { harnesses: boolean; assignment: boolean; notifications: boolean }
+export interface RestoreParts { harnesses: boolean; assignment: boolean; notifications: boolean; library: boolean }
 // Paths in the file at `from`, or inside it, are at `to` here.
 export interface PathMapping { from: string; to: string }
 // `fingerprint`: the preview's, to restore; 409 if what it was made from changed since.
@@ -389,14 +399,18 @@ export interface HarnessRestore { name: string; effect: HarnessEffect; before: H
 export interface PathReview { from: string; to: string; harnesses: string[]; exists: boolean; portable: boolean; suggested: string | null }
 export interface Switched { before: boolean; after: boolean }
 // Only what differs. `synced` false: no such Harness is in use here, and its Assignment is kept for when one is.
-export interface HarnessAssignmentRestore { harness: string; synced: boolean; new_skills_default: Switched | null; new_rules_default: Switched | null; on: ItemRef[]; off: ItemRef[] }
+export interface HarnessAssignmentRestore { harness: string; synced: boolean; new_skills_default: Switched | null; new_rules_default: Switched | null; collections: CollectionChange[]; on: ItemRef[]; off: ItemRef[] }
 // `missing`: items this repo doesn't have; their toggles are kept and do nothing until it does.
 export interface AssignmentRestore { changed: boolean; new_harnesses_default: Switched | null; harnesses: HarnessAssignmentRestore[]; missing: { kind: ToggleKind; id: ItemId; name: string | null }[] }
+// A favorite or pin in the file. `item` null: this repo has no such item; `name`: what the file calls it. It is kept until the item is back.
+export interface RestoredMark { id: ItemId; item: ItemRef | null; name: string | null }
+// What the file adds to this Machine's marks; nothing is removed. `replaced`: saved searches whose name is taken here.
+export interface LibraryRestore { favorites: RestoredMark[]; pins: RestoredMark[]; searches: string[]; replaced: string[] }
 // `contents`: the parts the file has. `kept`: Harnesses only this Machine has, left alone. `not_detected`: built-in ones that
 // were on there because their folder was found, and aren't here. `unfinished`: an earlier restore stopped half-way.
 export interface RestoreConfigPreview {
   fingerprint: string; path: string; contents: RestoreParts; harnesses: HarnessRestore[]; kept: string[]; not_detected: string[];
-  paths: PathReview[]; assignment: AssignmentRestore | null; notifications: Switched | null; app: AppPreferences | null;
+  paths: PathReview[]; assignment: AssignmentRestore | null; notifications: Switched | null; library: LibraryRestore | null; app: AppPreferences | null;
   placed: PlacementView[]; sync: PlacementView[]; problems: string[]; warnings: string[]; unfinished: boolean;
 }
 // `complete` false: the Assignment is restored, machine.toml is not, and `paused` Harnesses are off. `previous`: a copy of
@@ -435,3 +449,62 @@ export interface ExportedEntry {
   displaced_at: number; state: RecoveryState; original_path: string; path: string; left_out?: string[];
 }
 export interface RecoveryExport { dest: string; entries: ExportedEntry[] }
+
+// Collections (`local_api/collections.rs`). Where one is on is in the Assignment.
+export interface CollectionView { id: ItemId; name: string; description: string | null; items: AssignedItem[] }
+// `problem`: collections.toml can't be read; sync then waits if the Assignment has any set.
+export interface CollectionsView { collections: CollectionView[]; problem: string | null }
+export interface CreateCollection { name: string; description?: string | null; items?: ItemRef[] }
+// `description` '' clears it. `remove_ids`: members no item has any more.
+export interface EditCollection { id: ItemId; name?: string | null; description?: string | null; add?: ItemRef[]; remove?: ItemRef[]; remove_ids?: ItemId[] }
+export interface EditTagsOfMany { items: ItemRef[]; add?: string[]; remove?: string[] }
+
+// This Machine's own marks on the Library (`local_api/library.rs`): never in git, and by Item ID.
+export type LibraryPlacement = 'unassigned' | 'unplaced' | 'unknown' | 'placed';
+// Unset fields are left out. `harness`, `placement`: on this Machine. `collection`: its ID. `broken`: has findings that are errors.
+export interface SavedFilters {
+  type?: ContentType; tag?: string; harness?: string; collection?: ItemId; placement?: LibraryPlacement; changed_days?: number;
+  favorite?: boolean; pinned?: boolean; findings?: boolean; broken?: boolean;
+}
+export interface SavedSearch { name: string; search: string; filters: SavedFilters }
+// `pins`: in the order they show. IDs no item has are kept. `problem`: the file couldn't be read, so none show; the next change keeps it aside.
+export interface LibraryMarks { favorites: ItemId[]; pins: ItemId[]; searches: SavedSearch[]; problem: string | null }
+export type ChangedSource = 'draft' | 'commit' | 'unknown';
+// When an item last changed, from its Draft files or the last commit that changed it. `at` null: unknown.
+export interface ItemChanged { item: ItemRef; id: ItemId | null; source: ChangedSource; at: number | null }
+// `sync_error`: the last sync failed, so the report of where items are is from before it.
+export interface LibraryView extends LibraryMarks { changed: ItemChanged[]; changed_problem: string | null; sync_error: string | null }
+export interface EditLibrary { favorite?: ItemId[]; unfavorite?: ItemId[]; pin?: ItemId[]; unpin?: ItemId[]; move_pin?: { id: ItemId; before: ItemId | null } | null }
+// `replace` false: 409 if the name is taken.
+export interface SaveSearch { search: SavedSearch; replace: boolean }
+
+// Relations (`local_api/relations.rs`). `refers`: only found in the text, a suggestion until the user declares it.
+export type RelationKind = 'requires' | 'recommends';
+export type LinkKind = RelationKind | 'refers';
+export interface Evidence { path: string; line: number; text: string }
+export interface Outgoing { kind: LinkKind; target: ItemRef; id: ItemId | null; present: boolean; source?: string; evidence: Evidence[] }
+export interface Incoming { kind: LinkKind; item: ItemRef; id: ItemId | null; evidence: Evidence[] }
+export type UnmetWhy = 'missing' | 'off' | 'not_applicable';
+// `via`: the items between the two; empty if it is required directly.
+export interface Unmet { needs: ItemRef; why: UnmetWhy; via: ItemRef[] }
+// `enabled` false: `unmet` is what turning it on there would lack.
+export interface HarnessRequirements { harness: string; enabled: boolean; unmet: Unmet[] }
+export interface CollectionName { id: ItemId; name: string }
+export interface DeletionImpact { required_by: ItemRef[]; recommended_by: ItemRef[]; referred_by: ItemRef[]; harnesses: string[]; collections: CollectionName[] }
+export interface ItemRelations {
+  item: ItemRef; id: ItemId | null; outgoing: Outgoing[]; incoming: Incoming[]; collections: CollectionName[];
+  // Each starts with this item.
+  cycles: ItemRef[][]; harnesses: HarnessRequirements[]; deletion: DeletionImpact; problem: string | null;
+}
+export interface RelationSummary { item: ItemRef; id: ItemId | null; requires: ItemRef[]; missing: ItemRef[]; unmet_in: string[]; suggestions: number }
+export interface RelationsView { items: RelationSummary[]; cycles: ItemRef[][]; problem: string | null }
+export interface SetRelation { target: ItemRef; kind: RelationKind; source?: string }
+export interface EditRelations { item: ItemRef; set?: SetRelation[]; remove?: ItemRef[] }
+export type PlannedChange = { do: 'assignment'; machine?: string; changes: AssignmentChanges } | { do: 'harness'; harness: string; enabled: boolean }
+  | { do: 'delete_item'; item: ItemRef } | { do: 'edit_collection'; edit: EditCollection } | { do: 'delete_collection'; id: ItemId };
+export interface HarnessImpact { harness: string; on: ItemRef[]; off: ItemRef[]; unmet: (Unmet & { item: ItemRef })[] }
+export interface Impact { harnesses: HarnessImpact[]; required_by: ItemRef[]; problem: string | null }
+export interface RelatedImportsRequest { source: string; git_ref: string; commit: string; paths: string[] }
+// `path` null: the source doesn't have it.
+export interface RelatedImport { name: string; path: string | null; description: string | null; installed: ItemRef | null; mentioned_by: string[]; evidence: Evidence[] }
+export interface RelatedImports { related: RelatedImport[] }

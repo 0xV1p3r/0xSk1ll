@@ -13,6 +13,7 @@ import { cn } from '@/lib/utils';
 import { toast } from './toast';
 import { api, errorStatus } from './api';
 import { useMutation, useResource } from './hooks';
+import { useImpactConfirm } from './impact';
 import { plural } from './model';
 import { ErrorNotice, Loading, Pending } from './shared';
 import { InstanceDialog, type InstanceForm } from './HarnessInstance';
@@ -187,12 +188,15 @@ export function ChangeDialog({ change, preset = false, copyFrom, onClose, onBack
       throw error;
     }
   };
-  const applyChange = () => { clearAttempt(); void apply.run(() => conflictAware(() => api.applyHarness({ change, fingerprint: preview.data?.fingerprint, ...copy })), result => {
+  const impact = useImpactConfirm();
+  // Only a change that leaves the Harness off takes its items away.
+  const agreed = async () => !preview.data || !!preview.data.after || impact.ask([{ change: { do: 'harness', harness: change.name, enabled: false } }], { title: `Turn off ${change.name}?`, confirm: 'Turn off anyway' });
+  const applyChange = async () => { if (!await agreed()) return; clearAttempt(); void apply.run(() => conflictAware(() => api.applyHarness({ change, fingerprint: preview.data?.fingerprint, ...copy })), result => {
     if (result.errors.length) return setFailed(result.errors);
     toast({ title: 'Harness changed', description: 'Its Skills and Rules are up to date.' });
     finish();
   }); };
-  const takeOutAndApply = () => { clearAttempt(); void takeOut.run(() => conflictAware(() => api.takeOutHarness({ change, fingerprint: preview.data?.fingerprint })), result => {
+  const takeOutAndApply = async () => { if (!await agreed()) return; clearAttempt(); void takeOut.run(() => conflictAware(() => api.takeOutHarness({ change, fingerprint: preview.data?.fingerprint })), result => {
     if (!result.applied) return setNotTakenOut(result);
     if (result.errors.length) return setFailed(result.errors);
     toast({ title: change.op === 'remove' ? `${preset ? 'Reset' : 'Removed'} ${change.name}` : `Turned off ${change.name}`, description: `Removed ${plural(result.taken_out.length, 'item')} from it.` });
@@ -227,9 +231,9 @@ export function ChangeDialog({ change, preset = false, copyFrom, onClose, onBack
         {preview.error && !preview.loading && onBack && <Button variant="outline" onClick={onBack}>Back</Button>}
         {(apply.error || takeOut.error || preview.error) && !preview.loading && !busy && <Button variant="outline" onClick={() => void refreshPreview()}>Preview again</Button>}
         {offersTakeOut ? <>
-          <Button variant="outline" disabled={!ready} onClick={applyChange}><Pending pending={apply.pending}>Keep files and {verb}</Pending></Button>
-          <Button disabled={!ready} onClick={takeOutAndApply}><Pending pending={takeOut.pending}>Remove files and {verb}</Pending></Button></>
-          : <Button disabled={!ready} onClick={applyChange}><Pending pending={apply.pending}>Apply</Pending></Button>}</>}</DialogFooter>
+          <Button variant="outline" disabled={!ready} onClick={() => void applyChange()}><Pending pending={apply.pending}>Keep files and {verb}</Pending></Button>
+          <Button disabled={!ready} onClick={() => void takeOutAndApply()}><Pending pending={takeOut.pending}>Remove files and {verb}</Pending></Button></>
+          : <Button disabled={!ready} onClick={() => void applyChange()}><Pending pending={apply.pending}>Apply</Pending></Button>}</>}</DialogFooter>{impact.dialog}
     </DialogContent></Dialog>;
 }
 

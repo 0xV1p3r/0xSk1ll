@@ -4,13 +4,14 @@ use std::io::IsTerminal;
 
 use anyhow::{Result, bail};
 use clap::Subcommand;
+use sk1ll_core::ItemId;
 use sk1ll_core::assignment::ToggleKind;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AssignedItem, AssignmentChangeView, AssignmentComparison, AssignmentHistoryQuery, AssignmentOrigin,
     AssignmentPoint, AssignmentRestorePreview, AssignmentToggle, CompareAssignmentsRequest, DefaultChange,
-    DeleteNamedAssignment, NamedAssignment, RenameNamedAssignment, RestoreAssignmentRequest, RestoreTarget,
-    SaveNamedAssignment,
+    DeleteNamedAssignment, HarnessComparison, NamedAssignment, RenameNamedAssignment, RestoreAssignmentRequest,
+    RestoreTarget, SaveNamedAssignment,
 };
 
 use crate::session::{Session, since, utc};
@@ -34,7 +35,8 @@ pub(crate) enum AssignmentsCmd {
         /// Only changes of this harness, under its earlier names too
         #[arg(long)]
         harness: Option<String>,
-        /// Only changes of this item: skill:<name>, rule:<name> or an Item ID
+        /// Only changes of this item and the collections it is in now, or of one collection: skill:<name>,
+        /// rule:<name>, collection:<name> or an ID
         #[arg(long)]
         item: Option<String>,
         #[arg(long)]
@@ -299,7 +301,10 @@ fn print_preview(s: &Session, preview: &AssignmentRestorePreview) {
     print_comparison(&preview.changes);
     for since in &preview.changed_since {
         let what = if since.included { "goes back too" } else { "left alone; `--include-changed` takes it back too" };
-        let item = item(&since.item, since.kind);
+        let item = match since.kind {
+            ToggleKind::Collection => collection(since.collection.as_deref(), &since.item.id),
+            kind => item(&since.item, kind),
+        };
         let line = format!("changed since: {item} in {} is {} now, {what}", since.harness, toggle(since.now));
         println!("{}", terminal_text(&line));
     }
@@ -336,8 +341,9 @@ fn print_change(change: &AssignmentChangeView) {
         None => {
             let harnesses =
                 if change.harnesses.is_empty() { "new harnesses".into() } else { change.harnesses.join(", ") };
-            let names: Vec<_> =
-                change.items.iter().map(|i| i.item.as_ref().map_or(i.id.to_string(), ToString::to_string)).collect();
+            let collections = change.collections.iter().map(|c| collection(c.name.as_deref(), &c.id));
+            let items = change.items.iter().map(|i| i.item.as_ref().map_or(i.id.to_string(), ToString::to_string));
+            let names: Vec<_> = collections.chain(items).collect();
             format!("{harnesses}: {} {}", plural(change.values, "value", "values"), names.join(", "))
         }
     };
@@ -349,8 +355,15 @@ fn on_off(on: bool) -> &'static str {
     if on { "on" } else { "off" }
 }
 
+/// A toggle, or a collection's setting. Without one, an item follows its
+/// collections or the default, and a collection decides nothing.
 fn toggle(value: Option<bool>) -> &'static str {
-    value.map_or("following the default", on_off)
+    value.map_or("not set", on_off)
+}
+
+/// A collection by its name, or its ID if the repo has none by it now.
+fn collection(name: Option<&str>, id: &ItemId) -> String {
+    name.map_or_else(|| format!("unknown collection {id}"), |name| format!("collection:{name}"))
 }
 
 /// An item by its name, or its ID if none has it.
@@ -383,13 +396,30 @@ fn print_comparison(comparison: &AssignmentComparison) {
         }
         default("new skills", harness.new_skills_default);
         default("new rules", harness.new_rules_default);
+        for c in &harness.collections {
+            let name = collection(c.name.as_deref(), &c.id);
+            line(format!("  {name}: {} -> {}", toggle(c.before), toggle(c.after)));
+        }
         for i in &harness.items {
             let effect = if i.on_before == i.on_after { "stays" } else { "is then" };
             let toggles = match i.before == i.after {
-                true => "follows the default".into(),
+                true => {
+                    let rule = i.kind == ToggleKind::Rule;
+                    let default = if rule { harness.new_rules_default } else { harness.new_skills_default };
+                    match (harness.collections.is_empty(), default.is_some()) {
+                        (true, _) => "follows the default",
+                        (false, false) => "follows its collections",
+                        (false, true) => "follows its collections or the default",
+                    }
+                    .into()
+                }
                 false => format!("{} -> {}", toggle(i.before), toggle(i.after)),
             };
             line(format!("  {}: {toggles} ({effect} {})", item(&i.item, i.kind), on_off(i.on_after)));
         }
+    }
+    let moved = |h: &HarnessComparison| !h.collections.is_empty() && h.items.iter().any(|i| i.before == i.after);
+    if comparison.harnesses.iter().any(moved) {
+        println!("what a collection holds is not recorded: these are its items as they are now");
     }
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, History, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
+import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Alert, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
@@ -18,6 +18,7 @@ import { CommandPalette } from './CommandPalette';
 import { Machines } from './Machines';
 import { peerName, peerNeedsAttention, sourceName } from './machines';
 import { ResolveDialog } from './Resolve';
+import { Collections } from './Collections';
 import { Matrix } from './Matrix';
 import { Draft, type DraftSession, type DraftTarget } from './Draft';
 import { Conflicts } from './Conflicts';
@@ -48,6 +49,7 @@ const screens = {
   Draft: { icon: FilePen, description: "Changes here are already live in this Machine's Harnesses. Commit to save them to history and send them to linked Machines.", keywords: 'commit push pull discard changes restore baseline' },
   Conflicts: { icon: TriangleAlert, description: 'Skills and Rules that were changed directly in a Harness, and copies sk1ll kept. Choose which version to keep.', keywords: 'resolve adopt overwrite recovered recovery copies' },
   Imports: { icon: ArrowDownToLine, description: 'Skills that come from other git repos. Updates go into the Draft, so they are live at once; review them before you commit.', keywords: 'update upstream' },
+  Collections: { icon: Layers, description: 'Groups of Skills, Imports and Rules to turn on or off together. Linked Machines share what is in them; each Machine has its own settings for where they are on.', keywords: 'group bundle set members' },
   Assignment: { icon: LayoutGrid, description: 'Choose which Skills and Rules each Harness gets. Changes take effect immediately.', keywords: 'matrix toggle enable default' },
   Machines: { icon: Monitor, description: "Linked Machines exchange commits directly over SSH. Each applies the other's commits automatically.", keywords: 'peers connect link ssh' },
   Activity: { icon: History, description: 'What changed on this Machine and when. This log stays on this Machine. It holds names, not content.', keywords: 'log timeline history events commits backup' },
@@ -137,7 +139,7 @@ export function App() {
   const [reachable, setReachable] = useState<boolean>();
   const [error, setError] = useState('');
   const [socket, setSocket] = useState('Default Daemon socket');
-  const [revisions, setRevisions] = useState({ content: 0, imports: 0, machines: 0 });
+  const [revisions, setRevisions] = useState({ content: 0, library: 0, imports: 0, machines: 0 });
   const requestStatus = useRef<(manual: boolean) => void>(() => {});
   const invalidate = useCallback((topics: Topic[], manual = false) => {
     if (topics.includes('status')) requestStatus.current(manual);
@@ -192,7 +194,7 @@ export function App() {
     setOpenAdd(0); setConnect(0);
     setScreen(next);
     window.location.hash = screenHash(next);
-    if (next === 'Machines' || next === 'Assignment') void refreshPeers();
+    if (next === 'Machines' || next === 'Assignment' || next === 'Collections') void refreshPeers();
     if (next === 'Imports') void refreshImports();
     if (next === 'Library' && ready) void refreshSkills();
     return true;
@@ -280,7 +282,7 @@ export function App() {
     const pollMachines = setInterval(() => invalidate(['machines']), 15000);
     const unlisteners: (() => void)[] = [];
     const subscriptions = [
-      ...['status', 'draft', 'assignment', 'imports', 'peers'].map(name => listen(name, () => hint(eventTopics(name)))),
+      ...['status', 'draft', 'assignment', 'library', 'imports', 'peers'].map(name => listen(name, () => hint(eventTopics(name)))),
       listen<DaemonConnection>('daemon-connection', event => {
         if (!alive) return;
         if (!event.payload.reachable) setError(event.payload.message ?? 'Daemon is unreachable');
@@ -406,7 +408,9 @@ export function App() {
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
         {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? skills.loading && !skills.error ? <Loading />
           : <Button variant="outline" size="sm" className="self-start" aria-disabled={skills.loading} onClick={() => { if (!skills.loading) void refreshSkills(); }}><Pending pending={skills.loading}>Retry</Pending></Button>
-          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
+          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
+        {screen === 'Collections' && (skills.data ? <Collections revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
+          : <><ErrorNotice error={skills.error} />{!skills.error && <Loading />}</>)}
         {screen === 'Assignment' && <Matrix revision={revision + revisions.machines} status={status} target={matrixTarget} />}
         {screen === 'Machines' && <Machines peers={peers} status={status} changed={changed} target={machineTarget} connect={connect} />}
         {screen === 'Draft' && <Draft peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}

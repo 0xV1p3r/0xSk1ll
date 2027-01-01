@@ -1,6 +1,6 @@
 # The Assignment has a history
 
-Status: accepted and implemented. Amends [ADR 0004](0004-assignment-is-machine-local.md), which said there is no Assignment log.
+Status: accepted and implemented. Amends [ADR 0004](0004-assignment-is-machine-local.md), which said there is no Assignment log. Amended by [ADR 0018](0018-collections-are-shared-their-activation-is-not.md): an Assignment also says which collections are on, and "toggle" below includes those settings.
 
 Any app, command, hand edit or allowed linked Machine can change an Assignment, and one bulk change can move hundreds of toggles. The app could undo only its own latest change, for ten seconds. Afterwards nobody could tell what had been on, or who turned it off.
 
@@ -28,6 +28,10 @@ The history keeps the last 500 changes, and fewer if the file would pass 4 MiB. 
 Both write whole Harness entries. They keep defaults, the toggles a changed default gave existing items, toggles of absent items and `new_harnesses_default` exactly, and give no item a toggle it didn't have. Replaying the opposite toggles through the ordinary write would add some.
 
 Both are previewed first. The apply names the preview's fingerprint, which covers the present revision and Assignment, the target and the result. It is refused with 409 if any of them moved on. The result is one revision with the origin undo or restore, so it can be undone too.
+
+## Collections
+
+A collection's setting is recorded, compared, undone and restored like a toggle. What the collection holds is in the repo, and the history doesn't record it. So a comparison works out which items a setting turned on or off from what the collection holds now, on both sides, and says so. An item that joined or left since then can be shown differently from how it was. Undo and restore are exact, because they write the setting and not its effect.
 
 ## Harness renames
 

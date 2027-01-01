@@ -44,6 +44,10 @@ pub struct MachineReport {
     /// items in drafts or unpushed commits.
     #[serde(default)]
     pub items: Vec<ReportedItem>,
+    /// The collections of its working tree, which its Assignment may have on
+    /// or off. `None`: a sk1ll that knows none, or they can't be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collections: Option<Vec<ReportedCollection>>,
     #[serde(default)]
     pub inventory_complete: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -82,6 +86,14 @@ pub struct ReportedHarness {
     pub name: String,
     #[serde(default)]
     pub kind: Option<String>,
+}
+
+/// A collection of the working tree: what it is called and holds.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ReportedCollection {
+    pub id: ItemId,
+    pub name: String,
+    pub items: Vec<ItemId>,
 }
 
 /// One skill or rule in the working tree.
@@ -141,15 +153,15 @@ pub fn headline(r: &MachineReport) -> MachineStatus {
 pub struct ToggleChange {
     pub harness: String,
     pub kind: ToggleKind,
-    /// The item an item toggle is for. Any id is accepted: one no item has
+    /// The item an item toggle is for, or the collection. Any id is accepted: one no item has
     /// is inert until such an item appears.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_id: Option<ItemId>,
     /// The item's name, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// `null` removes an item's explicit toggle so it follows the default
-    /// again; defaults always need a value.
+    /// `null` removes an item's explicit toggle, so it follows its
+    /// collections or the default again, or a collection's setting; defaults always need a value.
     pub enabled: Option<bool>,
 }
 

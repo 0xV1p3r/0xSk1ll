@@ -9,11 +9,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use clap::{Subcommand, ValueEnum};
 use sk1ll_core::HarnessChoice;
+use sk1ll_core::assignment::ToggleKind;
 use sk1ll_core::portable::{MAX_BYTES, Request, read_file, write_file};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AssignmentRestore, ExportConfigRequest, HarnessEffect, HarnessRestore, PathMapping, RestoreConfigPreview,
-    RestoreConfigRequest, RestoreParts, Switched,
+    AssignmentRestore, ExportConfigRequest, HarnessEffect, HarnessRestore, LibraryRestore, PathMapping,
+    RestoreConfigPreview, RestoreConfigRequest, RestoreParts, RestoredMark, Switched,
 };
 
 use crate::session::Session;
@@ -21,7 +22,7 @@ use crate::{confirm, names_only, plural, terminal_text};
 
 #[derive(Subcommand)]
 pub(crate) enum ConfigCmd {
-    /// Write this Machine's Harnesses, Assignment and notification setting to a file (default: stdout)
+    /// Write this Machine's Harnesses, Assignment, notification setting and Library marks to a file (default: stdout)
     #[command(after_help = "The file has no credentials, and nothing of this Machine's name, links or backup.")]
     Export {
         file: Option<PathBuf>,
@@ -56,6 +57,8 @@ pub(crate) enum Part {
     Harnesses,
     Assignment,
     Notifications,
+    /// Favorites, pins and saved searches
+    Library,
 }
 
 impl ConfigCmd {
@@ -83,6 +86,7 @@ pub(crate) fn run(s: &Session, command: ConfigCmd) -> Result<()> {
                 harnesses: part(Part::Harnesses),
                 assignment: part(Part::Assignment),
                 notifications: part(Part::Notifications),
+                library: part(Part::Library),
             };
             let request = Request { document: read(&file)?, parts, mappings: map };
             restore(s, request, dry_run, yes)
@@ -212,6 +216,10 @@ fn print_preview(s: &Session, p: &RestoreConfigPreview, parts: RestoreParts) -> 
         changes = true;
         println!("notifications: turned {}", on_off(after));
     }
+    if let Some(library) = &p.library {
+        changes |= library.changes();
+        print_library(library);
+    }
     if !p.placed.is_empty() {
         println!("sk1ll placed this where a Harness stops syncing; it stays there, no longer managed:");
         for placed in &p.placed {
@@ -262,6 +270,14 @@ fn print_assignment(a: &AssignmentRestore) {
                 what.push(format!("new {kind} {}", on_off(after)));
             }
         }
+        for c in &h.collections {
+            let name = c.name.as_ref().or_else(|| {
+                let missing = a.missing.iter().find(|m| m.kind == ToggleKind::Collection && m.id == c.id)?;
+                missing.name.as_ref()
+            });
+            let name = name.map_or_else(|| c.id.to_string(), ToString::to_string);
+            what.push(format!("collection {} {}", terminal_text(&name), c.after.map_or("not set any more", on_off)));
+        }
         for (items, on) in [(&h.on, true), (&h.off, false)] {
             if !items.is_empty() {
                 what.push(format!("{} {}", on_off(on), names_only(items)));
@@ -271,9 +287,31 @@ fn print_assignment(a: &AssignmentRestore) {
         println!("  {}: {}{absent}", h.harness, what.join("; "));
     }
     if !a.missing.is_empty() {
-        println!("  toggles kept for items this repo doesn't have:");
+        println!("  toggles kept for what this repo doesn't have:");
         for item in &a.missing {
-            println!("    {}", terminal_text(&item.name.clone().unwrap_or_else(|| item.id.to_string())));
+            let kind = if item.kind == ToggleKind::Collection { "collection " } else { "" };
+            println!("    {kind}{}", terminal_text(&item.name.clone().unwrap_or_else(|| item.id.to_string())));
+        }
+    }
+}
+
+fn print_library(l: &LibraryRestore) {
+    if l.changes() {
+        println!("Library, added to what this Machine has:");
+    }
+    for (what, marks) in [("favorites", &l.favorites), ("pinned", &l.pins)] {
+        if marks.is_empty() {
+            continue;
+        }
+        let name = |mark: &RestoredMark| match (&mark.item, &mark.name) {
+            (Some(item), _) => item.name().to_string(),
+            (None, name) => format!("{} (not in this repo)", name.clone().unwrap_or_else(|| mark.id.to_string())),
+        };
+        println!("  {what}: {}", terminal_text(&marks.iter().map(name).collect::<Vec<_>>().join(", ")));
+    }
+    for (what, names) in [("saved searches", &l.searches), ("saved searches replaced", &l.replaced)] {
+        if !names.is_empty() {
+            println!("  {what}: {}", terminal_text(&names.join(", ")));
         }
     }
 }

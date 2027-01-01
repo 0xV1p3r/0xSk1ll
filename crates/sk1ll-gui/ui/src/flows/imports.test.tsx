@@ -251,3 +251,79 @@ it('adds the one Skill a folder link names, reusing a deleted item\'s name, and 
   expect(await add.findByText('pdf added.')).toBeTruthy();
   expect(daemon.sent('add_import').at(-1)).toEqual({ request: { name: 'pdf', source: 'github:example/skills', path: 'skills/pdf', ref: 'main', commit: 'c0ffee1234567890' } });
 });
+
+it('offers the Skills a source mentions, adds only the chosen ones, and says which requirement was not declared', async () => {
+  const { daemon, user } = launch('relations', { hash: '#/imports' });
+  await heading('Imports');
+  await user.click(await screen.findByRole('button', { name: 'Add Import' }));
+  const add = await dialog('Add Import');
+  await user.type(add.getByLabelText('Link'), 'https://github.com/example/skills/tree/main/skills/pdf');
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
+  const related = within(await add.findByRole('list', { name: 'Related Skills' }));
+  expect(daemon.sent('related_imports')).toEqual([{ request: { source: 'github:example/skills', git_ref: 'main', commit: 'c0ffee1234567890', paths: ['skills/pdf'] } }]);
+  const forms = within(related.getByRole('listitem', { name: 'forms' }));
+  expect(forms.getByText('Use the `forms` Skill to fill one in.')).toBeTruthy();
+  expect(checked(forms.getByRole('checkbox', { name: 'Also add forms' }))).toBe(false);
+  expect(within(related.getByRole('listitem', { name: 'deploy' })).getByText('In your Library')).toBeTruthy();
+  expect(within(related.getByRole('listitem', { name: 'ocr' })).getByText('Not in this source')).toBeTruthy();
+  expect(within(related.getByRole('listitem', { name: 'ocr' })).queryByRole('checkbox')).toBeNull();
+  // What a related Skill mentions in turn is offered too.
+  expect(within(related.getByRole('listitem', { name: 'layout' })).getByText('Mentioned by forms')).toBeTruthy();
+
+  await user.click(forms.getByRole('checkbox', { name: 'Also add forms' }));
+  await user.click(forms.getByRole('checkbox', { name: 'Require forms in pdf' }));
+  await user.click(related.getByRole('checkbox', { name: 'Require deploy in pdf' }));
+  const name = forms.getByLabelText('Name for skills/forms');
+  await user.clear(name); await user.type(name, 'deploy');
+  expect(isDisabled(add.getByRole('button', { name: 'Add 1 Skill and 1 related' }))).toBe(true);
+  await user.clear(name); await user.type(name, 'pdf-forms');
+
+  // The related one fails: pdf is added with the requirement that can be declared, and the rest is named.
+  daemon.override('add_import', args => (args.request as AddImportRequest).name === 'pdf-forms' ? Promise.reject({ message: 'Access denied' }) : undefined);
+  await user.click(add.getByRole('button', { name: 'Add 1 Skill and 1 related' }));
+  const results = within(await add.findByRole('list', { name: 'Import results' }));
+  expect(await results.findByText("pdf requires pdf-forms: not declared, because pdf-forms wasn't added.")).toBeTruthy();
+  expect(results.getByText('pdf added.')).toBeTruthy();
+  expect(results.getByText(/^pdf-forms not added: Access denied/)).toBeTruthy();
+  expect(results.getByText('pdf requires deploy: declared.')).toBeTruthy();
+  expect(add.getByRole('alert').textContent).toContain('1 requirement not declared.');
+
+  daemon.restore('add_import');
+  daemon.override('edit_relations', () => Promise.reject({ message: 'relations.toml does not parse' }));
+  await user.click(add.getByRole('button', { name: 'Retry 1 Skill' }));
+  expect(await results.findByText('pdf requires pdf-forms: not declared: relations.toml does not parse')).toBeTruthy();
+  expect(results.getByText('pdf-forms added.')).toBeTruthy();
+  daemon.restore('edit_relations');
+  await user.click(add.getByRole('button', { name: 'Retry the requirements' }));
+  expect(await results.findByText('pdf requires pdf-forms: declared.')).toBeTruthy();
+  expect(add.queryByRole('alert')).toBeNull();
+  expect(daemon.sent('add_import').map(args => (args.request as AddImportRequest).name)).toEqual(['pdf', 'pdf-forms', 'pdf-forms']);
+  expect(daemon.sent('edit_relations').at(-1)).toEqual({ request: { item: 'skill:pdf', set: [{ target: 'skill:pdf-forms', kind: 'requires' }] } });
+});
+
+it('drops a related Skill when nothing chosen mentions it, and adds what was chosen when the lookup fails', async () => {
+  const { daemon, user } = launch('relations', { hash: '#/imports' });
+  await heading('Imports');
+  await user.click(await screen.findByRole('button', { name: 'Add Import' }));
+  const add = await dialog('Add Import');
+  await user.type(add.getByLabelText('Link'), 'github:example/skills');
+  await user.click(add.getByRole('button', { name: 'Find Skills' }));
+  const pdf = await add.findByRole('checkbox', { name: 'Select skills/pdf' }), writing = add.getByRole('checkbox', { name: 'Select skills/writing' });
+  expect(daemon.sent('related_imports')).toEqual([]);
+  // A related Skill that the list above has too is one and the same choice.
+  await user.click(pdf);
+  await user.click(await add.findByRole('checkbox', { name: 'Also add writing' }));
+  expect(checked(writing)).toBe(true);
+  await user.click(await add.findByRole('checkbox', { name: 'Also add forms' }));
+  expect(isDisabled(add.getByRole('button', { name: 'Add 1 Skill and 2 related' }))).toBe(false);
+  await user.click(writing);
+  await user.click(pdf);
+  expect(isDisabled(await add.findByRole('button', { name: 'Add Skills' }))).toBe(true);
+
+  daemon.override('related_imports', () => Promise.reject({ message: 'the source is gone' }));
+  await user.click(writing);
+  expect(await add.findByText('Could not look for related Skills')).toBeTruthy();
+  await user.click(add.getByRole('button', { name: 'Add 1 Skill' }));
+  expect(await add.findByText('writing added.')).toBeTruthy();
+  expect(daemon.sent('add_import')).toHaveLength(1);
+});

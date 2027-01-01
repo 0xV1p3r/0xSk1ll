@@ -418,6 +418,7 @@ fn a_crash_during_an_assignment_write_leaves_a_whole_revision_and_an_honest_hist
         let _home = m.home.enter();
         let mut original = Assignment::default();
         original.set_harness("agent", false);
+        original.harnesses.get_mut("agent").unwrap().collections.insert("docs".parse().unwrap(), false);
         original.save(&cfg.assignment).unwrap();
         let run = runtime(m.home.dirs());
         let base = run.block_on(async { writer(&cfg).client().status().await.unwrap().assignment_revision });

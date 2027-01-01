@@ -12,7 +12,7 @@ pub use sk1ll_core::content::{
 };
 pub use sk1ll_core::draft::{CommitInfo, MergePreview, Overlap, Settlement};
 pub use sk1ll_core::explain::{
-    Explanation, HarnessExplanation, Issue, Placement, PlacementState, Setting, SettingSource,
+    CollectionSetting, Explanation, HarnessExplanation, Issue, Placement, PlacementState, Setting, SettingSource,
 };
 pub use sk1ll_core::harness_rename::RenameRequest as HarnessRenameRequest;
 pub use sk1ll_core::imports::ImportChanges;
@@ -1200,6 +1200,8 @@ pub enum Event {
     Imports { updates: Vec<ImportUpdate> },
     /// `GET /peers` changed.
     Peers,
+    /// The favorites, pins or saved searches of `GET /library` changed.
+    Library,
 }
 
 impl Event {
@@ -1210,6 +1212,7 @@ impl Event {
             Self::Assignment { .. } => "assignment",
             Self::Imports { .. } => "imports",
             Self::Peers => "peers",
+            Self::Library => "library",
         }
     }
 }

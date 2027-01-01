@@ -50,8 +50,11 @@ it('shows what a file changes, maps its paths, and restores exactly that', async
   expect(harnesses.getByText('Added')).toBeTruthy();
   expect(harnesses.getByText('Turned off')).toBeTruthy();
   expect(harnesses.getByText(/left as they are: claude/)).toBeTruthy();
-  expect(within(review.getByRole('region', { name: 'Assignment' })).getByText(/turned off code-review/)).toBeTruthy();
-  expect(review.getByText(/kept until they are: team-handbook/)).toBeTruthy();
+  expect(within(review.getByRole('region', { name: 'Assignment' })).getByText(/the collection Team work on; turned off code-review/)).toBeTruthy();
+  expect(review.getByText(/kept until they are: team-handbook, the collection Team work\./)).toBeTruthy();
+  const marks = within(review.getByRole('region', { name: 'Favorites, pins and saved searches' }));
+  expect(marks.getAllByRole('listitem').map(row => row.textContent)).toEqual(['New favorites: deploy', 'New pins, after yours: team-handbook']);
+  expect(marks.getByText(/marks are kept until they are: team-handbook/)).toBeTruthy();
   expect(within(review.getByRole('region', { name: 'App' })).getAllByRole('listitem').map(row => row.textContent))
     .toEqual(['Theme: Dark', 'Look for app updates at startup: off', 'Preferred editor: Neovim']);
   expect(within(review.getByRole('region', { name: 'Already placed' })).getByText('/home/dev/.codex/skills/code-review')).toBeTruthy();
@@ -86,7 +89,7 @@ it('shows what a file changes, maps its paths, and restores exactly that', async
 
 it('restores only the parts chosen', async () => {
   const { daemon, user, review } = await openRestore();
-  for (const part of ['Harnesses', 'Assignment', 'Desktop notifications']) await user.click(await review.findByRole('checkbox', { name: part }));
+  for (const part of ['Harnesses', 'Assignment', 'Desktop notifications', 'Favorites, pins and saved searches']) await user.click(await review.findByRole('checkbox', { name: part }));
   await waitFor(() => expect(review.queryByRole('region', { name: 'Harnesses' })).toBeNull());
   await waitFor(() => expect(isDisabled(restoreButton())).toBe(false));
   await user.click(restoreButton());
@@ -137,8 +140,8 @@ it('refuses a file it can\'t read, and opens nothing when the chooser is closed'
 });
 
 it('keeps an editor this Machine lacks out of the restore, and says when there is nothing to do', async () => {
-  const same: Partial<RestoreConfigPreview> = { harnesses: [], assignment: null, notifications: null, placed: [], sync: [], paths: [], app: { theme: 'system', editor: 'zed' },
-    contents: { harnesses: true, assignment: false, notifications: true } };
+  const same: Partial<RestoreConfigPreview> = { harnesses: [], assignment: null, notifications: null, library: null, placed: [], sync: [], paths: [], app: { theme: 'system', editor: 'zed' },
+    contents: { harnesses: true, assignment: false, notifications: true, library: false } };
   const { review } = await openRestore({ setup: daemon => daemon.override('preview_restore_config', () => ({
     fingerprint: 'x', path: '/m', kept: [], not_detected: [], problems: [], warnings: [], unfinished: false, ...same })) });
   expect(await review.findByText(/zed isn't on this Machine/)).toBeTruthy();

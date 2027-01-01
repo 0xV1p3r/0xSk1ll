@@ -117,6 +117,7 @@ impl Daemon {
             }
         };
         let known = working_inventory(self.repo_root()).items;
+        let collections = sk1ll_core::Collections::load(self.repo_root()).unwrap_or_default();
         let (before, after_all) = (&before.assignment, &after.assignment);
         let mut new = NewActivity::new(action).machine(machine).revision(after.revision);
         let mut count = 0;
@@ -130,15 +131,21 @@ impl Daemon {
             let defaults = (old.new_skills_default, old.new_rules_default);
             count += usize::from(defaults.0 != now.new_skills_default);
             count += usize::from(defaults.1 != now.new_rules_default);
+            let set: BTreeSet<_> = old.collections.keys().chain(now.collections.keys()).collect();
+            count += set.into_iter().filter(|id| old.collections.get(*id) != now.collections.get(*id)).count();
             for (item, id) in &known {
                 let Some(id) = id else { continue };
                 let changed = match item {
                     ItemRef::Skill(_) if defaults.0 == now.new_skills_default => {
                         old.skills.get(id) != now.skills.get(id)
                     }
-                    ItemRef::Skill(_) => old.skill_enabled(id) != now.skill_enabled(id),
+                    ItemRef::Skill(_) => {
+                        old.skill_enabled(Some(id), &collections) != now.skill_enabled(Some(id), &collections)
+                    }
                     ItemRef::Rule(_) if defaults.1 == now.new_rules_default => old.rules.get(id) != now.rules.get(id),
-                    ItemRef::Rule(_) => old.rule_enabled(id) != now.rule_enabled(id),
+                    ItemRef::Rule(_) => {
+                        old.rule_enabled(Some(id), &collections) != now.rule_enabled(Some(id), &collections)
+                    }
                     ItemRef::Manifest | ItemRef::Other(_) => false,
                 };
                 if changed {

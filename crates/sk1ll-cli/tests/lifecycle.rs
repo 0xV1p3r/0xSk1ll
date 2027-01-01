@@ -17,8 +17,8 @@ fn assign_echoes_toggles_and_defaults_preserve_existing_items() {
     run(&repo, &["assign", "h", "--default-skills", "off"]).unwrap();
     let a = Assignment::load(&repo.assignment()).unwrap();
     let pdf = item_id(&repo, ItemRef::Skill("pdf".into()));
-    assert!(a.skill_enabled("h", &pdf));
-    assert!(a.rule_enabled("h", &item_id(&repo, ItemRef::Rule("git".into()))));
+    assert!(a.skill_enabled("h", Some(&pdf), &Default::default()));
+    assert!(a.rule_enabled("h", Some(&item_id(&repo, ItemRef::Rule("git".into()))), &Default::default()));
     // Items that appear later follow the new defaults.
     assert!(!a.harness("h").new_skills_default && !a.harness("h").new_rules_default);
 
@@ -28,7 +28,7 @@ fn assign_echoes_toggles_and_defaults_preserve_existing_items() {
     assert!(again.contains("h: skill pdf off (already)") && again.contains("unchanged at revision"), "{again}");
     run(&repo, &["assign", "h", "skill", "pdf", "off", "--default-skills", "on"]).unwrap();
     let a = Assignment::load(&repo.assignment()).unwrap();
-    assert!(!a.skill_enabled("h", &pdf) && a.harness("h").new_skills_default);
+    assert!(!a.skill_enabled("h", Some(&pdf), &Default::default()) && a.harness("h").new_skills_default);
 }
 
 /// sk1ll 0.3.0 kept the Assignment in the cache directory. The first engine
@@ -188,7 +188,10 @@ fn new_rename_and_delete_personal_items() {
     let renamed = run(&repo, &["rename", "skill:review", "code-review"]).unwrap();
     assert!(renamed.contains("`sk1ll commit skill:review skill:code-review`"), "{renamed}");
     assert_eq!(item_id(&repo, ItemRef::Skill("code-review".into())), id, "the Item ID goes with it");
-    assert!(!Assignment::load(&repo.assignment()).unwrap().skill_enabled("h", &id), "and so does its toggle");
+    assert!(
+        !Assignment::load(&repo.assignment()).unwrap().skill_enabled("h", Some(&id), &Default::default()),
+        "and so does its toggle"
+    );
 
     let error = run(&repo, &["delete", "code-review"]).unwrap_err();
     assert!(error.contains("terminal confirmation or `--yes`"), "{error}");
@@ -306,7 +309,9 @@ fn harness_changes_preview_apply_and_sync() {
     run(&repo, &["harnesses", "disable", "h", "--yes"]).unwrap();
     let assignment = Assignment::load(&repo.assignment()).unwrap();
     let pdf = repo.repo.open().skills().unwrap()[0].id.clone().expect("an Item ID");
-    assert!(!assignment.skill_enabled("h", &pdf) && !assignment.harness("h").new_skills_default);
+    assert!(
+        !assignment.skill_enabled("h", Some(&pdf), &Default::default()) && !assignment.harness("h").new_skills_default
+    );
 
     run(&repo, &["harnesses", "remove", "h", "--yes"]).unwrap();
     assert!(!fs::read_to_string(&config).unwrap().contains("[harnesses.h]"));
@@ -606,8 +611,11 @@ fn unmanaged_list_and_adopt_preserve_differing_variants_and_assignment() {
     assert_eq!(std::fs::read_to_string(root.join("repo/personal/pdf/SKILL.md")).unwrap(), "same");
     let assignment = sk1ll_core::Assignment::load(&fixture.assignment()).unwrap();
     let pdf = fixture.repo.open().skills().unwrap()[0].id.clone().unwrap();
-    assert!(assignment.skill_enabled("a", &pdf) && assignment.skill_enabled("b", &pdf));
-    assert!(!assignment.skill_enabled("c", &pdf));
+    assert!(
+        assignment.skill_enabled("a", Some(&pdf), &Default::default())
+            && assignment.skill_enabled("b", Some(&pdf), &Default::default())
+    );
+    assert!(!assignment.skill_enabled("c", Some(&pdf), &Default::default()));
     for harness in ["a", "b"] {
         let dir = root.join(harness);
         let bytes = std::fs::read(dir.join(sk1ll_core::sync::INDEX_PATH)).unwrap();
@@ -670,8 +678,10 @@ fn daemonless_assign_all_reaches_items_with_spaces() {
     for (item, id) in ids {
         let id = id.expect("an Item ID");
         match item {
-            sk1ll_core::ItemRef::Skill(_) => assert!(!assignment.skill_enabled("a", &id), "{item}"),
-            _ => assert!(!assignment.rule_enabled("a", &id), "{item}"),
+            sk1ll_core::ItemRef::Skill(_) => {
+                assert!(!assignment.skill_enabled("a", Some(&id), &Default::default()), "{item}")
+            }
+            _ => assert!(!assignment.rule_enabled("a", Some(&id), &Default::default()), "{item}"),
         }
     }
     // Items that appear later are off too.
@@ -692,7 +702,7 @@ fn harness_rename_moves_toggles_and_a_recreated_item_starts_from_the_default() {
     run(&fixture, &["harnesses", "rename", "a", "new-a"]).unwrap();
     let assignment = sk1ll_core::Assignment::load(&fixture.assignment()).unwrap();
     assert!(!assignment.harnesses.contains_key("a"));
-    assert!(!assignment.skill_enabled("new-a", &old));
+    assert!(!assignment.skill_enabled("new-a", Some(&old), &Default::default()));
     let machine = sk1ll_core::MachineConfig::load(&fixture.machine_toml()).unwrap();
     assert!(machine.harnesses().contains_key("new-a"));
     run(&fixture, &["sync"]).unwrap();
@@ -701,7 +711,7 @@ fn harness_rename_moves_toggles_and_a_recreated_item_starts_from_the_default() {
     let new = skill_id().expect("sync wrote an Item ID");
     assert_ne!(new, old);
     let assignment = sk1ll_core::Assignment::load(&fixture.assignment()).unwrap();
-    assert!(assignment.skill_enabled("new-a", &new));
+    assert!(assignment.skill_enabled("new-a", Some(&new), &Default::default()));
     // The renamed harness keeps its directory.
     assert_eq!(std::fs::read_to_string(root.join("a/pdf/SKILL.md")).unwrap(), "Recreated PDF");
 
@@ -929,7 +939,12 @@ fn list_json_includes_stable_item_ids() {
     let skill = machine.repo.skill(Skill::new("pdf").description(Some("Read PDFs")).id("pdf-id"));
     let rule = machine.repo.rule(Rule::new("git").id("git-id"));
     let output = run(&machine, &["list", "--json"]).unwrap();
-    let value: Value = serde_json::from_str(&output).unwrap();
+    let mut value: Value = serde_json::from_str(&output).unwrap();
+    // What this Machine knows of each is apart from what the repo says.
+    for list in ["skills", "rules"] {
+        let library = value[list][0].as_object_mut().unwrap().remove("library").unwrap();
+        assert_eq!(library["favorite"], false);
+    }
     assert_eq!(
         value,
         json!({

@@ -9,6 +9,8 @@ The repo lives in `~/.local/share/sk1ll/repo` (`$XDG_DATA_HOME/sk1ll/repo`) unle
   sk1ll.toml                 # import sources
   sk1ll.lock                 # pinned commit and content hash per import
   tags.toml                  # tags you gave items, by Item ID
+  collections.toml           # collections of items, by Item ID
+  relations.toml             # what items require and recommend, by Item ID
   personal/<name>/SKILL.md   # your skills
   imported/<name>/...        # vendored imports; review updates with git diff
   instructions/<name>.md     # one rule per file, rendered in file-name order
@@ -72,13 +74,13 @@ personal/pdf/SKILL.md:6: possible warning: Skill `pdf` mentions `scripts/check.p
 
 | Kind | Examples |
 |---|---|
-| Error | `sk1ll.toml`, `sk1ll.lock` or `tags.toml` doesn't parse, two items share an Item ID, an Import's files are missing, a `SKILL.md` has no frontmatter or no `description`, a Rule's frontmatter is invalid, a link leads to a file the skill doesn't have |
-| Warning | `name` differs from the folder, a link leaves the skill's folder, a Rule links to a relative path (a Rule is placed as one file), a file is over 1 MiB |
-| Possible warning | A path in code or a shell command that isn't in the skill, frontmatter that isn't strict YAML |
+| Error | `sk1ll.toml`, `sk1ll.lock`, `tags.toml`, `collections.toml` or `relations.toml` doesn't parse, an item requires one the repo doesn't have, two items share an Item ID, an Import's files are missing, a `SKILL.md` has no frontmatter or no `description`, a Rule's frontmatter is invalid, a link leads to a file the skill doesn't have |
+| Warning | Requirements go in a circle, `name` differs from the folder, a link leaves the skill's folder, a Rule links to a relative path (a Rule is placed as one file), a file is over 1 MiB, two collections have the same name |
+| Possible warning | A path in code or a shell command that isn't in the skill, frontmatter that isn't strict YAML, a collection holds an Item ID no item has |
 
 A possible warning is a guess, so read it before you act on it. What is wrong inside an Import's files is a warning at most, since the fix belongs upstream.
 
-`lint` exits 1 if there are errors. `--strict` also fails on warnings, but never on possible ones. Links in raw HTML and paths in code blocks that aren't marked as shell are not checked.
+`lint` exits 1 if there are errors. `--strict` also fails on warnings, but never on possible ones. Links in raw HTML and paths in code blocks that aren't marked as shell are not checked. `lint` looks at the repo only, so a requirement that is off in a harness is not a finding. [`sk1ll relations`](#requirements-and-recommendations) shows those.
 
 ## Explain an assignment
 
@@ -99,7 +101,7 @@ codex
     $ sk1ll adopt codex skill:pdf
 ```
 
-The first line under a harness says whether the item is on and whether that was set for this item or comes from a default. The next says where it is placed, or that it doesn't apply there, such as a rule whose `harnesses:` leaves the harness out. Each `!` is something in the way, with the command that settles it if there is one.
+The first line under a harness says whether the item is on and whether that was set for this item, comes from its [collections](configuration.md#collections) or from a default. It names the collections, and says which setting wins if several apply. The next says where it is placed, or that it doesn't apply there, such as a rule whose `harnesses:` leaves the harness out. Each `!` is something in the way, with the command that settles it if there is one.
 
 It reads the files as they are now and changes nothing. It only knows this Machine; the app shows what linked Machines last reported.
 
@@ -119,7 +121,7 @@ sk1ll assignments snapshot save work          # keep the Assignment under a name
 sk1ll assignments restore work                # go back to all of it
 ```
 
-`undo` leaves later changes alone. If a toggle was changed again since, it says so and leaves it, unless you add `--include-changed`. `restore` replaces the whole Assignment. Both show what changes, and what the next sync places and removes, then ask. `--yes` skips the question. If the Assignment changes before you answer, nothing is written; run the command again.
+`undo` leaves later changes alone. Collections' settings are in the history as toggles are; filter by one with `--item collection:<name>`. If a toggle was changed again since, `undo` says so and leaves it, unless you add `--include-changed`. `restore` replaces the whole Assignment. Both show what changes, and what the next sync places and removes, then ask. `--yes` skips the question. If the Assignment changes before you answer, nothing is written; run the command again.
 
 An undo is a change too, so `undo` twice in a row brings the change back. After a [Harness rename](#commands), older revisions are compared and restored under the new name. The rename itself can't be undone here; rename the Harness back.
 
@@ -150,7 +152,79 @@ sk1ll recover export ~/recovered --group <id>  # copy into a new directory
 
 `sk1ll search pull request` finds the items that have every word in their name, description, tags or text files, and prints up to three matching lines for each. It searches what [the Library's search](gui.md#search-and-filter) does, Unmanaged skills included, with the same limits. `--json` prints the matches for scripts.
 
-`sk1ll tag pdf` lists an item's tags, `sk1ll tag pdf docs 'office files'` adds two, and `sk1ll tag pdf --remove docs,writing` removes two. The change is in the Draft as `other:tags.toml`. See [Tags](gui.md#tags) for the rules.
+`sk1ll tag pdf` lists an item's tags, `sk1ll tag pdf docs 'office files'` adds two, and `sk1ll tag pdf --remove docs,writing` removes two. `--also web,rule:style` does the same to more items in one change, or to none of them if one can't be changed. The change is in the Draft as `other:tags.toml`. See [Tags](gui.md#tags) for the rules.
+
+## Group items into collections
+
+A [collection](configuration.md#collections) is turned on or off in a harness as one.
+
+```sh
+sk1ll collection create Docs pdf rule:style --description 'For writing'
+sk1ll collection on docs --harness claude                 # says how many items keep a toggle of their own
+sk1ll collection on docs --harness claude --clear-items   # and this removes those toggles
+sk1ll collection add docs web                             # on in claude too
+sk1ll collection show docs
+```
+
+Give a collection's name in any case, or its ID. If two have the same name, as can happen after a merge, the command refuses and lists their IDs. Creating, editing and deleting are changes in the Draft, as `other:collections.toml`. Turning one on or off is a change of this Machine's Assignment, or with `--machine` of a linked Machine's.
+
+## Filter and mark the Library
+
+`sk1ll list` takes the filters of the app's Library. An item has to pass all of them.
+
+```sh
+sk1ll list --sort changed                     # last changed first
+sk1ll list --type import --changed-within 7   # Imports changed in the last seven days
+sk1ll list --placement unplaced               # on in a harness that doesn't have it
+sk1ll list --tag docs --broken --json
+```
+
+`--placement`, `--harness`, `--favorites` and `--pinned` are about this Machine, not linked ones. `--placement` takes `unassigned`, `unplaced`, `unknown` or `placed`, as [the app's filters](gui.md#search-and-filter) explain. An item whose state isn't known is listed only by `unknown`.
+
+The time of a change comes from the item's files while the Draft has changes to it, else from the last commit that changed it. An item without either has none: `--json` says `null`, sorting puts it last, and `--changed-within` leaves it out.
+
+`sk1ll favorite pdf` and `sk1ll pin pdf` mark an item, `--remove` takes the mark away, and without an item they list the marked ones. `sk1ll pin pdf --before docs` changes the order of the pins. Both go by Item ID, so a renamed item keeps its marks, and so does one you delete and restore.
+
+```sh
+sk1ll searches save stale-imports --type import --placement unplaced
+sk1ll searches run stale-imports
+sk1ll searches                                # list them
+sk1ll searches delete stale-imports
+```
+
+Saving under a name that is taken needs `--replace`. The app lists the same searches.
+
+## Requirements and recommendations
+
+An item can **require** another, without which it doesn't work, or **recommend** one. You declare both. sk1ll never does it for you.
+
+```sh
+sk1ll relations deploy                        # what it needs and mentions, and what needs it
+sk1ll requires deploy grilling                # declare a requirement
+sk1ll recommends deploy rule:style            # declare a recommendation
+sk1ll requires deploy --remove grilling
+sk1ll requires deploy handoff --source github:owner/repo   # one the repo doesn't have yet
+sk1ll relations                               # all requirements, what is missing, and circles
+```
+
+`requires` and `recommends` list what is declared if you name no target. An item has one link to another, so recommending what it requires turns the requirement into a recommendation. Both are saved in `relations.toml` in the skills repo, never in the item's own files, so an Import stays as its source has it. The change shows in the Draft as `other:relations.toml`. Requirements stay with an item when you rename or fork it. One that names an item the repo doesn't have is met once an item of that name is there. `--source` only notes where to get it.
+
+`sk1ll relations <item>` also lists what the item's text **mentions**, with the line: a command such as `/grilling`, "use the grilling skill", or a link to another skill's `SKILL.md`. That is a suggestion and counts for nothing until you accept it with `requires` or `recommends`. Examples in code blocks, built-in commands such as `/clear` and ordinary words that happen to be an item's name are left out. For each harness that can take the item, it says whether the item is on and what it requires but lacks there, also through other items. Use `--json` in scripts.
+
+### Before something goes missing
+
+`assign ... off`, `delete`, `remove` and the `collection` commands that can turn something off say which items would stay on without something they require. On a terminal they ask, otherwise they change nothing and exit 1. `--yes` goes ahead. A linked Machine's Assignment is checked against what that Machine last reported.
+
+### Skills an Import mentions
+
+After `sk1ll add`, the skills that the new one mentions are listed, with whether the same source has them. So are those that the mentioned skills mention in turn. On a terminal you are asked whether to import them, and then whether to declare them as required. Otherwise the commands for it are printed. To do it in one step:
+
+```sh
+sk1ll add --list <link> --path skills/deploy                          # see them first
+sk1ll add <link> --path skills/deploy --with grilling,tdd --require   # import them too, and declare it
+```
+
+`--with` takes only skills that are mentioned. If a name is wrong, nothing is added. `sk1ll update` lists the skills a new version starts to mention and imports none.
 
 ## See what happened
 
@@ -192,30 +266,39 @@ For an item that is called `diff` or `restore`, write `skill:diff`.
 | `setup` | Set up this Machine step by step: a new repo, one from a Git remote or another Machine's, then harnesses and the daemon service. After `init` it skips to the harnesses |
 | `init [path]` | Create a skills repo. If Git initialization fails, fix the reported error and run `init` again |
 | `clone <url>` | Take the skills repo from a Git remote, which becomes this Machine's backup. See [Restore from a backup](machines.md#restore-from-a-backup) |
-| `add <link>` | Import a skill (`--path`, `--name`). Use `--ref` to select a branch, tag or commit and `--list` to show candidates, sizes and warnings about scripts, executables, binaries and large files |
-| `update [name] [--force]` | Re-fetch Imports. Local edits and existing files without a lock entry require `--force` |
+| `add <link>` | Import a skill (`--path`, `--name`). Use `--ref` to select a branch, tag or commit and `--list` to show candidates, sizes and warnings about scripts, executables, binaries and large files. `--with <name,...>` also imports skills it mentions, and `--require` declares them. See [Skills an Import mentions](#skills-an-import-mentions) |
+| `update [name] [--force]` | Re-fetch Imports. Local edits and existing files without a lock entry require `--force`. Lists the skills a new version starts to mention |
 | `update <name> --dry-run` | Preview upstream commits and changed files for one Import with a locked commit |
-| `remove <name> [--force]` | Remove an Import. Use `fork` to keep local edits, or `--force` to discard them. Removing an `imported/<name>` folder without a manifest entry also requires `--force` |
+| `remove <name> [--force] [--yes]` | Remove an Import. `--yes` removes it even if another item requires it. Use `fork` to keep local edits, or `--force` to discard them. Removing an `imported/<name>` folder without a manifest entry also requires `--force` |
 | `fork <name>` | Turn an Import into a personal skill with the same Item ID and local files. The next Daemon reconcile finishes an interrupted fork |
 | `new skill\|rule <name> [--description <text>]` | Create a personal skill or rule in the draft |
 | `edit <name>` | Open a personal skill or rule in `$VISUAL` or `$EDITOR` |
 | `rename <item> <new-name>` | Rename a personal skill or rule in the draft. It keeps its Item ID, so its Assignment goes with it |
 | `delete <item>` | Delete a personal skill or rule in the draft, after confirming. Use `--yes` in scripts. Restore can bring back the committed version. Deleting a never-committed item permanently discards its files |
-| `list` | List repo content. Use `--json` to include Item IDs or `--unmanaged` to list unmanaged skills |
+| `list` | List repo content. Use `--json` to include Item IDs or `--unmanaged` to list unmanaged skills. It can filter and sort. See [Filter and mark the Library](#filter-and-mark-the-library) |
+| `favorite [item...] [--remove]` | List this Machine's favorites, or change them |
+| `pin [item...] [--remove\|--before <item>]` | List this Machine's pinned items in order, or change them |
+| `searches [save\|run\|delete <name>]` | List, save, run or delete this Machine's saved searches |
 | `repair-ids` | Give each item that shares an Item ID, or has none, a fresh one in the Draft; of items sharing one, the item that holds it in the Baseline keeps it (else the first by path) |
 | `status` | Import drift, pending sync actions, linked Machines and where the backup stands |
 | `sync [--dry-run] [--force]` | Write skills and instructions into harnesses |
 | `lint [item...] [--strict]` | Check Skills, Imports and Rules for problems. See [Check the repo](#check-the-repo). `--json` prints the findings for scripts |
 | `explain <item> [--harness <name>]` | Say why an item is or isn't in each harness, and what to do about it. See [Explain an assignment](#explain-an-assignment). `--json` prints it for scripts |
 | `search <word...>` | Search names, descriptions, tags and file contents. See [Search and tag](#search-and-tag) |
-| `tag <item> [tag...] [--remove <tag>]` | List, add or remove an item's tags, in the Draft |
+| `tag <item> [tag...] [--remove <tag>] [--also <item>]` | List, add or remove the tags of one or several items, in the Draft |
+| `collection list\|show` | List the collections and where they are on, or show one. `--json` prints them for scripts |
+| `collection create <name> [item...] [--description <text>]` | Create a collection in the Draft |
+| `collection rename\|describe\|add\|remove\|delete <collection> ...` | Change or delete a collection in the Draft. Its items stay. `add`, `remove` and `delete` ask first if that takes away what an item requires, or need `--yes`. See [Group items into collections](#group-items-into-collections) |
+| `collection on\|off\|unset <collection> --harness <name>` | Turn a collection on or off in a harness, or let it decide nothing there. `--clear-items` removes its items' own toggles there, and `--machine <machine>` does it on a linked Machine. It asks, or needs `--yes`, like `assign` |
+| `relations [item]` | Show what an item requires, recommends and mentions, what needs it, and where that isn't met. See [Requirements and recommendations](#requirements-and-recommendations). `--json` prints it for scripts |
+| `requires\|recommends <item> [target...] [--remove <target>]` | List, add or remove what an item requires or recommends, in the Draft. `--source <link>` notes where to get a target the repo doesn't have |
 | `history <item>\|--deleted\|diff\|restore` | List an item's commits or the deleted items, compare revisions, and bring one back into the draft. See [Item history](#item-history) |
 | `render <harness>` | Print the instruction files a harness would receive |
 | `harnesses [--all] [enable\|disable\|add\|remove]` | List the harnesses sync writes into and use `--all` to include disabled Harnesses and opt-in presets. The subcommands change `machine.toml` after previewing what stays in each Harness. `add <name> --preset <preset> --home <dir>` adds a [preset instance](configuration.md#several-config-directories-of-one-tool); `--copy-assignment-from <harness>` gives it that harness's Assignment before its first sync. `enable <name>` adds one found in the environment (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`), which `--all` lists |
-| `assign <harness> skill\|rule <name> on\|off` | Toggle a local repo item for one harness |
+| `assign <harness> skill\|rule <name> on\|off` | Toggle a local repo item for one harness. Turning off what an item that stays on requires asks first, or needs `--yes` |
 | `assign <harness> --default-skills on\|off` | Set the default for skills added later (`--default-rules` for rules) |
-| `assign <harness> --all on\|off` | Set every Skill and Rule and both defaults. This includes toggles for items the repo doesn't have (yet) |
-| `assign <harness> --copy-from <other> [--from <machine>]` | Give the harness another harness's Assignment: both defaults and every toggle, replacing its own. `--from` names the linked Machine that harness is on |
+| `assign <harness> --all on\|off` | Set every Skill, Rule and set collection, and both defaults. This includes toggles for items the repo doesn't have (yet). `off` asks or needs `--yes` as above |
+| `assign <harness> --copy-from <other> [--from <machine>]` | Give the harness another harness's Assignment: both defaults, every toggle and every collection setting, replacing its own. `--from` names the linked Machine that harness is on |
 | `assignments history\|show\|diff` | List the recorded changes of this Machine's Assignment, show one, or compare two points: a revision, a snapshot or `now`. `--json` prints them for scripts. See [Go back to an earlier assignment](#go-back-to-an-earlier-assignment) |
 | `assignments undo [revision] [--include-changed]` | Take back one change, the latest by default. `--dry-run` only shows what it would do |
 | `assignments restore <revision\|snapshot>` | Go back to a whole earlier Assignment |
@@ -240,7 +323,7 @@ For an item that is called `diff` or `restore`, write `skill:diff`.
 | `harnesses confirm` | Let a repo that came from a clone or another Machine into the harnesses that are on |
 | `harnesses rename <old> <new> [--replace]` | Rename a Harness and move its Assignment |
 | `config export [file] [--force]` | Write this Machine's configuration to a file, or to stdout. An existing file is replaced only with `--force`. See [Export and restore](configuration.md#export-and-restore) |
-| `config restore <file> [--map FROM=TO] [--only <part>] [--dry-run] [--yes]` | Show what restoring the file (`-` for stdin) changes here, then restore it. `--only` takes `harnesses`, `assignment` or `notifications`; `--map` says where a path is on this Machine |
+| `config restore <file> [--map FROM=TO] [--only <part>] [--dry-run] [--yes]` | Show what restoring the file (`-` for stdin) changes here, then restore it. `--only` takes `harnesses`, `assignment`, `notifications` or `library`; `--map` says where a path is on this Machine |
 | `completions <shell>` | Generate shell completions |
 
 `sk1ll <command> --help` lists every flag. `sync` exits non-zero while it leaves a conflict alone, and `sync --force` prints the recovery id it kept each overwritten edit under. `SK1LL_*` variables set to an empty value count as unset.

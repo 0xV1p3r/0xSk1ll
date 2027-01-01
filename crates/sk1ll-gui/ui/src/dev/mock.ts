@@ -3,10 +3,13 @@
 import { mockIPC } from '@tauri-apps/api/mocks';
 import type * as T from '../types';
 import { assignmentHistoryMock } from './assignmentHistoryMock';
+import { collectionsFile, collectionsMock } from './collectionsMock';
 import { historyMock } from './historyMock';
-import { cellState, harnessOf, own, uniformHarness } from '../model';
+import { libraryAnswer, newLibraryMock, type LibraryMock } from './libraryMock';
+import { cellState, harnessOf, own, uniformHarness, type Membership } from '../model';
 import { activityMock } from './activityMock';
 import { portableMock } from './portableMock';
+import { relationsMock, relationTexts, type RelationsState } from './relationsMock';
 import { recoveryAnswer, recoveryScenario, type RecoveryMock } from './recoveryMock';
 
 export interface MockOptions {
@@ -23,12 +26,16 @@ export interface MockDaemon {
   assignments: Record<string, T.AssignmentSnapshot>; draft: T.DraftEntry[]; diffs: Record<string, string>;
   conflicts: T.ConflictView[]; recovered: T.ConflictView[]; imports: T.ImportsView & { imports: T.ImportEntry[] };
   setupHarnesses: T.HarnessChoice[];
+  // This Machine's favorites, pins and saved searches.
+  library: LibraryMock;
   // Config folders the app's environment points at (CLAUDE_CONFIG_DIR, ...); each is offered until a Harness has its name.
   harnessCandidates: T.HarnessCandidate[];
   // What the system folder chooser returns next; null: it was closed.
   pickedFolder: string | null;
   // What answers at an SSH destination, and how the two histories compare while one is diverged.
   found: T.FoundMachine; tailnet: T.TailnetView; merge: T.MergePreview;
+  // What the items declare they need.
+  relations: RelationsState;
   // Whether the Daemon answers, and whether the next sync would change anything.
   running: boolean; syncPending: boolean;
   // Every command the App sent, in order, without the event plugin's.
@@ -44,16 +51,24 @@ const now = Math.floor(Date.now() / 1000);
 // Reported Harnesses, each the preset of its name.
 const reported = (...names: string[]) => names.map(name => ({ name, kind: name }));
 const report = (overrides: Partial<T.MachineReport> = {}): T.MachineReport => ({
-  items: [], inventory_complete: true, baseline: '9f3c2a17d4e1', drafts: [], unpushed: [], conflicts: [], harnesses: reported('claude', 'codex'),
+  items: [], collections: [], inventory_complete: true, baseline: '9f3c2a17d4e1', drafts: [], unpushed: [], conflicts: [], harnesses: reported('claude', 'codex'),
   blocked: false, clashes: [], behind: false, diverged: false, ...overrides,
 });
 const harness = (skills: Record<string, boolean> = {}, rules: Record<string, boolean> = {}): T.HarnessAssignment =>
   ({ new_skills_default: true, new_rules_default: false, skills, rules });
 // One change, as the engine's `Assignment::apply` makes it: from what the Harness has (without an entry, the
 // Assignment's `new_harnesses_default`), nothing if it sets what is there, and a changed default first gives
-// `existing` items of its kind without a toggle the earlier default. Returns the earlier value; `undefined`: a no-op.
-function applyChange(assignment: T.Assignment, change: T.ToggleChange, existing: Pick<T.ItemView, 'item' | 'id'>[]): { before: boolean | null } | undefined {
+// `existing` items of its kind without a toggle the earlier default, unless they follow a collection. Returns the earlier value; `undefined`: a no-op.
+function applyChange(assignment: T.Assignment, change: T.ToggleChange, existing: Pick<T.ItemView, 'item' | 'id'>[], collections: Membership[]): { before: boolean | null } | undefined {
   const { harness, kind, item_id: id, enabled } = change;
+  if (kind === 'collection') {
+    const before = own(own(assignment.harnesses, harness)?.collections ?? {}, id!) ?? null;
+    if (before === enabled) return undefined;
+    const h = assignment.harnesses[harness] ??= uniformHarness(assignment.new_harnesses_default), set = h.collections ??= {};
+    if (enabled === null) delete set[id!]; else set[id!] = enabled;
+    if (!Object.keys(set).length) delete h.collections;
+    return { before };
+  }
   const toggles = kind === 'skill' || kind === 'new_skills_default' ? 'skills' : 'rules';
   const before = kind === 'skill' || kind === 'rule' ? own(own(assignment.harnesses, harness)?.[toggles] ?? {}, id!) ?? null
     : harnessOf(assignment, harness)[kind];
@@ -62,8 +77,9 @@ function applyChange(assignment: T.Assignment, change: T.ToggleChange, existing:
   if (kind === 'skill' || kind === 'rule') {
     if (enabled === null) delete h[toggles][id!]; else h[toggles][id!] = enabled;
   } else {
+    const follows = ({ item, id }: typeof existing[number]) => cellState(assignment, harness, item, id, collections).by === 'default';
     for (const item of existing) {
-      if (item.id != null && item.item.startsWith(`${toggles.slice(0, -1)}:`) && !Object.hasOwn(h[toggles], item.id)) h[toggles][item.id] = before!;
+      if (item.id != null && item.item.startsWith(`${toggles.slice(0, -1)}:`) && follows(item)) h[toggles][item.id] = before!;
     }
     h[kind] = !!enabled;
   }
@@ -147,12 +163,15 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   };
   // A linked Machine's Assignment is what it last sent.
   for (const peer of peers.peers) peer.assignment = assignments[peer.id];
+  // The matrix lists Imports too; the other scenarios leave this one to the Library.
+  if (scenario.startsWith('collections')) items.push({ item: 'skill:pdf', id: 'id-pdf', in_baseline: true, draft: null, unpushed: false, description: 'Work with PDFs.' });
+  const collections = collectionsMock({ scenario, content, peers: peers.peers, assignments, report: local, newId, state: () => ({ draft, diffs }), changed: () => members().forEach(syncPlacements) });
   const members = () => [{ id: 'here', report: local as T.MachineReport | undefined, connected: true }, ...peers.peers.map(peer => ({ id: peer.id, report: peer.report, connected: peer.link === 'connected' }))];
   function syncPlacements(machine: Pick<ReturnType<typeof members>[number], 'id' | 'report'>) {
     const report = machine.report;
     if (!report) return;
     for (const entry of report.items) {
-      const enabled = report.harnesses.map(h => h.name).filter(h => cellState(assignments[machine.id], h, entry.item, entry.id).enabled);
+      const enabled = report.harnesses.map(h => h.name).filter(h => cellState(assignments[machine.id], h, entry.item, entry.id, collections.of(machine.id)).enabled);
       entry.placed_in = enabled.filter(h => !report.conflicts.some(c => c.item === entry.item && c.harness === h));
       const skill = report === local && content.find(c => c.id === entry.id);
       if (skill) skill.enabled_harnesses = enabled;
@@ -224,7 +243,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       altered ||= JSON.stringify(own(snapshot.harnesses, name)) !== JSON.stringify(next);
       snapshot.harnesses[name] = structuredClone(next);
     }
-    for (const one of changes) altered = applyChange(snapshot, one, existing) !== undefined || altered;
+    for (const one of changes) altered = applyChange(snapshot, one, existing, collections.of(machine)) !== undefined || altered;
     if (altered) assignmentChanged(machine);
     const { revision, ...assignment } = snapshot;
     return delay({ revision, assignment } satisfies T.AssignmentUpdate, 400);
@@ -316,6 +335,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     'rule:security': '\n\nNever print a token. Run scripts/scan-secrets.sh before you commit.',
     'unmanaged:notes': '\n\nWrite one line per decision and link the pull request.',
   };
+  if (scenario === 'relations') for (const [item, text] of Object.entries(relationTexts)) ownText[item] += text;
   const mainFile = (item: string) => item.startsWith('rule:') ? `${item.slice(5)}.md` : 'SKILL.md';
   const fileText = (item: string, path: string, hash?: string) => (hash ? undefined : editedFiles.get(JSON.stringify([item, path]))?.text)
     ?? `---\nname: ${item.split(':')[1]}\ndescription: ${hash === 'sha256:two' ? 'Collect detailed notes.' : 'Work with this Skill.'}\n---\n# Instructions\n\nUse **careful review** before making changes.\n\n- Read the files.\n- Check the result.${path === mainFile(item) ? ownText[item] ?? '' : ''}`;
@@ -356,16 +376,16 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     return { item, id: entry.id,
       harnesses: local.harnesses.filter(({ name }) => !only || name === only).map(({ name: harness }): T.HarnessExplanation => {
         const view = setupHarnesses.find(h => h.name === harness)?.harness;
-        const cell = cellState(snapshot, harness, item, entry.id);
+        const cell = cellState(snapshot, harness, item, entry.id, collections.of('here'));
         // Items the reports don't track keep the Harnesses they came with, as if set by hand.
         const enabled = items.some(value => value.item === item) ? cell.enabled : entry.enabled_harnesses.includes(harness);
-        const source = cell.explicit || enabled !== cell.enabled ? 'explicit' : own(snapshot.harnesses, harness) ? 'harness_default' : 'new_harness_default';
+        const source = cell.explicit || enabled !== cell.enabled ? 'explicit' : cell.by === 'collection' ? 'collection' : own(snapshot.harnesses, harness) ? 'harness_default' : 'new_harness_default';
         const not_applicable = item === 'rule:security' && harness === 'claude' ? 'its `harnesses:` names only codex.' : kind === 'skill' && !view?.skills ? `${harness} has no skills directory.` : null;
         const conflict = conflicts.some(value => value.harness === harness && value.items.includes(item));
         const pending = daemon.syncPending && item === 'rule:style' && harness === 'claude';
         const state: T.PlacementState = not_applicable ? 'not_placed' : conflict ? 'conflict' : !enabled ? 'not_placed' : pending ? 'pending' : 'placed';
         const root = kind === 'skill' ? view?.skills && `${view.skills}/${name}` : view?.instructions;
-        return { harness, setting: { source, enabled }, not_applicable,
+        return { harness, setting: { source, enabled, collections: cell.setBy }, not_applicable,
           placement: { state, dest: root && state !== 'not_placed' ? expanded(root) : null, mode: kind === 'skill' && state !== 'not_placed' ? view?.mode ?? null : null },
           issues: conflict ? [{ message: 'Edited by hand in the Harness after the last sync.', action: 'Adopt the edit into the repo, or force a sync, which keeps it in recovery.', command: `sk1ll adopt ${harness} ${name}` }]
             : pending ? [{ message: 'The Draft holds a newer version.', action: 'Sync to place it.', command: 'sk1ll sync' }] : [] };
@@ -394,13 +414,28 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
     }
     return { item, tags };
   };
+  // All or nothing: a refused item takes back what the ones before it got.
+  const editTagsOfMany = ({ items, add = [], remove = [] }: T.EditTagsOfMany): T.ItemTags[] | string => {
+    const before = content.map(entry => entry.tags), edited: T.ItemTags[] = [];
+    for (const item of items) {
+      const result = editTags({ item, add, remove });
+      if (typeof result !== 'string') { edited.push(result); continue; }
+      content.forEach((entry, i) => { entry.tags = before[i]; });
+      if (edited.length) editTags({ item: edited[0].item, add: [], remove: [] });
+      return result;
+    }
+    return edited;
+  };
   const history = historyMock({ content, items, draft, drafts: () => local.drafts, diffs, now, repo: status.repo ?? '', read: item => fileText(item, mainFile(item)), blocked: () => !!status.stopped,
     write: (item, text) => { editedFiles.set(JSON.stringify([item, mainFile(item)]), { text, fingerprint: `file-${++fileRevision}` }); } });
+  const relations = relationsMock({ seeded: scenario === 'relations', content, draft, report: local, diffs, assignments, peers: () => peers.peers, read: item => fileText(item, mainFile(item)),
+    apply: (machine, assignment, { changes, replace = {} }) => { Object.assign(assignment.harnesses, structuredClone(replace)); for (const one of changes) applyChange(assignment, one, existingFor(machine), collections.of(machine)); }, collections: machine => collections.of(machine) });
   const activity = activityMock({ empty, alone, machine: peers.machine, now });
-  const assignmentHistory = assignmentHistoryMock({ current: assignments.here, items, active: () => local.harnesses.map(h => h.name), now, seeded: !empty && !alone,
+  const assignmentHistory = assignmentHistoryMock({ current: assignments.here, items, collections: () => collections.of('here'), active: () => local.harnesses.map(h => h.name), now, seeded: !empty && !alone,
     changed: () => assignmentChanged('here') });
   const portable = portableMock({ harnesses: setupHarnesses, here: assignments.here, path: machineConfig,
-    notifications: () => notificationsEnabled, setNotifications: on => { notificationsEnabled = on; } });
+    marks: () => library.marks, notifications: () => notificationsEnabled, setNotifications: on => { notificationsEnabled = on; } });
+  const library = newLibraryMock(now, scenario === 'marks');
   const recoveryState: RecoveryMock = { recovered, draft, operations: {}, sizes: {} };
   if (scenario === 'recovery') recoveryScenario(recoveryState);
   const latency = options.latency ?? 1;
@@ -412,7 +447,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const delay = <V,>(value: V, ms = 250) => new Promise<V>(resolve => setTimeout(() => resolve(structuredClone(value)), ms * latency));
   const overrides = new Map<string, (args: Args) => unknown>();
   const daemon: MockDaemon = {
-    status, peers, items, content, assignments, draft, diffs, conflicts, recovered, imports, found, tailnet, merge, setupHarnesses, harnessCandidates, pickedFolder: '~/.claude_2',
+    status, peers, items, content, assignments, draft, diffs, conflicts, recovered, imports, found, tailnet, merge, setupHarnesses, library, harnessCandidates, relations: relations.state, pickedFolder: '~/.claude_2',
     running: scenario !== 'unreachable', syncPending: !empty, calls: [],
     sent: cmd => daemon.calls.filter(call => call.cmd === cmd).map(call => call.args),
     override: (cmd, handler) => { overrides.set(cmd, handler); },
@@ -446,6 +481,8 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       if (committed) baselineTags = new Map(content.map(entry => [entry.item, entry.tags]));
       else for (const entry of content) entry.tags = baselineTags.get(entry.item) ?? [];
     }
+    if (done.includes(collectionsFile)) collections.settle(committed);
+    if (done.includes('other:relations.toml')) relations.settled(committed);
     for (const entry of content) if (entry.item && done.includes(entry.item)) Object.assign(entry, { draft: null, in_baseline: true });
   };
   mockIPC((cmd, args) => {
@@ -660,6 +697,11 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const result = editTags(a.request as T.EditTags);
         return typeof result === 'string' ? Promise.reject({ status: 400, message: result }) : delay(result);
       }
+      case 'edit_tags_of_many': {
+        const result = editTagsOfMany(a.request as T.EditTagsOfMany);
+        return typeof result === 'string' ? Promise.reject({ status: 400, message: result }) : delay(result);
+      }
+      case 'collections': case 'create_collection': case 'edit_collection': case 'delete_collection': return collections.answer(cmd, a).then(answer => delay(answer));
       case 'write_skill_file': {
         const request = a.request as T.ContentQuery & { path: string; expected: string; content: string };
         const key = JSON.stringify([request.item, request.path]);
@@ -695,7 +737,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const h = snapshot.harnesses[a.harness as string] ??= uniformHarness(snapshot.new_harnesses_default);
         h.new_skills_default = enabled;
         h.new_rules_default = enabled;
-        for (const toggles of [h.skills, h.rules]) {
+        for (const toggles of [h.skills, h.rules, h.collections ?? {}]) {
           for (const id of Object.keys(toggles)) toggles[id] = enabled;
         }
         assignmentChanged('here');
@@ -874,7 +916,15 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         for (let i = recovered.length - 1; i >= 0; i--) if (ids.includes(recovered[i].id!)) recovered.splice(i, 1);
         return delay({ left: [] } satisfies T.DiscardRecoveredResult, 500);
       }
+      case 'library': case 'edit_library': case 'save_search': case 'delete_search': {
+        const answer = libraryAnswer(cmd, a, library, content);
+        return 'refused' in answer ? Promise.reject(answer.refused) : delay(answer.value, 60);
+      }
       case 'item_history': case 'deleted_items': case 'compare_revisions': case 'preview_restore_revision': case 'restore_revision': return delay(history(cmd, a));
+      case 'relations': case 'item_relations': case 'edit_relations': case 'impact': case 'related_imports': {
+        const answer = relations.answer(cmd, a) as { refused?: string };
+        return answer.refused ? Promise.reject({ status: 400, message: answer.refused }) : delay(answer, 60);
+      }
       case 'activity': return delay(activity(a.query as T.ActivityQuery));
       case 'assignment_history': case 'assignment_change': case 'compare_assignments': case 'named_assignments': case 'save_named_assignment':
       case 'rename_named_assignment': case 'delete_named_assignment': case 'preview_assignment_restore': case 'restore_assignment':

@@ -116,6 +116,7 @@ fn every_write_path_is_recorded_with_its_origin_and_goes_back_exactly() {
 
         let steps = [
             ("toggle", Local),
+            ("collection", Local),
             ("default", Local),
             ("harness off", Local),
             ("adopt", Local),
@@ -132,6 +133,11 @@ fn every_write_path_is_recorded_with_its_origin_and_goes_back_exactly() {
             let c = engine.as_ref().unwrap().client();
             match step {
                 "toggle" => drop(set(c, "agent", "pdf", Some(false)).await),
+                "collection" => {
+                    let kind = ToggleKind::Collection;
+                    let on = ToggleChange { kind, ..toggle("agent", "gone-collection", Some(true)) };
+                    c.set_assignment(&AssignmentChanges { changes: vec![on], ..Default::default() }).await.unwrap();
+                }
                 "default" => {
                     let kind = ToggleKind::NewSkillsDefault;
                     let off = ToggleChange { kind, item_id: None, ..toggle("agent", "pdf", Some(false)) };
@@ -388,7 +394,7 @@ fn a_renamed_harness_is_compared_and_restored_under_its_new_name() {
             for target in targets {
                 let saved = apply(c, restore(target)).await.assignment;
                 assert_eq!(saved.harnesses.keys().collect::<Vec<_>>(), ["writer"]);
-                assert!(!saved.skill_enabled("writer", &"pdf".parse().unwrap()));
+                assert!(!saved.skill_enabled("writer", Some(&"pdf".parse().unwrap()), &Default::default()));
                 set(c, "writer", "pdf", Some(true)).await;
             }
         });
@@ -599,6 +605,10 @@ fn the_oldest_changes_go_when_there_are_too_many() {
         assert_eq!((kept.len(), kept[499]["revision"].as_u64()), (500, Some(made)));
         let page = list(c, &AssignmentHistoryQuery { limit: Some(1000), ..Default::default() }).await;
         assert_eq!((page.changes.len(), page.more), (200, true), "a page is bounded too");
-        assert!(!apply(c, restore(snapshot("first"))).await.assignment.skill_enabled("agent", &"pdf".parse().unwrap()));
+        assert!(!apply(c, restore(snapshot("first"))).await.assignment.skill_enabled(
+            "agent",
+            Some(&"pdf".parse().unwrap()),
+            &Default::default()
+        ));
     });
 }

@@ -84,50 +84,57 @@ fn parse(text: &str, path: &Path) -> Result<BTreeMap<ItemId, Vec<String>>> {
     Ok(found)
 }
 
-/// Edits an item's tags as a Draft change, while the caller holds the
-/// EngineLock. The item needs an Item ID. A file that doesn't parse is left
-/// alone, and so are its comments and the other items' entries.
+/// Edits an item's tags, as [`edit_many`] does several items'.
 pub fn edit(repo: &Repo, edit: &EditTags) -> Result<ItemTags> {
+    let items = std::slice::from_ref(&edit.item);
+    let mut edited = edit_many(repo, items, &edit.add, &edit.remove)?;
+    edited.pop().ok_or_else(|| Error::Invalid("no item was given".into()))
+}
+
+/// Adds and removes the same tags of each item, as one Draft change, while
+/// the caller holds the EngineLock: all of them or, on an error, none. The
+/// items need Item IDs. A file that doesn't parse is left alone, and so are
+/// its comments and the other items' entries.
+pub fn edit_many(repo: &Repo, items: &[ItemRef], add: &[String], remove: &[String]) -> Result<Vec<ItemTags>> {
     repo.require_no_pending_pull()?;
-    let item = &edit.item;
-    let id = repo
-        .item_ids()?
-        .into_iter()
-        .find(|(found, _)| found == item)
-        .ok_or_else(|| Error::Invalid(format!("no Skill or Rule `{item}` in the repo")))?
-        .1
-        .ok_or_else(|| {
-            Error::Invalid(format!(
-                "`{item}` has no Item ID yet; a sync gives one to every Skill, Rule and Import in sk1ll.toml"
-            ))
-        })?;
+    let add = add.iter().map(|tag| normalize(tag)).collect::<Result<Vec<_>>>()?;
+    // What is removed may be a spelling `normalize` refuses: it isn't there.
+    let remove: Vec<String> = remove.iter().map(|tag| tag.trim().to_lowercase()).collect();
+    let inventory = repo.item_ids()?;
     let path = repo.root().join(TAGS_FILE);
     let original = read_text(&path, false)?;
-    let text = original.as_deref().unwrap_or(HEADER);
-    let before = parse(text, &path)?.remove(&id).unwrap_or_default();
+    let mut text = original.clone().unwrap_or_else(|| HEADER.to_string());
+    let mut all = parse(&text, &path)?;
 
-    let mut tags: BTreeSet<String> = before.iter().cloned().collect();
-    // What is removed may be a spelling `normalize` refuses: it isn't there.
-    for tag in &edit.remove {
-        tags.remove(&tag.trim().to_lowercase());
+    let mut changed = false;
+    let mut edited = Vec::new();
+    for item in items {
+        let id = crate::collections::item_id(&inventory, item)?;
+        let before = all.remove(&id).unwrap_or_default();
+        let mut tags: BTreeSet<String> = before.iter().filter(|tag| !remove.contains(tag)).cloned().collect();
+        tags.extend(add.iter().cloned());
+        if tags.len() > MAX_PER_ITEM && tags.len() > before.len() {
+            return Err(Error::Invalid(format!(
+                "an item can have at most {MAX_PER_ITEM} tags; `{item}` would have {}",
+                tags.len()
+            )));
+        }
+        let tags: Vec<String> = tags.into_iter().collect();
+        if tags != before {
+            text = with_tags(&text, &path, &id, &tags)?;
+            changed = true;
+        }
+        all.insert(id, tags.clone());
+        edited.push(ItemTags { item: item.clone(), tags });
     }
-    for tag in &edit.add {
-        tags.insert(normalize(tag)?);
-    }
-    if tags.len() > MAX_PER_ITEM && tags.len() > before.len() {
-        return Err(Error::Invalid(format!("an item can have at most {MAX_PER_ITEM} tags")));
-    }
-    let tags: Vec<String> = tags.into_iter().collect();
-    if tags != before {
-        let updated = with_tags(text, &path, &id, &tags)?;
-        let staged = Staged::write(&path, updated.as_bytes(), existing_mode(&path))?;
-        let unchanged = read_text(&path, false)? == original;
-        if !unchanged {
+    if changed {
+        let staged = Staged::write(&path, text.as_bytes(), existing_mode(&path))?;
+        if read_text(&path, false)? != original {
             return Err(Error::Changed(format!("{TAGS_FILE} changed while it was edited; try again")));
         }
         staged.replace()?;
     }
-    Ok(ItemTags { item: item.clone(), tags })
+    Ok(edited)
 }
 
 fn with_tags(text: &str, path: &Path, id: &ItemId, tags: &[String]) -> Result<String> {
