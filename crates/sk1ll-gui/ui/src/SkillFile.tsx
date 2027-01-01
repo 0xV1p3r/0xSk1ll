@@ -69,7 +69,10 @@ function RawText({ text, line }: { text: string; line?: number }) {
 export type FileEditState = 'clean' | 'dirty' | 'saving';
 
 export function canLeaveFile(state: FileEditState) {
-  return state === 'clean' || (state === 'dirty' && window.confirm('Discard unsaved changes?'));
+  if (state === 'clean' || (state === 'dirty' && window.confirm('Discard unsaved changes?'))) return true;
+  // What was clicked or closed to leave has taken the focus.
+  requestAnimationFrame(() => { if (!document.activeElement?.closest('#skill-file-form')) document.getElementById('skill-file-content')?.focus({ preventScroll: true }); });
+  return false;
 }
 
 // The other files of the item a file belongs to, for the links between them.

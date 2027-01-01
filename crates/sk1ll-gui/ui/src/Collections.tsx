@@ -3,7 +3,7 @@ import { Plus, X } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogExit } from '@/components/ui/dialog';
 import { Field, FieldError, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -18,6 +18,7 @@ import type { Member } from './machines';
 import { cellState, harnessOf, own, plural, searchScore, splitItem, type Membership } from './model';
 import { ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, SectionTitle, Segmented } from './shared';
 import { forApp } from './wording';
+import { forgetTyped } from './typed';
 import type { Assignment, CollectionView, ContentEntry, StatusView, ToggleChange } from './types';
 
 const nameOf = (item: string) => splitItem(item).name;
@@ -59,25 +60,26 @@ function nameProblem(name: string, others: CollectionView[]): string {
   if ([...text].length > maxName) return `Use at most ${maxName} characters.`;
   return others.some(other => other.name.toLowerCase() === text.toLowerCase()) ? 'Another collection has this name.' : '';
 }
-function Words({ name, setName, description, setDescription, problem, readOnly }: {
-  name: string; setName: (name: string) => void; description: string; setDescription: (description: string) => void; problem: string; readOnly: boolean;
+function Words({ autoFocus = false, name, setName, description, setDescription, problem, readOnly }: {
+  name: string; setName: (name: string) => void; description: string; setDescription: (description: string) => void; problem: string; readOnly: boolean; /** In a dialog, the dialog moves the focus and brings it back. */ autoFocus?: boolean;
 }) {
   const id = useId();
   const [touched, setTouched] = useState(false);
   const shown = touched && !!problem;
   return <>
     <Field data-invalid={shown}><FieldLabel htmlFor={`${id}-name`}>Name</FieldLabel>
-      <Input id={`${id}-name`} autoFocus autoComplete="off" value={name} readOnly={readOnly} aria-invalid={shown} aria-describedby={`${id}-problem`} onBlur={() => { if (name) setTouched(true); }} onChange={event => { setName(event.target.value); setTouched(true); }} />
+      <Input id={`${id}-name`} autoFocus={autoFocus} autoComplete="off" value={name} readOnly={readOnly} aria-invalid={shown} aria-describedby={`${id}-problem`} onBlur={() => { if (name) setTouched(true); }} onChange={event => { setName(event.target.value); setTouched(true); }} />
       {shown && <FieldError id={`${id}-problem`}>{problem}</FieldError>}</Field>
     <Field><FieldLabel htmlFor={`${id}-description`}>Description (optional)</FieldLabel>
       <Input id={`${id}-description`} autoComplete="off" value={description} maxLength={maxDescription} readOnly={readOnly} onChange={event => setDescription(event.target.value)} /></Field>
   </>;
 }
-function NewCollection({ collections, entries, created, close }: { collections: CollectionView[]; entries: ContentEntry[]; created: (collection: CollectionView) => void; close: () => void }) {
+function NewCollection({ collections, entries, created, close: closed }: { collections: CollectionView[]; entries: ContentEntry[]; created: (collection: CollectionView) => void; close: () => void }) {
+  const { close, ...exit } = useDialogExit(closed);
   const [name, setName] = useState(''), [description, setDescription] = useState(''), [items, setItems] = useState<string[]>([]);
   const creating = useMutation(undefined, 'Could not create the collection');
   const problem = nameProblem(name, collections);
-  return <Dialog open onOpenChange={open => { if (!open && !creating.pending) close(); }}><DialogContent busy={creating.pending} className="sm:max-w-xl">
+  return <Dialog {...exit} onOpenChange={open => { if (!open && !creating.pending) close(); }}><DialogContent busy={creating.pending} className="sm:max-w-xl">
     <DialogHeader><DialogTitle>New collection</DialogTitle><DialogDescription>It changes nothing in your Harnesses until you turn it on in one.</DialogDescription></DialogHeader>
     <form className="flex min-w-0 flex-col gap-4" onSubmit={event => {
       event.preventDefault();
@@ -150,7 +152,7 @@ function CollectionDetail({ collection, collections, entries, settings, linked, 
   const title = useRef<HTMLHeadingElement>(null), adding = useRef<HTMLDivElement>(null);
   // The picker opens below the button, which can be at the bottom of the dialog.
   useEffect(() => { if (mode === 'add') adding.current?.scrollIntoView?.({ block: 'nearest' }); }, [mode]);
-  const start = (next: NonNullable<typeof mode>) => { editing.reset(); setNewName(name); setNewDescription(description ?? ''); setChosen([]); setMode(mode === next ? undefined : next); };
+  const start = (next: NonNullable<typeof mode>) => { forgetTyped(title.current); editing.reset(); setNewName(name); setNewDescription(description ?? ''); setChosen([]); setMode(mode === next ? undefined : next); };
   const problem = nameProblem(newName, collections.filter(other => other.id !== id));
   const { ask, dialog: impactDialog } = useImpactConfirm();
   const asking = useRef(false);
@@ -164,7 +166,7 @@ function CollectionDetail({ collection, collections, entries, settings, linked, 
       if (!agreed) return;
     }
     void editing.run(() => api.editCollection({ id, ...change }), () => {
-      setMode(undefined); setChosen([]);
+      setMode(undefined); setChosen([]); forgetTyped(title.current);
       // The control that was used goes away.
       title.current?.focus();
     });
@@ -182,9 +184,9 @@ function CollectionDetail({ collection, collections, entries, settings, linked, 
     <DialogHeader><DialogTitle ref={title} tabIndex={-1} className="pr-8 leading-snug outline-none [overflow-wrap:anywhere]">{name}</DialogTitle>
       <DialogDescription className="[overflow-wrap:anywhere]">{description ?? 'No description.'}</DialogDescription></DialogHeader>
     {mode === 'words' && <form aria-label="Edit name and description" className="flex flex-col gap-3 rounded-lg border p-3" onSubmit={event => { event.preventDefault(); if (!problem) void edit({ name: newName.trim(), description: newDescription.trim() }); }}>
-      <Words name={newName} setName={setNewName} description={newDescription} setDescription={setNewDescription} problem={problem} readOnly={pending} />
+      <Words autoFocus name={newName} setName={setNewName} description={newDescription} setDescription={setNewDescription} problem={problem} readOnly={pending} />
       <p className="text-xs text-muted-foreground">It stays on or off where it is now. {draftNote}</p>
-      <div className="flex gap-2"><Button type="submit" size="sm" disabled={!!problem || pending}><Pending pending={pending}>Save</Pending></Button><Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => setMode(undefined)}>Cancel</Button></div>
+      <div className="flex gap-2"><Button type="submit" size="sm" disabled={!!problem || pending}><Pending pending={pending}>Save</Pending></Button><Button type="button" size="sm" variant="outline" disabled={pending} onClick={() => { forgetTyped(title.current); setMode(undefined); }}>Cancel</Button></div>
     </form>}
     <ErrorNotice title="Could not change the collection" error={editing.error} />
     <section aria-label="Where it is on" className="flex min-w-0 flex-col gap-2">
@@ -228,7 +230,7 @@ function CollectionDetail({ collection, collections, entries, settings, linked, 
 }
 
 /** The collections of the skills repo: what is in each, and the Harnesses it is on in. */
-export function Collections({ revision, status, entries, changed, reviewDraft }: { revision: number; status: StatusView; entries: ContentEntry[]; changed: () => void; reviewDraft: (item: string) => void }) {
+export function Collections({ revision, status, entries, changed, reviewDraft, target }: { /** A collection to open, or a new one to make. Every new object is applied. */ target?: { id?: string }; revision: number; status: StatusView; entries: ContentEntry[]; changed: () => void; reviewDraft: (item: string) => void }) {
   const latestStatus = useRef(status);
   useEffect(() => { latestStatus.current = status; }, [status]);
   const { data, error, loading, refresh, accept } = useAssignments(revision, latestStatus);
@@ -237,9 +239,11 @@ export function Collections({ revision, status, entries, changed, reviewDraft }:
   const [search, setSearch] = useState('');
   const [creating, setCreating] = useState(false);
   const [opened, setOpened] = useState<string>();
+  useEffect(() => { if (target?.id) setOpened(target.id); else if (target) setCreating(true); }, [target]);
   const [busy, setBusy] = useState(false);
   const closeDetail = useCallback(() => setOpened(undefined), []);
-  const content = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null), lastOpened = useRef<string>(undefined);
+  useEffect(() => { if (opened) lastOpened.current = opened; }, [opened]);
   if (!data) return <><ErrorNotice title="Could not load the collections" error={error} />{loading && <Loading />}</>;
   const { members, held, collections: { collections, problem } } = data;
   const linked = members.length > 1;
@@ -287,7 +291,7 @@ export function Collections({ revision, status, entries, changed, reviewDraft }:
             const on = settingIn(assignment, harness, id);
             return on === null ? [] : [{ where: machine.local ? harness : `${machine.name} / ${harness}`, on }];
           }));
-          return <TableRow key={id} tabIndex={0} aria-label={`View collection ${name}, ${plural(items.length, 'member')}`} className="cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+          return <TableRow key={id} data-collection={id} tabIndex={0} aria-label={`View collection ${name}, ${plural(items.length, 'member')}`} className="cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             onClick={() => setOpened(id)} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setOpened(id); } }}>
             <TableCell className="h-14 max-w-md min-w-48 whitespace-normal [overflow-wrap:anywhere]"><span className="font-medium">{name}</span>
               {description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={description}>{description}</p>}</TableCell>
@@ -302,7 +306,7 @@ export function Collections({ revision, status, entries, changed, reviewDraft }:
     </Panel>}
     {creating && <NewCollection collections={collections} entries={available} close={() => setCreating(false)} created={({ id }) => { setCreating(false); setOpened(id); changed(); }} />}
     <Dialog open={!!current} onOpenChange={open => { if (!open && !busy) closeDetail(); }}>
-      <DialogContent ref={content} initialFocus={content} busy={busy} className="sm:max-w-2xl">
+      <DialogContent ref={content} initialFocus={content} finalFocus={() => document.querySelector<HTMLElement>(`tr[data-collection="${CSS.escape(lastOpened.current ?? '')}"]`) ?? true} busy={busy} className="sm:max-w-2xl">
         {current && <CollectionDetail key={current.id} collection={current} collections={collections} entries={available} settings={settings(current)} linked={linked} choose={choose(current)}
           changed={changed} reviewDraft={reviewDraft} close={closeDetail} busy={setBusy} />}
         {impactDialog}

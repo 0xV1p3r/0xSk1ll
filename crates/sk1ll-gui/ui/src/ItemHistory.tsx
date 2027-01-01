@@ -195,8 +195,10 @@ function RestoreForm({ item, commit, revision, close, changed, done, setBusy }: 
 }
 
 /** The Library's way to what it no longer lists. */
-export function DeletedItems({ revision, disconnected, changed, reviewDraft }: Pick<ViewProps, 'revision' | 'disconnected' | 'changed' | 'reviewDraft'>) {
+/** `request`: another place asks to open it; each new object does. */
+export function DeletedItems({ request, revision, disconnected, changed, reviewDraft }: Pick<ViewProps, 'revision' | 'disconnected' | 'changed' | 'reviewDraft'> & { request?: object }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => { if (request) setOpen(true); }, [request]);
   return <Dialog open={open} onOpenChange={setOpen}>
     <Button variant="outline" onClick={() => setOpen(true)}><History data-icon="inline-start" />Deleted items</Button>
     <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-[min(64rem,calc(100%-4rem))]">

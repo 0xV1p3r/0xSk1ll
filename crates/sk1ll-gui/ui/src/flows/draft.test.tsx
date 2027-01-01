@@ -395,3 +395,17 @@ it('doesn\'t promise a commit to a Machine that diverged', async () => {
   await user.click(screen.getByRole('button', { name: 'Review and merge' }));
   await dialog('Merge changes from laptop');
 });
+
+it('offers to commit only the item the user came to review', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/library' });
+  await user.click(await screen.findByRole('row', { name: /^View Rule style/ }));
+  await user.click((await dialog('style')).getByRole('button', { name: 'Review in Draft' }));
+  await user.click(await screen.findByRole('button', { name: 'Commit only this' }));
+  const commit = await dialog('Commit changes');
+  expect(commit.getByText(/^Saves 1 Draft item/)).toBeTruthy();
+  await waitFor(() => expect(isDisabled(commit.getByRole('button', { name: 'Commit' }))).toBe(false));
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  await screen.findByText('Commit complete');
+  expect((daemon.sent('commit')[0].request as { items: string[] }).items).toEqual(['rule:style']);
+  expect(screen.getByRole('checkbox', { name: 'Select skill:release-notes' })).toBeTruthy();
+});

@@ -88,7 +88,7 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   await user.click(screen.getByRole('button', { name: 'build-box Harnesses' }));
   expect(screen.getAllByText('On in 0 of 2 Harnesses').length).toBeGreaterThan(0);
   expect(localStorage.getItem('assignment-collapsed')).toBe('["peer-build-box"]');
-  await user.type(screen.getByRole('textbox', { name: 'Search items' }), 'ships the server');
+  await user.type(screen.getByRole('searchbox', { name: 'Search items' }), 'ships the server');
   await waitFor(() => expect(screen.queryByText('code-review')).toBeNull());
   const before = daemon.sent('set_assignment').length;
   await user.click(screen.getByRole('button', { name: 'Actions for workstation / claude' }));
@@ -96,7 +96,7 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   expect(await screen.findByText('Enabled 1 item in workstation / claude')).toBeTruthy();
   expect(daemon.sent('set_assignment').slice(before)).toEqual([{ changes: {
     changes: [{ harness: 'claude', kind: 'skill', item_id: 'id-deploy', name: 'deploy', enabled: true }], expected: { revision: 44 } } }]);
-  await user.clear(screen.getByRole('textbox', { name: 'Search items' }));
+  await user.clear(screen.getByRole('searchbox', { name: 'Search items' }));
   await user.selectOptions(screen.getByRole('combobox', { name: 'Item kind' }), 'rule');
   expect(screen.queryByText('deploy')).toBeNull();
   expect(screen.getByText('House code style rules shared by every Harness.')).toBeTruthy();
@@ -397,4 +397,43 @@ it('copies collections with an Assignment, but not to a Machine that knows none'
   await user.click(copy.getByRole('button', { name: 'Copy Assignment' }));
   await screen.findByText('Copied the Assignment of workstation / codex to laptop / claude');
   expect(daemon.assignments['peer-laptop'].harnesses.claude).toEqual(daemon.assignments.here.harnesses.codex);
+});
+
+it('moves between cells with the arrow keys, and goes to an item that is on nowhere', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/assignment' });
+  const search = await screen.findByRole('searchbox', { name: 'Search items' });
+  const at = () => document.activeElement?.getAttribute('aria-label') ?? '';
+  // Tags count, as in the Library.
+  await user.type(search, 'git');
+  await screen.findByRole('rowheader', { name: 'code-review, Skill' });
+  expect(screen.queryByRole('rowheader', { name: 'deploy, Skill' })).toBeNull();
+  await user.clear(search);
+  await user.keyboard('{ArrowDown}');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ claude,/);
+  const before = daemon.sent('set_assignment').length, on = document.activeElement!.getAttribute('aria-checked');
+  await user.keyboard('{ArrowRight}');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ codex,/);
+  await user.keyboard('{ArrowLeft}{ArrowDown}');
+  expect(at()).toMatch(/^skill:\S+ in workstation \/ claude,/);
+  expect(at()).not.toMatch(/code-review/);
+  await user.keyboard('{ArrowUp} ');
+  expect(at()).toMatch(/^skill:code-review in workstation \/ claude,/);
+  expect(document.activeElement!.getAttribute('aria-checked')).not.toBe(on);
+  await waitFor(() => expect(daemon.sent('set_assignment')).toHaveLength(before + 1));
+  // The defaults are rows too, and the search is above them.
+  await user.keyboard('{ArrowUp}{ArrowUp}{ArrowUp}');
+  expect(document.activeElement).toBe(search);
+
+  await user.click(screen.getByRole('checkbox', { name: /^rule:security in workstation \/ codex,/, checked: true }));
+  await user.type(search, 'deploy');
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await user.click(await screen.findByRole('row', { name: /^View Rule security/ }));
+  const security = await dialog('security');
+  await security.findByText('On in: None');
+  await user.click(security.getByRole('button', { name: 'Open Assignment' }));
+  await waitFor(() => expect(at()).toMatch(/^rule:security in workstation \/ claude,/));
+  await user.type(screen.getByRole('searchbox', { name: 'Search items' }), 'deploy');
+  await user.click(nav().getByRole('button', { name: 'Library' }));
+  await user.click(nav().getByRole('button', { name: 'Assignment' }));
+  expect((await screen.findByRole('searchbox', { name: 'Search items' }) as HTMLInputElement).value).toBe('deploy');
 });

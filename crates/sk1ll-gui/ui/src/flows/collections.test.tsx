@@ -180,3 +180,23 @@ it('takes back a whole bulk tag edit that one item refuses', async () => {
   expect(await api.editTagsOfMany({ items: ['skill:deploy', 'rule:style'], add: ['release'], remove: ['ops'] })).toEqual([
     { item: 'skill:deploy', tags: ['docker', 'release'] }, { item: 'rule:style', tags: ['quality', 'release'] }]);
 });
+
+it('keeps a form that was typed in open after a click beside it', async () => {
+  const { user } = launch('linked', { hash: '#/collections' });
+  const button = await screen.findByRole('button', { name: 'New collection' });
+  const beside = () => user.click(document.querySelector('[data-slot=dialog-overlay]')!);
+  await user.click(button);
+  const form = await dialog('New collection'), name = form.getByLabelText('Name') as HTMLInputElement;
+  await waitFor(() => expect(document.activeElement).toBe(name));
+  await user.keyboard('Writing');
+  await beside();
+  expect(name.value).toBe('Writing');
+  await waitFor(() => expect(document.activeElement).toBe(name));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+  await waitFor(() => expect(document.activeElement).toBe(button));
+  await user.click(button);
+  await dialog('New collection');
+  await beside();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});

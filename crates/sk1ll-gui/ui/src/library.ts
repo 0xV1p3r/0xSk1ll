@@ -1,6 +1,6 @@
 // What the Library shows and in which order: its filters, saved searches, pins and where items are on this Machine.
 import { ago, plural } from './model';
-import type { ContentEntry, ContentType, Finding, ItemChanged, ItemId, LibraryMarks, LibraryPlacement, LibraryView, MachineReport, SavedFilters, SavedSearch } from './types';
+import type { ContentEntry, ContentType, EditLibrary, Finding, ItemChanged, ItemId, LibraryMarks, LibraryPlacement, LibraryView, MachineReport, SavedFilters, SavedSearch } from './types';
 
 export const typeLabels: Record<ContentType, string> = { personal: 'Personal', import: 'Import', rule: 'Rule', unmanaged: 'Unmanaged' };
 export const placementLabels: Record<LibraryPlacement, string> = {
@@ -90,6 +90,16 @@ export function inOrder<E extends ContentEntry>(entries: readonly E[], sort: Lib
     return ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending && sort.column !== 'changed' ? -1 : 1);
   };
   return [...entries].sort((a, b) => (pinOf(a) === pinOf(b) ? 0 : pinOf(a) - pinOf(b)) || by(a, b));
+}
+/** `marks` with `edit` made, as sk1ll-core's `edited`, to show before the Daemon answers. */
+export function withEdit<M extends Pick<LibraryMarks, 'favorites' | 'pins'>>(marks: M, { favorite = [], unfavorite = [], pin = [], unpin = [], move_pin }: EditLibrary): M {
+  const pins = [...new Set([...marks.pins.filter(id => !unpin.includes(id)), ...pin])];
+  if (move_pin && pins.includes(move_pin.id) && move_pin.before !== move_pin.id) {
+    pins.splice(pins.indexOf(move_pin.id), 1);
+    const to = move_pin.before === null ? -1 : pins.indexOf(move_pin.before);
+    pins.splice(to < 0 ? pins.length : to, 0, move_pin.id);
+  }
+  return { ...marks, favorites: [...new Set([...marks.favorites.filter(id => !unfavorite.includes(id)), ...favorite])], pins };
 }
 /** Where a pinned item goes one step `up` or down among the pins in `shown`: before which one (null: last). Undefined: nowhere. */
 export function pinStep(pins: readonly ItemId[], shown: (id: ItemId) => boolean, id: ItemId, up: boolean): { before: ItemId | null } | undefined {

@@ -86,3 +86,12 @@ it('explains an empty log and a failed read, and is found from the sidebar', asy
   expect(await main().findByText('No activity yet')).toBeTruthy();
   expect(main().queryByLabelText('Machine')).toBeNull();
 });
+
+it('keeps its filters while another screen shows', async () => {
+  const { user } = launch('linked', { hash: '#/activity' });
+  await user.selectOptions(await screen.findByLabelText('Action'), 'commit_created');
+  await user.click(screen.getByRole('button', { name: 'Machines' }));
+  await heading('Machines');
+  await user.click(screen.getByRole('button', { name: 'Activity' }));
+  expect((await screen.findByLabelText('Action') as HTMLSelectElement).value).toBe('commit_created');
+});

@@ -73,6 +73,12 @@ break compatibility.
 - Ctrl/Cmd+S in the app's editor saves and keeps it open. **Save** still closes it.
 - **Delete all copies** under Conflicts is gone. It ignored the filters. Use
   **Select all**, then **Delete…**.
+- In the app, a click beside a form you typed in no longer closes it.
+- The command palette finds Skills and Rules by tag and description, and opens
+  collections, deleted items, the Assignment history and the configuration export.
+- Arrow keys move between the cells of the Assignment matrix. Assignment and
+  Activity keep their search, filters and position while you visit other screens.
+- **Review in Draft** for one item offers **Commit only this**.
 
 ### Fixed
 
@@ -83,6 +89,9 @@ break compatibility.
   in Conflict, or a linked Machine has diverged.
 - Closing the window asks about merge text, an unsent commit message and running work.
 - The Commit dialog takes the items selected when you open it.
+- Library rows stay where they are while you search and while the pins load. A
+  double-click on a star or pin counts once.
+- **Open Assignment** goes to the item's row when it is off everywhere.
 
 ## [1.0.0] - 2026-12-28
 

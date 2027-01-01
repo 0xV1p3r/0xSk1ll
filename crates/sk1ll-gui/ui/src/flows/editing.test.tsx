@@ -167,3 +167,22 @@ it('names hidden characters in the editor, and marks them in the raw text', asyn
   await user.click(detail.getByRole('button', { name: 'Edit' }));
   expect(detail.getByText(/U\+202E on line 3; U\+202C on line 3/)).toBeTruthy();
 });
+
+it('gives the editor its focus back when leaving is declined', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const { daemon, user } = launch('linked', { hash: '#/library' });
+  await user.click(await screen.findByRole('row', { name: /^View Personal deploy/ }));
+  const detail = await dialog('deploy');
+  await user.click(await detail.findByRole('button', { name: 'Edit' }));
+  const text = detail.getByRole('textbox', { name: 'SKILL.md' }) as HTMLTextAreaElement;
+  await user.type(text, ' mine');
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'style{Enter}');
+  expect(confirm).toHaveBeenCalledTimes(1);
+  await waitFor(() => expect(document.activeElement).toBe(text));
+  await user.click(document.querySelector('[data-slot=dialog-overlay]')!);
+  expect(confirm).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(document.activeElement).toBe(text));
+  await user.keyboard('{Control>}s{/Control}');
+  await waitFor(() => expect(daemon.sent('write_skill_file')).toHaveLength(1));
+});

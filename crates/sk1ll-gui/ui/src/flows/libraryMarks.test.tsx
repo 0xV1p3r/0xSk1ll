@@ -242,3 +242,59 @@ it('adds the selected items to a collection and takes them out, by what the Daem
   expect(await screen.findByText('2 items removed from Release')).toBeTruthy();
   expect(screen.getByText('Not removed from it: pdf.')).toBeTruthy();
 });
+
+it('shows a mark at once, takes the second click of a double-click for nothing, and puts a refused one back', async () => {
+  const { daemon, user } = await library();
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Pin style' }).hasAttribute('aria-disabled')).toBe(false));
+  const answers: (() => void)[] = [];
+  daemon.override('edit_library', () => new Promise((_, reject) => { answers.push(() => reject({ message: 'the disk is full' })); }));
+  await user.dblClick(screen.getByRole('button', { name: 'Favorite pdf' }));
+  expect(screen.getByRole('button', { name: 'Favorite pdf', pressed: true })).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Pin style' }));
+  expect(names()[0]).toBe('style');
+  await waitFor(() => expect(answers).toHaveLength(1));
+  answers[0]();
+  // One after the other, so an answer never holds less than what shows.
+  await waitFor(() => expect(answers).toHaveLength(2));
+  expect(screen.getByRole('button', { name: 'Favorite pdf', pressed: false })).toBeTruthy();
+  expect(names()[0]).toBe('style');
+  answers[1]();
+  await waitFor(() => expect(names()[0]).not.toBe('style'));
+  expect(daemon.sent('edit_library')).toEqual([{ request: { favorite: ['id-pdf'] } }, { request: { pin: ['id-style'] } }]);
+  expect(screen.queryByRole('dialog', { name: /style|pdf|deploy/ })).toBeNull();
+});
+
+it('waits for the pins before it shows the rows, and has them at once on the next visit', async () => {
+  let answer = () => {};
+  const { daemon, user } = launch('linked', { hash: '#/library', setup: daemon => {
+    daemon.library.marks.pins = ['id-style'];
+    daemon.override('library', () => new Promise(resolve => { answer = () => { daemon.restore('library'); resolve(import('@tauri-apps/api/core').then(({ invoke }) => invoke('library'))); }; }));
+  } });
+  await screen.findByRole('searchbox', { name: search });
+  await waitFor(() => expect(daemon.sent('lint').length).toBeGreaterThan(0));
+  expect(screen.queryByRole('table', { name: 'Skills and Rules' })).toBeNull();
+  answer();
+  await screen.findByRole('table', { name: 'Skills and Rules' });
+  expect(names()[0]).toBe('style');
+  daemon.override('library', () => new Promise(() => {}));
+  await user.click(screen.getByRole('button', { name: 'Draft' }));
+  await heading('Draft');
+  await user.click(screen.getByRole('button', { name: 'Library' }));
+  await heading('Library');
+  expect(names()[0]).toBe('style');
+});
+
+it('keeps the row keys after a click on a checkbox, and goes between the search and the rows', async () => {
+  const { user } = await library();
+  await user.click(within(row('deploy')).getByRole('checkbox'));
+  await user.keyboard('{Shift>}{ArrowUp}{/Shift}');
+  expect(bar().getByText('2 selected')).toBeTruthy();
+  within(row('deploy')).getByRole('checkbox').focus();
+  await user.keyboard('{Escape}');
+  expect(screen.queryByRole('group', { name: 'Selected items' })).toBeNull();
+  screen.getAllByRole('row', { name: /^View / })[0].focus();
+  await user.keyboard('{ArrowUp}');
+  expect(document.activeElement).toBe(screen.getByRole('searchbox', { name: search }));
+  await user.keyboard('deploy{Enter}');
+  await dialog('deploy');
+});

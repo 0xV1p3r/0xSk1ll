@@ -29,7 +29,8 @@ function Counts({ diff }: { diff: string }) {
 function Inset({ children, focusRef }: { children: ReactNode; focusRef?: RefObject<HTMLDivElement | null> }) {
   return <div ref={focusRef} tabIndex={focusRef && -1} className="border-b px-3.5 py-3 outline-none">{children}</div>;
 }
-function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disabled, open, onOpenChange, unpushed }: {
+function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disabled, open, onOpenChange, unpushed, commitOnly }: {
+  /** Commits this item and leaves the others, when the user came for it alone. */ commitOnly?: () => void;
   item: string; change: DraftEntry['change']; paths: string[]; diff: string; diffError?: string; checked: boolean; toggle: () => void; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void; unpushed: boolean;
 }) {
   const { kind, name } = splitItem(item);
@@ -40,6 +41,7 @@ function DraftItem({ item, change, paths, diff, diffError, checked, toggle, disa
       <CollapsibleTrigger tabIndex={-1} className="min-w-0 cursor-pointer text-left text-sm font-medium [overflow-wrap:anywhere] outline-none hover:underline hover:underline-offset-4">{name}</CollapsibleTrigger>
       <KindBadge kind={kind} /><ChangeBadge change={change} />{unpushed && <Badge variant="info">Not backed up</Badge>}<Counts diff={diff} />
       <span className="min-w-0 flex-1 truncate font-mono text-xs text-muted-foreground" title={paths.join(', ')}>{paths.join(', ')}</span>
+      {commitOnly && <Button variant="outline" size="sm" disabled={disabled} onClick={commitOnly}>Commit only this</Button>}
       <CollapsibleTrigger render={<Button variant="ghost" size="default" className="group/diff" data-diff aria-label={`Diff for ${item}`} />}>
         <ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />Diff</CollapsibleTrigger>
     </div>
@@ -210,10 +212,10 @@ export function Draft({ revision, status, peers, changed, target, session, resol
 
   // An edited message belongs to the items it was written for, also once some more are checked.
   const editedFor = (items: string[]) => { const edited = memory.current.message; return edited?.items.some(item => items.includes(item)) ? edited : undefined; };
-  const openCommit = () => {
+  const openCommit = (chosen: string[]) => {
     if (!data) return;
     setResult(undefined); committing.reset(); push.reset();
-    const review = captureReview(data, items), edited = editedFor(review.items);
+    const review = captureReview(data, chosen), edited = editedFor(review.items);
     setCommit({ review, message: edited?.text ?? '' });
     if (edited) stopSuggesting(); else suggest(review.items);
   };
@@ -284,7 +286,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
       Your version of {itemLabels(kept.kept)} is in the Draft, on top of the update. It replaces the other change to {kept.kept.length > 1 ? 'these items' : 'this item'}. Review the diff below, then commit.</Notice>}
     <Panel label="Draft">{(!!backup || data?.length !== 0) && <PanelToolbar>
       {backup && <>{(!unpushed.length || refused) && <Button variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>}{!blocked && pullAction('default')}</>}
-      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || reviewDisabled} onClick={openCommit}>Commit {items.length > 0 ? `(${items.length})` : ''}</Button>
+      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || reviewDisabled} onClick={() => openCommit(items)}>Commit {items.length > 0 ? `(${items.length})` : ''}</Button>
       <Button variant="destructive-outline" disabled={!items.length || reviewDisabled}
         onClick={event => openRestore(event.currentTarget, items)}>Discard changes {items.length > 0 ? `(${items.length})` : ''}</Button></>}
       {!!data?.length && <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button>}
@@ -310,6 +312,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
         </div>
         {data.map(entry => <DraftItem key={entry.item} {...entry} checked={items.includes(entry.item)}
           open={expanded.includes(entry.item)} onOpenChange={open => setExpanded(previous => open ? [...previous, entry.item] : previous.filter(item => item !== entry.item))} unpushed={unpushed.includes(entry.item)}
+          commitOnly={target?.item === entry.item && data.length > 1 ? () => openCommit([entry.item]) : undefined}
           disabled={busy} toggle={() => setExcluded(previous => previous.includes(entry.item) ? previous.filter(item => item !== entry.item) : [...previous, entry.item])} />)}
       </div>
     </FieldSet>}</Panel>

@@ -14,7 +14,8 @@ import type { CollectionView, FileMatch, ItemMatches, LibraryPlacement, SearchRe
 
 const debounceMs = 200, minimumLength = 2;
 type Answer = { query: string; results?: SearchResults; error?: string };
-/** What the files hold for `search`. The answer names its query, so nothing shows under a search it doesn't belong to. */
+/** What the files hold for `search`. While the next letter of one is looked up, the matches of the last stay (`query` says
+ * which), so the list doesn't shrink and grow again. Those of an unrelated search don't. */
 export function useContentSearch(search: string, revision: string) {
   const typed = search.trim();
   const query = [...typed].length >= minimumLength ? typed : '';
@@ -28,7 +29,8 @@ export function useContentSearch(search: string, revision: string) {
   // Drops the answers to earlier queries, whichever order they come in.
   const answer = useResource(load, revision, undefined, !!query && settled === query);
   const current = query && answer.data?.query === query ? answer.data : undefined;
-  return { results: current?.results, error: current?.error, searching: !!query && !current, retry: answer.refresh };
+  const last = answer.data, held = query && last && (query.startsWith(last.query) || last.query.startsWith(query)) ? last : undefined;
+  return { results: held?.results, query: held?.query ?? query, error: current?.error, searching: !!query && !current, retry: answer.refresh };
 }
 
 /** `text` with every word of `search` marked, ignoring case. */

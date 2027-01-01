@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { ArchiveRestore, ArrowDownToLine, Cable, CircleAlert, CloudUpload, FileCog, GitCommitHorizontal, History, LayoutGrid, Monitor, SearchX, type LucideIcon } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -50,11 +50,16 @@ const dayName = (at: Date) => {
 };
 
 const noFilters = { machine: '', item: '', action: '', from: '', to: '' };
+// What Activity returns to after another screen; the App holds it.
+export type ActivitySession = { filters: typeof noFilters; item: string; count: number; scroll: number };
+export const newActivitySession: ActivitySession = { filters: noFilters, item: '', count: pageSize, scroll: 0 };
 
-export function Activity({ revision, entries: library, open }: { revision: number; entries?: ContentEntry[]; open: (item: string) => void }) {
-  const [filters, setFilters] = useState(noFilters);
-  const [item, setItem] = useState('');
-  const [count, setCount] = useState(pageSize);
+export function Activity({ revision, entries: library, open, session }: { revision: number; entries?: ContentEntry[]; open: (item: string) => void; session?: RefObject<ActivitySession> }) {
+  const localSession = useRef(newActivitySession), memory = session ?? localSession;
+  const [filters, setFilters] = useState(memory.current.filters);
+  const [item, setItem] = useState(memory.current.item);
+  const [count, setCount] = useState(memory.current.count);
+  useEffect(() => { memory.current = { ...memory.current, filters, item, count }; }, [memory, filters, item, count]);
   const filter = useCallback((change: Partial<typeof noFilters>) => { setFilters(previous => ({ ...previous, ...change })); setCount(pageSize); }, []);
   const clear = () => { setItem(''); filter(noFilters); };
   // What is typed filters once typing pauses. `skill:` alone names nothing yet.
@@ -69,6 +74,15 @@ export function Activity({ revision, entries: library, open }: { revision: numbe
     from: filters.from ? dayStart(filters.from) : undefined, to: filters.to ? dayStart(filters.to, 1) : undefined,
   }, count), [filters, count]);
   const { data, error, loading } = useResource(load, revision);
+  // Once the entries are there, so the page is long enough to scroll.
+  const ready = !!data;
+  useLayoutEffect(() => {
+    if (!ready) return;
+    const save = () => { memory.current = { ...memory.current, scroll: window.scrollY }; };
+    const frame = memory.current.scroll > 0 ? requestAnimationFrame(() => window.scrollTo(0, memory.current.scroll)) : 0;
+    window.addEventListener('scroll', save, { passive: true });
+    return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', save); };
+  }, [memory, ready]);
   const filtered = Object.values(filters).some(Boolean) || !!item;
 
   const days = useMemo(() => {

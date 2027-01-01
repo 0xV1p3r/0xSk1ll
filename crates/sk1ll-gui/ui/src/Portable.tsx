@@ -32,8 +32,8 @@ export function ConfigurationPanel({ preferredEditor, editors, changed }: {
     <div className="flex flex-col gap-3 p-3.5">
       <p className="text-sm text-muted-foreground">Save this Machine's Harnesses, Assignment, notifications, favorites, pins, saved searches and app preferences to a file, to restore them here or on another Machine. The file has no credentials, and leaves out the Git backup and linked Machines.</p>
       <div className="flex flex-wrap gap-2">
-        <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending || !editors} onClick={run}><Pending pending={exporting.pending}>Export configuration</Pending></Button>
-        <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending} onClick={() => void opening.run(api.openConfigFile, chosen => { if (chosen) setFile(chosen); })}>
+        <Button id="export-configuration" variant="outline" size="sm" disabled={exporting.pending || opening.pending || !editors} onClick={run}><Pending pending={exporting.pending}>Export configuration</Pending></Button>
+        <Button id="restore-configuration" variant="outline" size="sm" disabled={exporting.pending || opening.pending} onClick={() => void opening.run(api.openConfigFile, chosen => { if (chosen) setFile(chosen); })}>
           <Pending pending={opening.pending}>Restore configuration…</Pending></Button>
       </div>
       <ErrorNotice error={exporting.error} title="Configuration not exported" />

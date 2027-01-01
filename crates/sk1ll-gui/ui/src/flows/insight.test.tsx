@@ -28,7 +28,8 @@ it('finds text inside files, highlights it and opens the file it is in', async (
   const found = await screen.findByRole('row', { name: 'Matches in release-notes' });
   expect(within(found).getByText(/^Group changes/).querySelectorAll('mark')).toHaveLength(2);
   expect([...found.querySelectorAll('mark')].map(mark => mark.textContent)).toEqual(['pull', 'request']);
-  expect(names()).toEqual(['notes', 'release-notes']);
+  // What only the files hold goes below, so nothing moves.
+  expect(names()).toEqual(['release-notes', 'notes']);
   expect(daemon.sent('search_skills')).toEqual([{ query: { q: 'PULL request' } }]);
   // An Unmanaged skill opens at the variant that matched.
   await user.click(within(screen.getByRole('row', { name: 'Matches in notes' })).getByRole('button', { name: /codex$/ }));
@@ -121,9 +122,18 @@ it('never shows matches of another query, however late they arrive, and keeps na
   await act(async () => answers.get('pdf')!(oneMatch('rule:style', 'one pdf')));
   await settle();
   expect(names()).toEqual(['deploy']);
-  // Going on typing drops them at once.
+  // They stay while the next letter is looked up, and go with its answer.
   await user.type(searchBox(), '{Backspace}');
-  expect(names()).toEqual(['pdf']);
+  expect(names()).toEqual(['pdf', 'deploy']);
+  await settle();
+  await act(async () => answers.get('pdf')!({ truncated: false, items: [] }));
+  await waitFor(() => expect(names()).toEqual(['pdf']));
+  // Another search drops them at once.
+  await user.clear(searchBox()); await user.type(searchBox(), 'pdfz'); await settle();
+  await act(async () => answers.get('pdfz')!(oneMatch('skill:deploy', 'pdfz')));
+  await screen.findByRole('row', { name: 'Matches in deploy' });
+  await user.clear(searchBox()); await user.type(searchBox(), 'sec');
+  expect(names()).toEqual(['code-review', 'security']);
   expect(screen.queryByRole('row', { name: /^Matches in/ })).toBeNull();
   daemon.override('search_skills', () => Promise.reject({ message: 'Index is locked.' }));
   await user.clear(searchBox()); await user.type(searchBox(), 'deploy'); await settle();

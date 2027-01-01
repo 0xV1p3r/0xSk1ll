@@ -19,7 +19,7 @@ import { Machines } from './Machines';
 import { peerName, peerNeedsAttention, sourceName } from './machines';
 import { ResolveDialog } from './Resolve';
 import { Collections } from './Collections';
-import { Matrix } from './Matrix';
+import { Matrix, newMatrixSession } from './Matrix';
 import { Draft, type DraftSession, type DraftTarget } from './Draft';
 import { Conflicts } from './Conflicts';
 import { Imports } from './Imports';
@@ -32,7 +32,7 @@ import { plural, pullToast, pushToast } from './model';
 import { SyncDialog } from './SyncDialogs';
 import { Settings } from './Settings';
 import { VersionNotices } from './VersionNotices';
-import { Activity } from './Activity';
+import { Activity, newActivitySession } from './Activity';
 import { AppUpdateNotice } from './AppUpdate';
 import { checkAtStartup, checkForUpdate } from './updateStore';
 import { forApp } from './wording';
@@ -118,12 +118,14 @@ export function App() {
   }, []);
   useEffect(() => onSidebarRestored(open => { sidebarPreference.current = open; if (wideWindow()) setSidebarOpen(open); }), []);
   const [skillsHandoff, setSkillsHandoff] = useState<SkillsHandoff>({});
-  const librarySession = useRef(newLibrarySession);
+  const librarySession = useRef(newLibrarySession), matrixSession = useRef(newMatrixSession), activitySession = useRef(newActivitySession);
   const [draftTarget, setDraftTarget] = useState<DraftTarget>();
   const draftSession = useRef<DraftSession>({ excluded: [], expanded: [] });
   // Each request increments, so the dialog opens again even when Imports is already shown.
   const [openAdd, setOpenAdd] = useState(0);
-  const [matrixTarget, setMatrixTarget] = useState<{ item: string; harness: string }>();
+  const [matrixTarget, setMatrixTarget] = useState<{ item: string; harness?: string }>();
+  const [openHistory, setOpenHistory] = useState<object>();
+  const [collectionTarget, setCollectionTarget] = useState<{ id?: string }>();
   const [status, setStatus] = useState<StatusView>();
   // Counts failed polls: each one looks again whether an editor still holds unsaved text.
   const [, setFailures] = useState(0);
@@ -166,6 +168,8 @@ export function App() {
   const peers = useResource(api.peers, revisions.machines, undefined, !!status);
   const refreshPeers = peers.refresh;
   const refreshImports = imports.refresh;
+  // Only the palette lists them outside their screen.
+  const palette = useResource(api.collections, revision, undefined, ready && paletteOpen);
   const [refreshPending, setRefreshPending] = useState(false);
   const runningActions = useRef(new Set<string>());
   // One toast per action: pending, then its result.
@@ -194,7 +198,8 @@ export function App() {
     if (next === screen) requestAnimationFrame(() => { if (document.activeElement === document.body) heading.current?.focus(); });
     // Staying in the Library keeps its search and filter.
     else { navigated.current = true; setSkillsHandoff({}); }
-    setMatrixTarget(undefined);
+    setMatrixTarget(undefined); setOpenHistory(undefined);
+    setCollectionTarget(undefined);
     setDraftTarget(undefined);
     setMachineTarget(machine ? { id: machine } : undefined);
     setOpenAdd(0); setConnect(0);
@@ -209,10 +214,12 @@ export function App() {
   const reviewDraft = (item?: unknown) => { if (navigate('Draft') && typeof item === 'string') setDraftTarget({ item }); };
   // The palette also opens over a dialog.
   const jump = (next: Screen, machine?: string) => canLeaveTyped() && navigate(next, machine);
-  const addImport = () => { if (jump('Imports')) setOpenAdd(n => n + 1); };
-  // In the Library already, opening an item is up to the Library: it asks about unsaved edits itself.
-  const inLibrary = (handoff: SkillsHandoff) => { if (screen === 'Library' || jump('Library')) setSkillsHandoff(handoff); };
-  const connectMachine = () => { if (jump('Machines')) setConnect(n => n + 1); };
+  const then = (left: boolean, action: () => void) => { if (left) action(); return left; };
+  const addImport = () => then(jump('Imports'), () => setOpenAdd(n => n + 1));
+  // In the Library already, no screen is left, but an open item is.
+  const inLibrary = (handoff: SkillsHandoff) => then(screen === 'Library' ? canLeaveTyped() && canLeaveFile(fileEditState.current) : jump('Library'), () => { fileEditState.current = 'clean'; setSkillsHandoff(handoff); });
+  const connectMachine = () => then(jump('Machines'), () => setConnect(n => n + 1));
+  const inSettings = (id: string) => then(jump('Settings'), () => { requestAnimationFrame(() => requestAnimationFrame(() => { const control = document.getElementById(id); control?.scrollIntoView?.({ block: 'center' }); control?.focus(); })); });
   useEffect(() => {
     // Draft keeps its commit message, so leaving it loses nothing.
     const hashchange = () => { const next = screenFromHash(window.location.hash); if (next !== screen && !(!blocked() && (screen === 'Draft' || canLeaveTyped()) && navigate(next))) window.history.replaceState(null, '', screenHash(screen)); };
@@ -414,40 +421,47 @@ export function App() {
           </AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Conflicts')}>Resolve</Button>
         </Alert>}
-        {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} linked={linked.length > 0} connect={connectMachine} setUpBackup={() => { if (navigate('Settings')) requestAnimationFrame(() => requestAnimationFrame(() => { const field = document.getElementById('backup-url'); field?.scrollIntoView?.({ block: 'center' }); field?.focus(); })); }}
+        {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} linked={linked.length > 0} connect={connectMachine} setUpBackup={() => inSettings('backup-url')}
           addImport={addImport} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
         {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? skills.loading && !skills.error ? <Loading />
           : <Button variant="outline" size="sm" className="self-start" aria-disabled={skills.loading} onClick={() => { if (!skills.loading) void refreshSkills(); }}><Pending pending={skills.loading}>Retry</Pending></Button>
           : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
-        {screen === 'Collections' && (skills.data ? <Collections revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
+        {screen === 'Collections' && (skills.data ? <Collections target={collectionTarget} revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
           : <><ErrorNotice error={skills.error} />{!skills.error && <Loading />}</>)}
-        {screen === 'Assignment' && <Matrix revision={revision + revisions.machines} status={status} target={matrixTarget} />}
+        {screen === 'Assignment' && <Matrix session={matrixSession} entries={skills.data} revision={revision + revisions.machines} status={status} target={matrixTarget} openHistory={openHistory} />}
         {screen === 'Machines' && <Machines peers={peers} status={status} changed={changed} target={machineTarget} connect={connect} />}
         {screen === 'Draft' && <Draft resolve={review} peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
         {screen === 'Conflicts' && <Conflicts revision={revision} changed={changed} reviewDraft={reviewDraft} />}
         {screen === 'Imports' && <Imports openAdd={openAdd} imports={imports} changed={changed} reviewDraft={reviewDraft} />}
-        {screen === 'Activity' && <Activity revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
+        {screen === 'Activity' && <Activity session={activitySession} revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
         {screen === 'Settings' && <Settings resolveBackup={() => review('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
       </main>
     </SidebarInset>
     {syncOpen && <SyncDialog onClose={() => setSyncOpen(false)} changed={changed} />}
     {resolving && <ResolveDialog key={resolving.source} divergence={diverged ?? resolving} gone={!diverged} name={sourceName(resolving.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
     {cutOff && !preserveEditor && <ConnectionLayer socket={socket} error={apiMismatch || error} apiMismatch={!!apiMismatch} />}
-    <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading} commands={[
-      ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => void jump(name) })),
-      ...(peers.data?.peers ?? []).map(peer => ({ id: `cmd-machine-${peer.id}`, label: `Machine: ${peerName(peer, peers.data!)}`, select: () => void jump('Machines', peer.id) })),
+    <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading}
+      otherwise={query => ({ id: 'cmd-search-library', label: `Search the Library for "${query}"`, select: () => inLibrary({ search: query }) })} commands={[
+      ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => jump(name) })),
+      ...(peers.data?.peers ?? []).map(peer => ({ id: `cmd-machine-${peer.id}`, label: `Machine: ${peerName(peer, peers.data!)}`, select: () => jump('Machines', peer.id) })),
+      ...(palette.data?.collections ?? []).map(({ id, name, description }) => ({ id: `cmd-collection-${id}`, label: `Collection: ${name}`, keywords: description ?? '', select: () => then(jump('Collections'), () => setCollectionTarget({ id })) })),
       { id: 'cmd-action-connect', label: 'Action: Connect a Machine', keywords: 'link peer ssh', select: connectMachine },
       ...(status.backup ? [{ id: 'cmd-action-pull', background: true, label: 'Action: Pull from backup', select: () => void runAction('pull', 'Pulling…', 'Pull failed', async () => pullToast(await api.pull())) },
         { id: 'cmd-action-push', background: true, label: 'Action: Push to backup', select: () => void runAction('push', 'Pushing…', 'Push failed', async () => pushToast(await api.push())) }] : []),
       ...(canSync ? [{ id: 'cmd-action-sync', label: 'Action: Update Harnesses', keywords: 'sync now', select: () => setSyncOpen(true) }] : []),
       { id: 'cmd-action-check-imports', background: true, label: 'Action: Check Imports', select: () => void runAction('check-imports', 'Checking Imports…', 'Import check failed', async () => { const result = await api.checkImports(); return { title: 'Import check complete', description: `${plural(result.updates.length, 'update')}, ${plural(result.errors.length, 'failed check')}`, tone: result.errors.length ? 'destructive' : undefined }; }) },
-      { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => { if (!jump('Library')) return; showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); } },
-      { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => { if (jump('Settings')) void checkForUpdate(); } },
+      { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => then(jump('Library'), () => { showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); }) },
+      { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => then(jump('Settings'), () => void checkForUpdate()) },
       { id: 'cmd-action-add-import', label: 'Action: Add Import', select: addImport },
       ...(['Skill', 'Rule'] as const).map(type => ({ id: `cmd-action-new-${type.toLowerCase()}`, label: `Action: New ${type}`, select: () => inLibrary({ create: type === 'Skill' ? 'skill' : 'rule' }) })),
-      ...(['light', 'dark', 'system'] as const).map(mode => ({ id: `cmd-theme-${mode}`, background: true, label: `Theme: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, keywords: 'appearance mode', select: () => setMode(mode) })),
-      ...(skills.data ?? []).map(entry => { const key = entry.item ?? `unmanaged:${entry.name}`; return { id: `cmd-${encodeURIComponent(key)}`, label: `${entry.type === 'rule' ? 'Rule' : 'Skill'}: ${entry.name}`, select: () => inLibrary({ open: key }) }; }),
+      { id: 'cmd-action-new-collection', label: 'Action: New collection', keywords: 'group', select: () => then(jump('Collections'), () => setCollectionTarget({})) },
+      { id: 'cmd-action-deleted', label: 'Action: Show deleted items', keywords: 'restore undelete bring back', select: () => inLibrary({ deleted: true }) },
+      { id: 'cmd-action-assignment-history', label: 'Action: Show Assignment history', keywords: 'undo restore snapshot', select: () => then(jump('Assignment'), () => setOpenHistory({})) },
+      { id: 'cmd-action-export', label: 'Action: Export configuration', keywords: 'save file machine settings', select: () => inSettings('export-configuration') },
+      { id: 'cmd-action-restore', label: 'Action: Restore configuration', keywords: 'import file machine settings', select: () => inSettings('restore-configuration') },
+      ...(['light', 'dark', 'system'] as const).map(mode => ({ id: `cmd-theme-${mode}`, background: true, label: `Theme: ${mode.charAt(0).toUpperCase()}${mode.slice(1)}`, keywords: 'theme settings appearance mode', select: () => setMode(mode) })),
+      ...(skills.data ?? []).map(entry => { const key = entry.item ?? `unmanaged:${entry.name}`; return { id: `cmd-${encodeURIComponent(key)}`, label: `${entry.type === 'rule' ? 'Rule' : 'Skill'}: ${entry.name}`, keywords: [...entry.tags, entry.description].join(' '), select: () => inLibrary({ open: key }) }; }),
     ]} />
   </SidebarProvider></TooltipProvider></ToastProvider>;
 }

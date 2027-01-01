@@ -66,18 +66,16 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   await user.keyboard('{Control>}k{/Control}');
   let input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, '  laptop   machine ');
-  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Machine: laptop']);
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Machine: laptop', 'Search the Library for "laptop   machine"']);
   expect(input.getAttribute('aria-activedescendant')).toBe('cmd-machine-peer-laptop');
   await user.keyboard('{Enter}');
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'laptop', level: 3 })));
 
-  // A query word nothing matches empties the list and says so.
+  // A query nothing matches still goes on in the Library.
   await user.click(trigger);
   input = await screen.findByRole('combobox', { name: 'Search commands' });
   await user.type(input, 'pull missing');
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
-  expect((await dialog('Jump to')).getByRole('status').textContent).toBe('No matching commands');
-  expect(input.hasAttribute('aria-activedescendant')).toBe(false);
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Search the Library for "pull missing"']);
   // An action runs in place, so focus goes back to where it was.
   await user.clear(input);
   await user.type(input, 'pull action');
@@ -98,9 +96,39 @@ it('jumps anywhere from the command palette, matching every word in any order, a
   expect(await screen.findByRole('dialog', { name: /pdf/ })).toBeTruthy();
   expect(window.location.hash).toBe('#/library');
   expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('');
+
+  // From an open item, the search closes it.
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'server container');
+  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['Skill: deploy', 'Search the Library for "server container"']);
+  await user.keyboard('{ArrowUp}{Enter}');
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText(/^Search names/)));
+  expect((screen.getByLabelText(/^Search names/) as HTMLInputElement).value).toBe('server container');
+  expect(screen.queryByRole('dialog', { name: 'pdf' })).toBeNull();
 });
 
-it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
+it('opens collections, deleted items and the Assignment history from the palette', async () => {
+  const { user } = launch('collections', { hash: '#/library' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
+  const run = async (query: string, label: RegExp) => {
+    await user.keyboard('{Control>}k{/Control}');
+    await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), query);
+    await user.click(await screen.findByRole('option', { name: label }));
+  };
+  await run('collection', /^Collection: Writing/);
+  await dialog(/^Writing/);
+  await user.keyboard('{Escape}');
+  await run('new collection', /^Action: New collection/);
+  await dialog('New collection');
+  await user.keyboard('{Escape}');
+  await run('undelete', /deleted items/);
+  await dialog('Deleted items');
+  await user.keyboard('{Escape}');
+  await run('undo', /Assignment history/);
+  await dialog('Assignment history');
+});
+
+it.each([['commit', 'Go to: Draft'], ['resolve', 'Go to: Conflicts'], ['notifications', 'Go to: Settings'], ['pdf', 'Skill: pdf'], ['docker', 'Skill: deploy'], ['', 'Go to: Library']])('puts the best match for "%s" first in the palette', async (query, label) => {
   const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills and Rules' });
   await user.keyboard('{Control>}k{/Control}');

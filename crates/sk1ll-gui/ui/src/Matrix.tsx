@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import { ChevronDown, ChevronRight, History, Info, LoaderCircle, Lock, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Switch } from '@base-ui/react/switch';
 import { Button } from '@/components/ui/button';
@@ -21,15 +21,20 @@ import { toast } from './toast';
 import { cn } from '@/lib/utils';
 import { CheckboxSwatch, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar } from './shared';
 import { HarnessKindBadge, instanceKind, toolName } from './harnessKinds';
-import type { HarnessAssignment, ItemView, StatusView, ToggleChange } from './types';
+import type { ContentEntry, HarnessAssignment, ItemView, StatusView, ToggleChange } from './types';
 
+// What the Assignment returns to after another screen; the App holds it.
+export type MatrixSession = { search: string; kind: string; left: number; top: number };
+export const newMatrixSession: MatrixSession = { search: '', kind: 'all', left: 0, top: 0 };
 // Limits the table to what is left of the window, so its horizontal scrollbar stays in view.
-function useFittedTable() {
+function useFittedTable(memory: RefObject<MatrixSession>, returns: boolean) {
   // The table comes and goes with the chosen Machines.
   const [frame, table] = useState<HTMLDivElement | null>(null), below = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const container = frame?.querySelector<HTMLElement>('[data-slot=table-container]');
     if (!frame || !container) return;
+    const save = () => { memory.current = { ...memory.current, left: container.scrollLeft, top: container.scrollTop }; };
+    container.addEventListener('scroll', save, { passive: true });
     const fit = () => {
       // The page's bottom padding and the Panel's border.
       const room = window.innerHeight - frame.getBoundingClientRect().top - window.scrollY - 18;
@@ -39,11 +44,12 @@ function useFittedTable() {
       frame.style.setProperty('--scrollbar-y', `${container.offsetWidth - container.clientWidth}px`);
     };
     fit();
+    if (returns) container.scrollTo?.(memory.current.left, memory.current.top);
     window.addEventListener('resize', fit);
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(fit);
     for (const element of [document.body, container, below.current]) if (element) observer?.observe(element);
-    return () => { window.removeEventListener('resize', fit); observer?.disconnect(); };
-  }, [frame]);
+    return () => { container.removeEventListener('scroll', save); window.removeEventListener('resize', fit); observer?.disconnect(); };
+  }, [frame, memory, returns]);
   return { table, below };
 }
 const readIds = (key: string) => {
@@ -61,7 +67,9 @@ const defaultHint = 'Only affects items added later. Items here now stay on or o
 // Sticky header cells leave the collapsed table borders behind, so they draw their own edges.
 const headEdge = 'sticky z-20 bg-muted shadow-[inset_1px_0_0_var(--color-border),inset_0_-1px_0_var(--color-border)]';
 const stateWords: Record<DecidedBy, string> = { toggle: 'set here', collection: 'follows a collection', default: 'uses default' };
-type MatrixProps = { revision: number; status: StatusView; target?: { item: string; harness: string } };
+/** `target`: the cell to go to, or the item's first one here if it names no Harness. `openHistory`: each new object opens the history. */
+type MatrixProps = { revision: number; status: StatusView; entries?: ContentEntry[]; target?: { item: string; harness?: string }; openHistory?: object; session?: RefObject<MatrixSession> };
+const control = '[role=checkbox]:not([data-disabled]), [role=switch], label[tabindex]';
 // Stays focusable while a Machine saves (`locked`), so the focus comes back to it after its action.
 function Actions({ label, actions, where, disabled = false, locked }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean }) {
   return <DropdownMenu onOpenChange={(open, details) => { if (open && locked) details.cancel(); }}>
@@ -70,9 +78,11 @@ function Actions({ label, actions, where, disabled = false, locked }: { /** What
       <DropdownMenuItem key={action.label} onClick={action.run}>{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent>
   </DropdownMenu>;
 }
-export function Matrix({ revision, status, target }: MatrixProps) {
-  const [search, setSearch] = useState('');
-  const [kindFilter, setKindFilter] = useState('all');
+export function Matrix({ revision, status, entries, target, openHistory, session }: MatrixProps) {
+  const localSession = useRef(newMatrixSession), memory = session ?? localSession;
+  const [search, setSearch] = useState(memory.current.search);
+  const [kindFilter, setKindFilter] = useState(memory.current.kind);
+  useEffect(() => { memory.current = { ...memory.current, search, kind: kindFilter }; }, [memory, search, kindFilter]);
   const [machines, setMachines] = useState<string[] | null>(() => readIds('assignment-machines'));
   const [collapsed, setCollapsed] = useState<string[]>(() => readIds('assignment-collapsed') ?? []);
   useEffect(() => saveIds('assignment-machines', machines), [machines]);
@@ -94,6 +104,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
   const { write: save, agreed, dialog: impactDialog } = useGuardedWrites(write, { assignments: data?.assignments, revision });
   const [copyTarget, setCopyTarget] = useState<{ machine: string; harness: string }>();
   const [historyOpen, setHistoryOpen] = useState(false);
+  useEffect(() => { if (openHistory) setHistoryOpen(true); }, [openHistory]);
   useEffect(() => {
     if (!target || visited.current === target || !destination.current) return;
     visited.current = target;
@@ -106,17 +117,21 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     const timer = setTimeout(() => setHighlighted(false), 2500);
     return () => clearTimeout(timer);
   }, [highlighted]);
-  const fitted = useFittedTable();
+  const fitted = useFittedTable(memory, !target);
+  const searchInput = useRef<HTMLInputElement>(null);
   if (!data) return <><ErrorNotice error={error} />{loading && <Loading />}</>;
+  const tags = new Map(entries?.map(entry => [entry.item, entry.tags]));
   const items = data.items.filter(i => ['skill', 'rule'].includes(splitItem(i.item).kind)
     && (kindFilter === 'all' || splitItem(i.item).kind === kindFilter)
-    && searchScore(search, splitItem(i.item).name, i.description) > 0);
+    && searchScore(search, splitItem(i.item).name, i.description, ...tags.get(i.item) ?? []) > 0);
   const linked = data.members.length > 1;
   const selected = data.members.filter(machine => !linked || machines === null || machines.includes(machine.key));
   const member = (machine: string) => data.members.find(m => m.key === machine)!;
   const nameOf = (machine: string) => member(machine).name;
   const reportedHarnesses = (machine: Member) => machine.local ? status.report.harnesses : machine.report?.harnesses ?? [];
   const activeHarnesses = (machine: Member) => harnessesOf(machine, status);
+  const localHarnesses = data.members.filter(machine => machine.local).flatMap(activeHarnesses);
+  const aimed = target?.harness && localHarnesses.includes(target.harness) ? target.harness : localHarnesses[0];
   // A column's kind, as its Machine reports it: an instance's shows as a badge.
   const kindOf = (machine: string, harness: string) => reportedHarnesses(member(machine)).find(h => h.name === harness)?.kind ?? null;
   const groups = selected.map(machine => ({ machine, harnesses: activeHarnesses(machine), collapsed: collapsed.includes(machine.key) })).filter(g => g.harnesses.length);
@@ -146,7 +161,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
       : state.explicit ? `${terms.explicit}, ${differs ? 'unlike' : 'same as'} the Harness default. Use the reset button to go back to the default.`
         : `${terms.inherited} of this Harness. Toggle to set it here.`;
     const note = state.by === 'collection' ? current : followed ? overruled(state.setBy) : differs ? 'Differs from the Harness default.' : undefined;
-    const focused = target?.item === item.item && target.harness === harness && machine === here;
+    const focused = target?.item === item.item && harness === aimed && machine === here;
     return <TableCell key={`${machine}/${harness}`} data-highlighted={focused && highlighted || undefined} className={cn('border-l', focused && highlighted && 'bg-info/15 ring-2 ring-info ring-inset')}><div className="flex min-h-8 items-center justify-center gap-1">
       <Tooltip disableHoverablePopup><TooltipTrigger render={<label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-sm has-aria-disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         tabIndex={disabled ? 0 : undefined} role={disabled ? 'group' : undefined}
@@ -232,6 +247,18 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     const kind = instanceKind({ name: harness, kind: kindOf(machine, harness) });
     return kind ? `${harness}, ${toolName(kind)}` : harness;
   };
+  // Arrow keys go from cell to cell, past those with nothing to press. Up from the first row goes back to the search.
+  const gridKey = (event: KeyboardEvent<HTMLTableElement>) => {
+    const from = (event.target as HTMLElement).closest('td'), row = from?.parentElement;
+    const [down, right] = ({ ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1] } as Record<string, [number, number]>)[event.key] ?? [0, 0];
+    if (!from || !row || !(down || right) || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    event.preventDefault();
+    const rows = [...row.parentElement!.children];
+    let y = rows.indexOf(row), x = from.cellIndex, cell: Element | undefined;
+    do { y += down; x += right; cell = rows[y]?.children[x]; } while (cell && !cell.querySelector(control));
+    if (cell) cell.querySelector<HTMLElement>(control)!.focus();
+    else if (down < 0) searchInput.current?.focus();
+  };
   return <>
     <Panel>
     {copyTarget && <CopyAssignment collections={data.held} refused={collectionsRefused(member(copyTarget.machine))} target={{ ...copyTarget, label: `${nameOf(copyTarget.machine)} / ${copyTarget.harness}`, assignment: harnessOf(assignment(copyTarget.machine), copyTarget.harness) }}
@@ -243,7 +270,11 @@ export function Matrix({ revision, status, target }: MatrixProps) {
     {historyOpen && <AssignmentHistory revision={revision} linked={linked} changed={() => void refresh()} close={() => setHistoryOpen(false)} />}
 
     <PanelToolbar>
-      <Input aria-label="Search items" placeholder={terms.search} value={search} onChange={event => setSearch(event.target.value)} className="h-8 w-52" />
+      <Input ref={searchInput} type="search" aria-label="Search items" aria-keyshortcuts="/" placeholder={terms.search} value={search} onChange={event => setSearch(event.target.value)} className="h-8 w-52"
+        onKeyDown={event => {
+          const first = event.key === 'ArrowDown' && [...document.querySelectorAll('#assignment-items tr[data-item]')].map(row => row.querySelector<HTMLElement>(`td :is(${control})`)).find(Boolean);
+          if (first) { event.preventDefault(); first.focus(); }
+        }} />
       <NativeSelect aria-label="Item kind" value={kindFilter} onChange={event => setKindFilter(event.target.value)}>
         <option value="all">All</option><option value="skill">Skills</option><option value="rule">Rules</option>
       </NativeSelect>
@@ -268,7 +299,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
       </div>
     </PanelToolbar>
     <span id="default-hint" className="sr-only">{defaultHint}</span>
-    {groups.length > 0 && <div ref={fitted.table} className="overflow-hidden [&_[data-slot=table-container]]:max-h-(--table-height) [&_[data-slot=table-frame]]:before:bottom-(--scrollbar-x)! [&_[data-slot=table-frame]]:after:right-(--scrollbar-y)! [&_[data-slot=table-frame]]:after:bottom-(--scrollbar-x)! [&_[data-slot=table-container]]:scroll-pt-[4.5rem]"><Table aria-label="Assignment matrix" stickyFirstColumn>
+    {groups.length > 0 && <div ref={fitted.table} className="overflow-hidden [&_[data-slot=table-container]]:max-h-(--table-height) [&_[data-slot=table-frame]]:before:bottom-(--scrollbar-x)! [&_[data-slot=table-frame]]:after:right-(--scrollbar-y)! [&_[data-slot=table-frame]]:after:bottom-(--scrollbar-x)! [&_[data-slot=table-container]]:scroll-pt-[4.5rem]"><Table aria-label="Assignment matrix" stickyFirstColumn onKeyDown={gridKey}>
       <TableHeader><TableRow className="bg-muted hover:bg-muted">
         <TableHead rowSpan={2} scope="col" className="sticky top-0 left-0 z-30! min-w-48 bg-muted pb-2.5 align-bottom shadow-[inset_0_-1px_0_var(--color-border)] md:min-w-64">Skill / Rule</TableHead>
         {groups.map(({ machine, harnesses, collapsed }) => <TableHead key={machine.key} scope="colgroup" colSpan={collapsed ? 1 : harnesses.length}
@@ -289,7 +320,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
         ]} locked={pending.has(c.machine)} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
         g => <TableHead key={`${g.machine.key}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{harnessCount(g.harnesses.length)}</TableHead>)}
       </TableRow></TableHeader>
-      <TableBody>
+      <TableBody id="assignment-items">
         {(['skill', 'rule'] as const).map(kind => <TableRow key={kind} className={cn('bg-muted/40 hover:bg-muted/40', kind === 'rule' && 'border-b-2')}>
           <TableHead scope="row" aria-label={`Default for new ${kind === 'skill' ? 'Skills' : 'Rules'}`} className="sticky left-0 z-10 h-auto bg-muted py-2 font-normal whitespace-normal"><div className="flex items-center gap-1">
             <span className="text-sm">Default for new {kind === 'skill' ? 'Skills' : 'Rules'}</span>
@@ -303,7 +334,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
               <Switch.Thumb className="size-3.5 rounded-full bg-card shadow-sm transition-transform data-checked:translate-x-3.5" /></Switch.Root></label><span className="size-6 shrink-0" /></div></TableCell>,
           g => <TableCell key={`${g.machine.key}/collapsed`} className="border-l" />)}
         </TableRow>)}
-        {items.map(item => <TableRow key={item.id ?? item.item} data-item-id={item.id ?? undefined}>
+        {items.map(item => <TableRow key={item.id ?? item.item} data-item data-item-id={item.id ?? undefined}>
           <TableHead scope="row" aria-label={`${splitItem(item.item).name}, ${splitItem(item.item).kind === 'skill' ? 'Skill' : 'Rule'}`} className="sticky left-0 z-10 h-14 min-w-60 max-w-80 bg-background py-2 pr-9 font-normal whitespace-normal">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium" title={item.id ?? undefined}>{splitItem(item.item).name}</span><KindBadge kind={splitItem(item.item).kind} />
               <span className="absolute top-1/2 right-2 -translate-y-1/2"><Actions label={`Actions for ${item.item}`} actions={[
