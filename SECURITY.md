@@ -32,6 +32,10 @@ Only the latest release gets fixes.
   pipe only your user can open, and neither stores nor logs it. Tailscale
   SSH ignores the restriction: see
   [On a tailnet](docs/machines.md#on-a-tailnet).
+- With `sk1ll peer listen`, which is off by default, the daemon takes
+  connections from the network itself. Only a Machine that knows a link's key
+  gets an answer, and the connection is encrypted with it: see
+  [ADR 0021](docs/adr/0021-linked-machines-may-connect-directly.md).
 - Ending a link stops the exchange, not SSH access. Remove the key from
   `authorized_keys` yourself.
 - The Git backup is reached with your own Git credentials, which sk1ll

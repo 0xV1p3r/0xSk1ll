@@ -67,6 +67,9 @@ const states = {
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Check the connection to homelab at dev@homelab.lan"]', click: true }] },
   "machines-destinations": { scenario: "default", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of laptop"]', click: true }] },
+  "machines-direct": { scenario: "unlinked", steps: [
+    { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of laptop"]', click: true },
+    { at: 'button[aria-label="Details of tablet"]', click: true }] },
   "machines-over": { scenario: "unlinked", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Details of tablet"]', click: true }] },
   "connect": { scenario: "alone", steps: [

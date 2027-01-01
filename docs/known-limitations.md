@@ -439,7 +439,7 @@ them too. The same goes for the setting of a deleted collection, which
 ## Linked Machines
 
 Two Machines can exchange commits only while both are up and one can reach
-the other over SSH. There is no relay and no discovery. A third linked
+the other, over SSH or [directly](machines.md#connect-without-ssh). There is no relay and no discovery. A third linked
 Machine can carry commits between two that are never up together.
 
 A link needs the two repos to share their first commit. Two repos that were

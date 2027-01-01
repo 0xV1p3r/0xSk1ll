@@ -1763,6 +1763,7 @@ mod tests {
             (&["peer", "remove"], &[]),
             (&["peer", "allow"], &[]),
             (&["peer", "disallow"], &[]),
+            (&["peer", "listen"], &["off"]),
             (&["peer", "serve"], &[]),
             (&["resolve"], &["ours", "theirs", "file", "message", "dry-run", "yes"]),
             (&["daemon"], &[]),

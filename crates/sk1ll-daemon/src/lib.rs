@@ -5,8 +5,8 @@
 //!   taken before it reads any of the Machine's state; core's engine lock on
 //!   the repo too.
 //! - File watches and periodic reconciliation apply local changes.
-//! - Commits are local. Linked Machines get them directly, over SSH
-//!   ([`peers`]); push and pull use the repo's Git remote, if it has one,
+//! - Commits are local. Linked Machines get them directly, over SSH or a
+//!   port the user opened ([`peers`]); push and pull use the repo's Git remote, if it has one,
 //!   as a backup, with the user's own Git credentials.
 //! - Conflicts are reported, never overwritten without an explicit action.
 
@@ -100,6 +100,7 @@ pub async fn run(cfg: Config) -> anyhow::Result<()> {
     tokio::spawn(watch::run(d.clone()));
     tokio::spawn(daemon::back_up_automatically(d.clone()));
     tokio::spawn(peers::link::listen(d.clone(), peer_listener));
+    tokio::spawn(peers::direct::listen(d.clone()));
     tokio::spawn(peers::link::dial_all(d.clone()));
     let notifications = tokio::spawn(notifications::run(d.clone()));
     let served = tokio::select! {

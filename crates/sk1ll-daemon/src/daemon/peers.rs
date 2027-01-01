@@ -9,21 +9,31 @@ use sk1ll_proto::AssignmentUpdate;
 use crate::local_api::{
     ActivityAction, AddPeerRequest, AssignmentChanges, AssignmentOrigin, CheckStep, CopyAssignmentRequest,
     FoundMachine, KeySetup, MachineName, PeerCheck, PeerRequestView, PeerSync, PeerView, PeersView, SetUpKeyRequest,
-    TailnetView,
+    TailnetView, is_direct,
 };
 use sk1ll_proto::ToggleKind;
 
 use crate::peers::protocol::Outcome;
-use crate::peers::{self, Command, Link, Stage, hostkey, key, link, ssh, tailnet};
+use crate::peers::{self, Command, Link, Stage, direct, hostkey, key, link, ssh, tailnet};
 
 /// How long another Machine has to answer a change of its Assignment.
 const REPLY: Duration = Duration::from_secs(30);
+
+/// How long the listener has to take up another address.
+const LISTENING: Duration = Duration::from_secs(2);
 
 /// How many ways to one Machine are kept.
 const MAX_DESTINATIONS: usize = 8;
 
 fn offline(name: &str) -> Error {
     Error::Unavailable(format!("{name} isn't connected; its Assignment can be changed once it is"))
+}
+
+fn check_ssh_destination(destination: &str) -> Result<()> {
+    if is_direct(destination) {
+        return Err(Error::BadRequest(format!("`{destination}` is no SSH destination")));
+    }
+    link::check_destination(destination)
 }
 
 fn check_destinations(destinations: &[String]) -> Result<()> {
@@ -88,7 +98,7 @@ impl Daemon {
             brings_repo: !request.roots.is_empty() && repo.is_none(),
         });
         let machine = MachineName { id: self.peers.id().to_string(), name: self.machine_id.clone() };
-        Ok(PeersView { machine, peers, requests })
+        Ok(PeersView { machine, listener: self.peers.listener(), peers, requests })
     }
 
     /// The link `peer` names, by identity or by a name only one has.
@@ -105,7 +115,7 @@ impl Daemon {
         }
     }
 
-    /// Who answers at an SSH destination, for the user to confirm, or what
+    /// Who answers at a destination, for the user to confirm, or what
     /// stands in the way. The daemon connects, not the caller: what counts is
     /// whether it can, with its own environment and nobody there to answer.
     /// With `machine`, the identity of a linked one, only that one will do.
@@ -115,16 +125,17 @@ impl Daemon {
         let no_link = |id| Error::NotFound(format!("no linked Machine `{id}`"));
         let meant = machine.map(|id| self.peers.link(id).ok_or_else(|| no_link(id))).transpose()?;
         let mut probed = link::probe(self, destination, meant.as_ref()).await;
-        let refused = probed.as_ref().is_err_and(link::needs_key);
+        let ssh = !is_direct(destination);
+        let refused = ssh && probed.as_ref().is_err_and(link::needs_key);
         let mut offers_key = false;
-        if (probed.is_ok() || refused) && key::options(&self.cfg, destination).is_empty() {
+        if ssh && (probed.is_ok() || refused) && key::options(&self.cfg, destination).is_empty() {
             offers_key = !key::recognized(&self.cfg, destination).await;
             if refused && !offers_key {
                 probed = link::probe(self, destination, meant.as_ref()).await;
             }
         }
         // It was installed there, and was removed since.
-        offers_key |= probed.as_ref().is_err_and(link::needs_key);
+        offers_key |= ssh && probed.as_ref().is_err_and(link::needs_key);
         let hello = match probed {
             Ok(hello) => hello,
             Err(mut problem) => {
@@ -167,7 +178,7 @@ impl Daemon {
     pub(crate) async fn set_up_key(self: &Arc<Self>, req: SetUpKeyRequest) -> Result<KeySetup> {
         self.require_writer()?;
         let destination = req.destination.trim();
-        link::check_destination(destination)?;
+        check_ssh_destination(destination)?;
         if req.answers.len() > ssh::MAX_ANSWERS {
             return Err(Error::BadRequest(format!("{} answers at most", ssh::MAX_ANSWERS)));
         }
@@ -202,7 +213,7 @@ impl Daemon {
         machine: Option<&str>,
     ) -> Result<PeerCheck> {
         self.require_writer()?;
-        link::check_destination(destination)?;
+        check_ssh_destination(destination)?;
         if !hostkey::is_fingerprint(fingerprint) {
             return Err(Error::BadRequest(format!("`{fingerprint}` is no fingerprint of a host key")));
         }
@@ -216,7 +227,8 @@ impl Daemon {
 
     /// Links the Machine the user confirmed, from this side. It is asked,
     /// and answers once its user agrees. One that is linked, or asked at
-    /// other destinations, gets this one as the last to try.
+    /// other destinations, gets this one as the last to try, or the first if
+    /// it is a direct one: SSH is then there for when that fails.
     pub(crate) async fn add_peer(self: &Arc<Self>, req: AddPeerRequest) -> Result<PeersView> {
         let destination = req.destination.trim().to_string();
         self.require_writer()?;
@@ -237,7 +249,8 @@ impl Daemon {
             let mut destinations = before.as_ref().map(|link| link.destinations.clone()).unwrap_or_default();
             let known = destinations.contains(&destination);
             if !known {
-                destinations.push(destination);
+                let at = if is_direct(&destination) { 0 } else { destinations.len() };
+                destinations.insert(at, destination);
                 check_destinations(&destinations)?;
             }
             match before.as_ref().map(|link| link.stage) {
@@ -330,11 +343,22 @@ impl Daemon {
         let destinations: Vec<String> = destinations.iter().map(|to| to.trim().to_string()).collect();
         check_destinations(&destinations)?;
         // Without one it is only reached if it connects here, which it does
-        // for a link that is agreed.
-        if destinations.is_empty() && link.stage != Stage::Linked {
-            return Err(Error::BadRequest(format!("{} has to be reached somewhere to be asked", link.name)));
+        // for a link that is agreed. A direct one is no use before that.
+        if link.stage != Stage::Linked && destinations.iter().all(|to| is_direct(to)) {
+            return Err(Error::BadRequest(format!("{} has to be reached over SSH to be asked", link.name)));
         }
         self.peers.set_destinations(&link.id, destinations)?;
+        self.event(Event::Peers);
+        self.reading(|d| d.peers_view()).await
+    }
+
+    /// Lets linked Machines connect at `address` without SSH, or nowhere.
+    pub(crate) async fn listen_for_peers(self: &Arc<Self>, address: Option<&str>) -> Result<PeersView> {
+        self.require_writer()?;
+        let at = address.map(direct::listen_address).transpose()?;
+        self.peers.listen_at(at)?;
+        // Nobody listens in an engine that isn't a daemon's.
+        let _ = tokio::time::timeout(LISTENING, self.peers.listening_at(at)).await;
         self.event(Event::Peers);
         self.reading(|d| d.peers_view()).await
     }

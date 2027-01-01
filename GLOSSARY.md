@@ -74,7 +74,7 @@ One computer that runs sk1ll, with an identity of its own, its own repo clone, A
 _Avoid_: Profile, host, node
 
 **Linked Machine**:
-Another Machine that exchanges commits with this one directly, over SSH, after the user of each agreed to the **link**. In code and commands it is a `peer`.
+Another Machine that exchanges commits with this one directly, after the user of each agreed to the **link** over SSH. In code and commands it is a `peer`.
 _Avoid_: Fleet, remote machine, client
 
 **Harness**:

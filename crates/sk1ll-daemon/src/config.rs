@@ -201,6 +201,11 @@ impl Config {
         self.state.with_file_name("peers.json")
     }
 
+    /// Where linked Machines may connect without SSH, next to the state file.
+    pub fn peer_listen_path(&self) -> PathBuf {
+        self.state.with_file_name("peer-listen.json")
+    }
+
     /// Where a linked Machine's sessions come in, next to the local API's socket.
     pub fn peer_socket(&self) -> PathBuf {
         self.socket.with_file_name(PEER_SOCKET)
@@ -275,6 +280,7 @@ impl Config {
             self.pending_config_copy(),
             self.identity_path(),
             self.peers_path(),
+            self.peer_listen_path(),
             self.socket_note_path(),
         ]
     }

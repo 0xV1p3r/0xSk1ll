@@ -15,7 +15,7 @@
 
 Write a code review skill once and use it in both Claude Code and Codex. Keep your deployment skill in Codex on your workstation. **0xSk1ll** lets you choose which skills and rules each tool gets on each machine.
 
-Use the Linux desktop app or the `sk1ll` CLI. Everything runs locally, and one machine is enough. Several machines [sync directly with each other over SSH](docs/machines.md), with no server to host. Any Git remote can be a backup.
+Use the Linux desktop app or the `sk1ll` CLI. Everything runs locally, and one machine is enough. Several machines [sync directly with each other](docs/machines.md), over SSH or a port you open, with no server to host. Any Git remote can be a backup.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/library-dark.png">

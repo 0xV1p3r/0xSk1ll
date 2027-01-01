@@ -395,6 +395,10 @@ fn machines_golden() -> Value {
         "toggle_kind": by_tag("kind", toggles),
         "peers_view": sample(PeersView {
             machine: MachineName { id: "m-workstation".into(), name: "workstation".into() },
+            listener: Some(PeerListener {
+                address: "100.64.0.4:47600".into(),
+                problem: Some("can't listen on 100.64.0.4:47600".into()),
+            }),
             peers: vec![known(LinkState::Offline, P::Behind), incoming],
             requests: vec![PeerRequestView { id: "sha256:0f1e".into(), machine: laptop(), code: "482 913".into(), at: 1_760_000_000, brings_repo: false }],
         }),

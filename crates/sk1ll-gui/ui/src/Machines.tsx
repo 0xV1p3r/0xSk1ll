@@ -45,12 +45,18 @@ const checkSteps: [CheckStep, string][] = [
   ['program', 'sk1ll starts there'], ['protocol', 'Both run compatible versions of sk1ll'], ['daemon', 'The Daemon runs there'],
   ['machine', 'It is the right Machine'], ['repo', 'The skills repos fit together'],
 ];
+// A Daemon that listens is connected to without SSH.
+const directSteps: [CheckStep, string][] = [
+  ['reach', 'A Daemon listens there'], ['login', 'It knows the link with this Machine'], ['protocol', 'Both run compatible versions of sk1ll'],
+  ['machine', 'It is the right Machine'], ['repo', 'The skills repos fit together'],
+];
+const isDirect = (destination: string) => destination.startsWith('sk1ll://');
 /** How far a connection got, and what stopped it. */
-function FailedCheck({ problem }: { problem: PeerProblem }) {
-  const failed = checkSteps.findIndex(([step]) => step === problem.step);
+function FailedCheck({ problem, destination }: { problem: PeerProblem; destination: string }) {
+  const steps = isDirect(destination) ? directSteps : checkSteps, failed = steps.findIndex(([step]) => step === problem.step);
   return <Notice title="Can't connect" tone="destructive"><div className="flex flex-col gap-2">
     <p className="[overflow-wrap:anywhere] whitespace-pre-line">{forApp(problem.message)}</p>
-    <ol aria-label="Connection steps" className="flex flex-col gap-1">{checkSteps.map(([step, text], i) => {
+    <ol aria-label="Connection steps" className="flex flex-col gap-1">{steps.map(([step, text], i) => {
       const [Icon, state] = i < failed ? [Check, 'passed'] as const : i === failed ? [X, 'failed'] as const : [Minus, 'not checked'] as const;
       return <li key={step} className={cn('flex items-center gap-2', i === failed ? 'font-medium' : 'text-muted-foreground')}>
         <Icon aria-hidden className="size-4 shrink-0" /><span>{text}<span className="sr-only">: {state}</span></span></li>;
@@ -95,7 +101,7 @@ function SetUpKey({ destination, machine, done }: { destination: string; machine
 /** Why a check failed. If SSH has never seen the host, the user can trust its key here, and the check goes on. */
 function CheckResult({ checked, destination, machine, recheck }: { checked: PeerCheck; destination: string; machine?: string; recheck: (checked: PeerCheck) => void }) {
   const { problem, host_key: key } = checked;
-  if (!key) return problem && <><FailedCheck problem={problem} />{checked.offers_key && <Notice title="Log in with a dedicated key"><SetUpKey destination={destination} machine={machine} done={recheck} /></Notice>}</>;
+  if (!key) return problem && <><FailedCheck problem={problem} destination={destination} />{checked.offers_key && <Notice title="Log in with a dedicated key"><SetUpKey destination={destination} machine={machine} done={recheck} /></Notice>}</>;
   return <Notice title={`Do you trust ${key.host}?`} tone="warning"><div className="flex flex-col items-start gap-2">
     <p>SSH has never connected to this host. Its {key.kind} key has the fingerprint</p>
     <code className="font-mono text-xs font-medium break-all">{key.fingerprint}</code>
@@ -134,7 +140,7 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
   if (asked) {
     const { name, id } = asked.machine, peer = peers.data?.peers.find(peer => peer.id === id);
     if (!peer || peer.link === 'declined' || peer.link === 'removed') return <><Notice title={`${name} turned the link down`} tone="warning">Nothing was exchanged.</Notice><div><Button variant="outline" onClick={() => { setAsked(undefined); setFound(undefined); }}>Start again</Button></div></>;
-    if (asked.linked && peer.link !== 'waiting') return <Notice title={`${name} has another destination`} tone="success">It is tried after the others. Change the order in the Details of {name}.</Notice>;
+    if (asked.linked && peer.link !== 'waiting') return <Notice title={`${name} has another destination`} tone="success">{isDirect(destination.trim()) ? 'It is tried before the others.' : 'It is tried after the others.'} Change the order in the Details of {name}.</Notice>;
     if (peer.link !== 'waiting') return <Notice title={`Linked to ${name}`} tone="success">{asked.brings_repo && forRepo ? 'Its skills repo is on the way.' : 'Commits made on either Machine now reach the other directly.'}</Notice>;
     return <div className="flex flex-col items-start gap-3" role="status"><p>On {name}, open Machines and confirm this code:</p>{peer.code && <Code>{peer.code}</Code>}
       <p className="text-muted-foreground">Or run <code className="font-mono text-xs">sk1ll peer accept</code> there with this Machine's name.</p>
@@ -160,7 +166,7 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
       : <Notice title={`${found.machine.name} answers there`}><p>sk1ll {found.version} · <span className="font-mono text-xs break-all">{found.machine.id}</span></p>
         {found.brings_repo && <p>This Machine has no skills repo and gets {found.machine.name}'s.</p>}
         {found.takes_repo && <p>{found.machine.name} has no skills repo and gets this Machine's.</p>}
-        <p>{found.linked ? `It is linked or asked already. This adds another way to reach it, tried after the others.` : trust}</p></Notice>)}
+        <p>{found.linked ? `It is linked or asked already. This adds another way to reach it, tried ${isDirect(destination.trim()) ? 'before' : 'after'} the others.` : trust}</p></Notice>)}
     {found && !useless && checked?.offers_key && <Notice title="Use a dedicated key?"><SetUpKey destination={destination.trim()} done={take} /></Notice>}
     {checked && !probe.pending && <CheckResult key={checked.host_key?.fingerprint} checked={checked} destination={destination.trim()} recheck={take} />}<ErrorNotice title="Connection not checked" error={probe.error} /><ErrorNotice title="Not linked" error={add.error} />
     <div className="flex flex-wrap gap-2">{footer}{found ? <Button type="submit" disabled={add.pending || useless}><Pending pending={add.pending}>{found.linked ? 'Add destination' : <>Ask {found.machine.name} to link</>}</Pending></Button>
@@ -190,7 +196,8 @@ function Destinations({ peer, name, changed }: { peer: PeerView; name: string; c
   const row = ({ destination, in_use, own_key, problem }: PeerDestination, i: number) => <li key={destination} className="flex flex-col gap-1">
     <div className="flex flex-wrap items-center gap-2"><code className="font-mono text-xs break-all">{destination}</code>
       {in_use && <Badge variant="success">In use</Badge>}{own_key && <Badge variant="info">Dedicated key</Badge>}
-      {!own_key && keyFor !== destination && <Button variant="outline" size="xs" aria-label={`Use a dedicated key for ${destination}`} onClick={() => setKeyFor(destination)}>Use a dedicated key…</Button>}
+      {isDirect(destination) && <Badge variant="secondary">Without SSH</Badge>}
+      {!own_key && !isDirect(destination) && keyFor !== destination && <Button variant="outline" size="xs" aria-label={`Use a dedicated key for ${destination}`} onClick={() => setKeyFor(destination)}>Use a dedicated key…</Button>}
       {i > 0 && <Action label="Try first" size="xs" ariaLabel={`Try ${destination} first`} failure="Order not changed" action={set([destination, ...all.filter(to => to !== destination)])} />}
       {(all.length > 1 || peer.link === 'connected' || peer.link === 'offline') && <Action label="Remove" size="xs" variant="ghost" ariaLabel={`Remove ${destination}`} failure="Destination not removed" action={set(all.filter(to => to !== destination))} />}</div>
     {keyFor === destination && !own_key && <Notice title="Use a dedicated key?"><SetUpKey destination={destination} machine={peer.id} done={keySet(destination)} /></Notice>}
@@ -201,6 +208,7 @@ function Destinations({ peer, name, changed }: { peer: PeerView; name: string; c
 }
 function Peer({ peer, view, changed, removed, askAgain }: { peer: PeerView; view: PeersView; changed: (view: PeersView) => void; removed: () => void; askAgain: (destination: string) => void }) {
   const name = peerName(peer, view), { report } = peer, connected = peer.link === 'connected', over = peer.link === 'declined' || peer.link === 'removed';
+  const ssh = peer.destinations.find(to => !isDirect(to.destination));
   const manage = useMutation(undefined, 'Permission not changed');
   const issues = report ? [
     report.clashes.length && `Update blocked by ${itemNames(report.clashes)}`,
@@ -213,7 +221,7 @@ function Peer({ peer, view, changed, removed, askAgain }: { peer: PeerView; view
       <Badge variant={connected ? 'success' : peer.link === 'waiting' ? 'info' : 'secondary'}>{linkText[peer.link]}</Badge>
       {report && headline(report) !== 'in_sync' && <StatusBadge status={headline(report)} />}
       <span className="ml-auto flex gap-2">
-        {over && peer.destinations.length > 0 && <Button variant="outline" size="sm" aria-label={`Ask ${name} again`} onClick={() => askAgain(peer.destinations[0].destination)}>Ask again</Button>}
+        {over && ssh && <Button variant="outline" size="sm" aria-label={`Ask ${name} again`} onClick={() => askAgain(ssh.destination)}>Ask again</Button>}
         <Confirm label={peer.link === 'waiting' ? 'Cancel request' : over ? 'Remove' : 'End link'} ariaLabel={peer.link === 'waiting' ? `Cancel request to ${name}` : over ? `Remove ${name}` : `End link to ${name}`} title={peer.link === 'waiting' ? `Cancel the request to ${name}?` : over ? `Remove ${name} from this list?` : `End the link to ${name}?`} confirmLabel={peer.link === 'waiting' ? 'Cancel request' : over ? 'Remove' : 'End link'} cancelLabel={peer.link === 'waiting' ? 'Keep waiting' : undefined} failure={peer.link === 'waiting' ? 'Request not cancelled' : over ? `${name} not removed` : 'Link not ended'}
           description={<>{peer.link === 'waiting' ? 'Nothing was exchanged yet.' : over ? <>The link has already ended. Everything {name} sent stays here.</> : <>The two Machines stop exchanging commits. Everything {name} already sent stays here.</>} SSH access isn't touched: to end that too, remove {peer.destinations.length ? <>this Machine's key from ~/.ssh/authorized_keys on {name}</> : <>{name}'s key from ~/.ssh/authorized_keys on this Machine</>}.</>}
           action={async () => changed(await api.removePeer(peer.id))} onDone={removed} /></span>
@@ -262,7 +270,8 @@ export function Machines({ peers, status, changed, target, connect = 0 }: { peer
         ? <ul aria-label="Linked Machines" className="divide-y">{[...view.peers].sort((a, b) => a.name.localeCompare(b.name)).map(peer => <Peer key={peer.id} peer={peer} view={view} changed={update} removed={() => title.current?.focus()} askAgain={open} />)}</ul>
         : <Nothing className="rounded-none border-0" icon={Monitor} title="No linked Machines">{status.machine_id} works on its own. Connect another Machine over SSH and commits reach it directly, with no server between. <MachinesDocs>How to connect two Machines</MachinesDocs></Nothing>}
     </Panel>
-    {view && <p className="text-xs text-muted-foreground">This Machine is {view.machine.name}, <code className="font-mono break-all">{view.machine.id}</code></p>}
+    {view && <p className="text-xs text-muted-foreground">This Machine is {view.machine.name}, <code className="font-mono break-all">{view.machine.id}</code>{view.listener && !view.listener.problem && <>. Linked Machines can connect to <code className="font-mono break-all">sk1ll://{view.listener.address}</code> without SSH</>}</p>}
+    {view?.listener?.problem && <p role="status" className="text-xs text-warning-foreground">Linked Machines can connect over SSH only: {view.listener.problem}</p>}
     <Dialog open={connecting} onOpenChange={setConnecting}><DialogContent className="sm:max-w-xl" finalFocus={title}><DialogHeader><DialogTitle>Connect a Machine</DialogTitle>
       <DialogDescription>0xSk1ll connects over SSH with the access you already have. The other Machine has to agree once.</DialogDescription></DialogHeader>
       <ConnectMachine peers={peers} initial={again} /></DialogContent></Dialog>

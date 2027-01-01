@@ -2,7 +2,8 @@
 //! SSH client, whose host check says it is the right host; over there, the
 //! one command it runs (`sk1ll peer serve`, best forced in
 //! `authorized_keys`) pipes the connection to that Machine's daemon, on a
-//! socket of its own beside the local API's, which is never exposed.
+//! socket of its own beside the local API's, which is never exposed. Once
+//! linked, it may also dial the daemon itself ([`direct`]).
 //!
 //! SSH says which host and account answer. Which Machine it is, and that
 //! both users agreed to the link, is settled here: a link has a key only the
@@ -20,16 +21,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
-use tokio::io::{AsyncBufRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::process::{Child, ChildStdin, ChildStdout};
+use tokio::process::Child;
 use tokio::sync::mpsc;
 
 use super::protocol::{self, Answer, Claim, Hello, PROTOCOL, Purpose, Refusal, Side, Verdict, proof};
-use super::{Link, Request, Stage, key, session, ssh};
+use super::{Link, Request, Stage, direct, key, session, ssh};
 use crate::daemon::{Daemon, now};
 use crate::error::Error;
-use crate::local_api::{CheckStep, Event, MachineName, PeerProblem};
+use crate::local_api::{CheckStep, Event, MachineName, PeerProblem, is_direct};
 use sk1ll_core::git::plumbing;
 
 /// How long the other side has to answer, SSH's own connecting included.
@@ -76,17 +77,27 @@ impl From<anyhow::Error> for Fault {
     }
 }
 
-/// An `ssh` running the other side of a connection.
+/// The other side of a connection.
 struct Dialed {
+    to: Box<dyn AsyncWrite + Send + Unpin>,
+    from: BufReader<Box<dyn AsyncRead + Send + Unpin>>,
+    /// `None`: it was dialed directly.
+    ssh: Option<Ssh>,
+}
+
+/// An `ssh` running it.
+struct Ssh {
     child: Child,
-    to: ChildStdin,
-    from: BufReader<ChildStdout>,
     /// The end of what it said on stderr.
     said: tokio::task::JoinHandle<String>,
 }
 
-/// An SSH destination, `host`, `user@host` or `ssh://...`: never an option.
+/// An SSH destination, `host`, `user@host` or `ssh://...`, never an option;
+/// or a direct one.
 pub(crate) fn check_destination(destination: &str) -> Result<(), Error> {
+    if is_direct(destination) {
+        return direct::address(destination).map(drop);
+    }
     if destination.is_empty()
         || destination.starts_with('-')
         || destination.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -96,7 +107,16 @@ pub(crate) fn check_destination(destination: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn dial(d: &Daemon, destination: &str) -> anyhow::Result<Dialed> {
+/// Connects to `destination`; a direct one takes the `key` of the link.
+async fn dial(d: &Daemon, destination: &str, key: &str) -> Result<Dialed, PeerProblem> {
+    if is_direct(destination) {
+        let (from, to) = direct::connect(destination, key).await?.into_split();
+        return Ok(Dialed { to: Box::new(to), from: BufReader::new(Box::new(from)), ssh: None });
+    }
+    dial_ssh(d, destination).map_err(|e| PeerProblem::at(CheckStep::Reach, format!("{e:#}")))
+}
+
+fn dial_ssh(d: &Daemon, destination: &str) -> anyhow::Result<Dialed> {
     let own = key::options(&d.cfg, destination);
     let mut options = vec![
         "BatchMode=yes",
@@ -127,19 +147,21 @@ fn dial(d: &Daemon, destination: &str) -> anyhow::Result<Dialed> {
         }
         String::from_utf8_lossy(&tail).trim().to_string()
     });
-    Ok(Dialed { child, to, from: BufReader::new(from), said })
+    let ssh = Some(Ssh { child, said });
+    Ok(Dialed { to: Box::new(to), from: BufReader::new(Box::new(from)), ssh })
 }
 
 impl Dialed {
     /// Why no answer came. `heard`: one had, so the way there works.
-    async fn why(mut self, silence: String, heard: bool) -> PeerProblem {
+    async fn why(self, silence: String, heard: bool) -> PeerProblem {
         drop(self.to);
         drop(self.from);
+        let Some(Ssh { mut child, mut said }) = self.ssh else { return PeerProblem::at(CheckStep::Reach, silence) };
         let patience = Duration::from_secs(2);
         // It ends by itself unless it was the one not to answer.
-        let ended = tokio::time::timeout(patience, self.child.wait()).await.ok().and_then(Result::ok);
-        let _ = self.child.start_kill();
-        let said = tokio::time::timeout(patience, &mut self.said).await;
+        let ended = tokio::time::timeout(patience, child.wait()).await.ok().and_then(Result::ok);
+        let _ = child.start_kill();
+        let said = tokio::time::timeout(patience, &mut said).await;
         let said = said.ok().and_then(Result::ok).unwrap_or_default();
         if heard {
             return PeerProblem::at(CheckStep::Reach, if said.is_empty() { silence } else { said });
@@ -265,7 +287,10 @@ fn refusal(reason: Refusal, message: String) -> PeerProblem {
 pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str, link: Option<&Link>) -> Result<Hello, PeerProblem> {
     let broken = |e: anyhow::Error| PeerProblem::at(CheckStep::Reach, format!("{e:#}"));
     let hello = d.our_hello(Purpose::Probe, "").await.map_err(broken)?;
-    let mut dialed = dial(d, destination).map_err(broken)?;
+    let mut dialed = match link {
+        None if is_direct(destination) => dial_known(d, destination).await?,
+        _ => dial(d, destination, link.map_or("", |link| &link.key)).await?,
+    };
     let theirs = match greet(&mut dialed, &hello).await {
         Ok(Answer { verdict: Verdict::Refused { reason, message }, .. }) => return Err(refusal(reason, message)),
         Ok(Answer { hello: Some(hello), .. }) => hello,
@@ -290,6 +315,21 @@ pub(crate) async fn probe(d: &Arc<Daemon>, destination: &str, link: Option<&Link
         return Err(PeerProblem::at(CheckStep::Repo, OTHER_REPO));
     }
     Ok(theirs)
+}
+
+/// Connects to a direct destination as whichever link is known there.
+async fn dial_known(d: &Daemon, destination: &str) -> Result<Dialed, PeerProblem> {
+    for link in d.peers.links().iter().filter(|link| link.stage == Stage::Linked) {
+        match dial(d, destination, &link.key).await {
+            Err(problem) if problem.step == CheckStep::Login => {}
+            dialed => return dialed,
+        }
+    }
+    let message = format!(
+        "no Machine linked with this one answers at {destination}. Linking takes an SSH destination; a direct one can \
+         be added after that"
+    );
+    Err(PeerProblem::at(CheckStep::Login, message))
 }
 
 /// Keeps every link this Machine dials connected.
@@ -336,6 +376,10 @@ async fn keep(d: Arc<Daemon>, id: String, key: String) {
                 break;
             }
             if held.contains_key(to) {
+                continue;
+            }
+            // It has the link's key only once its user agreed.
+            if link.stage == Stage::Asked && is_direct(to) {
                 continue;
             }
             let started = Instant::now();
@@ -488,7 +532,7 @@ fn another(destination: &str, theirs: &Hello, link: &Link) -> PeerProblem {
 async fn connect(d: &Arc<Daemon>, link: &Link, destination: &str) -> Result<(), Fault> {
     let purpose = if link.stage == Stage::Linked { Purpose::Connect } else { Purpose::Pair };
     let hello = d.our_hello(purpose, &super::random_hex(32)?).await?;
-    let mut dialed = dial(d, destination)?;
+    let mut dialed = dial(d, destination, &link.key).await?;
     let mut heard = false;
     let theirs = match agree(d, link, destination, &hello, &mut dialed, &mut heard).await {
         Ok(theirs) => theirs,
@@ -497,7 +541,7 @@ async fn connect(d: &Arc<Daemon>, link: &Link, destination: &str) -> Result<(), 
     };
     // Refused: it connected here meanwhile, or the link was removed.
     let Ok(commands) = d.peers.begin(&link.id, &link.key, Some(destination)) else { return Ok(()) };
-    let Dialed { child: _child, to, from, .. } = dialed;
+    let Dialed { to, from, ssh: _ssh } = dialed;
     converse(d, link, &hello, &theirs, commands, from, to).await.map_err(|e| Fault::Later(format!("{e:#}")))
 }
 
@@ -585,6 +629,10 @@ where
         link.root = link.root.take().or(shared);
     })?;
     tracing::info!("connected to {}", theirs.machine.name);
+    if link.stage == Stage::Asked && link.destinations.iter().any(|to| is_direct(to)) {
+        // Worth a try from now on.
+        d.peers.try_again();
+    }
     let result = session::run(d.clone(), id, &mut commands, from, to).await;
     d.peers.end(id, commands);
     d.event(Event::Peers);
@@ -597,14 +645,16 @@ pub(crate) async fn listen(d: Arc<Daemon>, mut listener: crate::api::PeerChecked
         let (stream, _) = axum::serve::Listener::accept(&mut listener).await;
         let d = d.clone();
         tokio::spawn(async move {
-            if let Err(e) = take_call(&d, stream).await {
+            if let Err(e) = take_call(&d, stream, None).await {
                 tracing::info!("a peer connection ended: {e:#}");
             }
         });
     }
 }
 
-async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
+/// Answers one connection. `direct`: the link whose key let it in, if it came
+/// without SSH; it is for that link only.
+pub(super) async fn take_call(d: &Arc<Daemon>, stream: UnixStream, direct: Option<&Link>) -> anyhow::Result<()> {
     let (from, mut to) = stream.into_split();
     let mut from = BufReader::new(from);
     let line = tokio::time::timeout(ANSWER, protocol::read_line(&mut from)).await.context("no hello in time")??;
@@ -625,6 +675,9 @@ async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
     }
     if id == ours.machine.id || !theirs.is_proper() {
         return protocol::write(&mut to, &refused(Refusal::NotLinked, "that is no Machine to link")).await;
+    }
+    if direct.is_some_and(|link| link.id != id) {
+        return protocol::write(&mut to, &refused(Refusal::NotLinked, "the connection is another Machine's")).await;
     }
     // One the other side has ended needs a new agreement.
     let link = d.peers.link(&id).filter(|link| link.stage.dials());
@@ -647,7 +700,7 @@ async fn take_call(d: &Arc<Daemon>, stream: UnixStream) -> anyhow::Result<()> {
         return protocol::write(&mut to, &refused(Refusal::OtherRepo, OTHER_REPO)).await;
     }
     if ours_too.is_none() {
-        if theirs.purpose == Purpose::Connect {
+        if theirs.purpose == Purpose::Connect || direct.is_some() {
             let message = format!("{} has no such link", d.machine_id);
             return protocol::write(&mut to, &refused(Refusal::NotLinked, &message)).await;
         }

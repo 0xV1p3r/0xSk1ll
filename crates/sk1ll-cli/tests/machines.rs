@@ -168,6 +168,23 @@ fn two_machines_are_linked_and_managed_from_the_command_line() {
     until(&|| on_desktop(&["peer"]).unwrap().contains("connected"));
     assert!(on_desktop(&["peer", "tailnet"]).unwrap_err().contains("Tailscale isn't installed here"));
 
+    // Without SSH, where the other one listens.
+    assert!(on_laptop(&["peer", "listen"]).unwrap().contains("over SSH only"));
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let listens = on_laptop(&["peer", "listen", &format!("127.0.0.1:{port}")]).unwrap();
+    let direct = format!("sk1ll://127.0.0.1:{port}");
+    assert!(listens.contains(&format!("`sk1ll peer add {direct}`")), "{listens}");
+    let added = on_desktop(&["peer", "add", &direct]).unwrap();
+    assert!(added.contains("now reached there first"), "{added}");
+    until(&|| on_desktop(&["peer"]).unwrap().contains(&format!("{direct}, in use")));
+    let checked = on_desktop(&["peer", "check", "laptop"]).unwrap();
+    assert!(checked.contains("it knows the link with this Machine") && !checked.contains("FAILED"), "{checked}");
+    assert!(on_laptop(&["peer", "listen", "--off"]).unwrap().contains("over SSH only"));
+    let error = on_desktop(&["peer", "check", &direct]).unwrap_err();
+    assert!(error.contains("FAILED  a daemon listens there") && error.contains("sk1ll peer listen"), "{error}");
+    on_desktop(&["peer", "reach", "laptop", "laptop"]).unwrap();
+    until(&|| on_desktop(&["peer"]).unwrap().contains("connected"));
+
     // Another Machine answers there by now, one that could be linked as well.
     let tower = named("tower");
     fs::remove_dir_all(tower.repo.root()).unwrap();

@@ -393,10 +393,11 @@ is missing. Regular updates use `POST /imports/{name}/update` and can take
 | Endpoint | What it does |
 |---|---|
 | `GET /peers` | This Machine's identity, the linked Machines and the requests to be linked. Unless `link` is `connected`, a Machine's `report` and `assignment` are as of `last_contact` |
-| `POST /peers/probe` | Who answers at an SSH `destination`. With `machine`, a linked Machine's identity, any other Machine there is a `problem`. Changes nothing |
+| `POST /peers/probe` | Who answers at a `destination`, over SSH or at `sk1ll://host:port` where a linked Machine listens. With `machine`, a linked Machine's identity, any other Machine there is a `problem`. Changes nothing |
 | `POST /peers` | Asks the `machine` that answered at `destination` to be linked. Refused if another one answers now |
 | `POST /peers/{id}/answer` | `{"accept": true}` agrees to a request, `false` turns it down |
 | `POST /peers/{id}/manage` | `{"allow": true}` lets a linked Machine change this one's Assignment |
+| `PUT /peers/listen` | `{"address": "100.64.0.4:47600"}` lets linked Machines connect there without SSH, `null` stops that. The port can be left out. `listener` in the answer says whether it worked |
 | `DELETE /peers/{id}` | Ends a link |
 | `POST /backup` | `{"do":"set","url":"..."}`, `{"do":"remove"}` or `{"do":"automatic","enabled":true}` |
 | `POST /backup/check` | Fetches from the backup and applies nothing |

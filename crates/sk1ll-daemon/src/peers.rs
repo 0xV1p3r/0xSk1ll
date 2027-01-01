@@ -3,13 +3,15 @@
 //! is this Machine's own state, outside Git, in files only the user can read.
 //!
 //! - [`protocol`]: what two daemons say to each other, over any byte stream.
-//! - [`link`]: getting such a stream, through SSH, and pairing.
+//! - [`link`]: getting such a stream, and pairing.
+//! - [`direct`]: such a stream without SSH, between Machines that are linked.
 //! - [`hostkey`]: trusting a host SSH doesn't know yet.
 //! - [`key`]: a key of its own, dedicated to links.
 //! - [`ssh`]: the user's SSH client, and what it asks.
 //! - [`session`]: a connected pair keeping each other up to date.
 //! - [`tailnet`]: destinations to suggest, if Tailscale runs here.
 
+pub(crate) mod direct;
 pub(crate) mod hostkey;
 pub(crate) mod key;
 pub(crate) mod link;
@@ -19,6 +21,7 @@ pub(crate) mod ssh;
 pub(crate) mod tailnet;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -28,7 +31,7 @@ use tokio::sync::{mpsc, watch};
 use crate::Config;
 use crate::daemon::lock;
 use crate::error::Error;
-use crate::local_api::{LinkState, MachineName, PeerDestination, PeerProblem};
+use crate::local_api::{LinkState, MachineName, PeerDestination, PeerListener, PeerProblem, is_direct};
 use crate::state::write_private;
 use protocol::{PeerState, Refusal};
 
@@ -88,8 +91,8 @@ pub(crate) struct Link {
     /// Made when the link was, known to the two Machines only: a session
     /// proves with it that it is this link's.
     pub(crate) key: String,
-    /// The SSH destinations to reach it at, the preferred first. Empty: it
-    /// connects here.
+    /// The destinations to reach it at, over SSH or [`direct`], the
+    /// preferred first. Empty: it connects here.
     #[serde(default)]
     pub(crate) destinations: Vec<String>,
     pub(crate) stage: Stage,
@@ -165,8 +168,16 @@ impl Live {
     }
 }
 
+/// What came of listening on an address, or of not listening.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Listening {
+    pub(crate) at: Option<SocketAddr>,
+    pub(crate) problem: Option<String>,
+}
+
 pub(crate) struct Peers {
     path: PathBuf,
+    listen_path: PathBuf,
     /// This Machine's identity: random, made once, independent of its
     /// hostname and repo. `None` in a read-only engine that found none.
     id: Option<String>,
@@ -174,6 +185,9 @@ pub(crate) struct Peers {
     live: Mutex<Live>,
     /// Counts changes to the links, for the dialer.
     changed: watch::Sender<u64>,
+    /// Where the user wants direct connections taken.
+    listen: watch::Sender<Option<SocketAddr>>,
+    listening: watch::Sender<Listening>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -222,7 +236,18 @@ impl Peers {
         };
         let path = cfg.peers_path();
         let links = read_json::<Vec<Link>>(&path)?.unwrap_or_default();
-        Ok(Self { path, id, links: Mutex::new(links), live: Mutex::default(), changed: watch::channel(0).0 })
+        let listen_path = cfg.peer_listen_path();
+        let listen = read_json::<Option<SocketAddr>>(&listen_path)?.flatten();
+        Ok(Self {
+            path,
+            listen_path,
+            id,
+            links: Mutex::new(links),
+            live: Mutex::default(),
+            changed: watch::channel(0).0,
+            listen: watch::channel(listen).0,
+            listening: watch::channel(Listening::default()).0,
+        })
     }
 
     pub(crate) fn id(&self) -> &str {
@@ -244,6 +269,34 @@ impl Peers {
     /// Fires when a link was added, changed or removed.
     pub(crate) fn changes(&self) -> watch::Receiver<u64> {
         self.changed.subscribe()
+    }
+
+    /// Fires when the address to take direct connections on changed.
+    pub(crate) fn listen_changes(&self) -> watch::Receiver<Option<SocketAddr>> {
+        self.listen.subscribe()
+    }
+
+    /// Takes direct connections at `at` from now on, or none.
+    pub(crate) fn listen_at(&self, at: Option<SocketAddr>) -> anyhow::Result<()> {
+        write_private(&self.listen_path, &serde_json::to_vec(&at)?)?;
+        self.listen.send_if_modified(|now| std::mem::replace(now, at) != at);
+        Ok(())
+    }
+
+    pub(crate) fn set_listening(&self, listening: Listening) {
+        self.listening.send_replace(listening);
+    }
+
+    /// Returns once it is known what came of [`listen_at`](Self::listen_at).
+    pub(crate) async fn listening_at(&self, at: Option<SocketAddr>) {
+        let _ = self.listening.subscribe().wait_for(|now| now.at == at).await;
+    }
+
+    pub(crate) fn listener(&self) -> Option<PeerListener> {
+        let at = (*self.listen.borrow())?;
+        let problem =
+            Some(self.listening.borrow()).filter(|now| now.at == Some(at)).and_then(|now| now.problem.clone());
+        Some(PeerListener { address: at.to_string(), problem })
     }
 
     /// Changes the links and saves them; nothing changes if that fails.
@@ -422,8 +475,11 @@ impl Peers {
         } else if link.destinations.is_empty() {
             self.live().problems.get(&(link.id.clone(), None)).cloned()
         } else {
-            // One that wasn't tried yet, or waits for an answer, may do.
-            let tried: Option<Vec<_>> = self.destinations(link, &[]).into_iter().map(|to| to.problem).collect();
+            // One that wasn't tried yet, or waits for an answer, may do. A
+            // direct one is tried only once the link is agreed.
+            let all = self.destinations(link, &[]).into_iter();
+            let used = all.filter(|to| link.stage != Stage::Asked || !is_direct(&to.destination));
+            let tried: Option<Vec<_>> = used.map(|to| to.problem).collect();
             tried.and_then(|problems| problems.into_iter().next())
         };
         let state = match link.stage {
