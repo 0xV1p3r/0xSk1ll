@@ -64,7 +64,9 @@ Edit the rule with `sk1ll edit commits` to update both. If you edit the managed 
 
 ### Add a skill
 
-A **skill** is a folder containing a `SKILL.md` file. Write your own with `sk1ll new skill code-review`, or add one from GitHub. This [example skill](skills/sk1ll/SKILL.md) teaches your agents to manage skills and rules with the CLI.
+A **skill** is a folder containing a `SKILL.md` file. Write your own with `sk1ll new skill code-review`, or add one from GitHub. The [sk1ll skill](skills/sk1ll/SKILL.md) teaches your agents to manage skills and rules with the CLI.
+
+Choose **Library → New → Add sk1ll skill…** for an editable copy bundled with the app. It works offline and stays as you edited it across upgrades. If the name is taken, find `sk1ll` in the Library instead. For an Import you can update from GitHub, use the following command instead of adding the bundled copy.
 
 ```sh
 sk1ll add https://github.com/0xV1p3r/0xSk1ll/tree/main/skills/sk1ll
@@ -109,6 +111,8 @@ A linked machine can change the instructions your agents follow. [Link only mach
 sk1ll backup set git@github.com:me/skills.git
 sk1ll backup auto on
 ```
+
+If your SSH agent asks for approval, choose **Settings → Git backup → On commit** or run `sk1ll backup mode on-commit`. This tries once when you commit a Draft. If authorization fails, choose **Retry** when ready.
 
 The backup is a plain Git remote, and nothing depends on it. `sk1ll clone <url>` brings your skills, rules and their history back. [Assignments, drafts and links stay on each machine](docs/machines.md#restore-from-a-backup).
 

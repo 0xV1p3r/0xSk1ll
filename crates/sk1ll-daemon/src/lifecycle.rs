@@ -27,6 +27,7 @@ pub(crate) struct Standing {
 pub(crate) struct BackupStanding {
     pub(crate) url: String,
     pub(crate) automatic: bool,
+    pub(crate) on_commit: bool,
     pub(crate) state: BackupState,
 }
 
@@ -64,9 +65,31 @@ impl Lifecycle {
     pub(crate) fn confirm_backup(&mut self, commit: Option<String>, at: i64) {
         self.record.confirmed = commit.map(|commit| Confirmed { commit, at });
         self.backup_error = None;
+        self.record.backup_authorization_required = false;
     }
 
     pub(crate) fn set_backup_error(&mut self, error: Option<String>) {
+        if let Some(message) = &error {
+            let lower = message.to_ascii_lowercase();
+            self.record.backup_authorization_required |= [
+                "permission denied (",
+                "agent refused operation",
+                "signing failed",
+                "authentication failed",
+                "authentication required",
+                "invalid username or password",
+                "invalid username or token",
+                "http basic: access denied",
+                "too many authentication failures",
+                "could not read username",
+                "could not read password",
+                "terminal prompts disabled",
+                "returned error: 401",
+                "returned error: 403",
+            ]
+            .iter()
+            .any(|needle| lower.contains(needle));
+        }
         self.backup_error = error;
     }
 
@@ -139,6 +162,8 @@ impl Lifecycle {
         v.backup = self.standing.backup.as_ref().map(|backup| BackupView {
             url: backup.url.clone(),
             automatic: backup.automatic,
+            on_commit: backup.on_commit,
+            authorization_required: self.record.backup_authorization_required,
             state: if self.record.push_refused.is_some() { BackupState::Refused } else { backup.state },
             confirmed: self.record.confirmed.clone(),
             error: self.backup_error.clone(),

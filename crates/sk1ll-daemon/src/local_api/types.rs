@@ -102,6 +102,11 @@ pub struct BackupView {
     pub url: String,
     /// Commits are pushed on their own.
     pub automatic: bool,
+    #[serde(default)]
+    pub on_commit: bool,
+    /// Background pushes wait for an explicit retry.
+    #[serde(default)]
+    pub authorization_required: bool,
     pub state: BackupState,
     /// The newest commit of this Machine the backup is known to have.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -145,6 +150,7 @@ pub enum BackupChange {
     },
     /// Back up nowhere. The remote keeps what it has.
     Remove,
+    OnCommit,
     Automatic {
         enabled: bool,
     },

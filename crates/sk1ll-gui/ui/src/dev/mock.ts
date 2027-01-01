@@ -97,7 +97,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const status: T.StatusView = {
     repo_ready: !firstRun, machine_id: 'workstation', repo: '/home/dev/.local/share/sk1ll/repo',
     headline: empty ? 'in_sync' : diverged ? 'diverged' : 'conflict',
-    backup: backedUp ? { url: 'git@github.com:dev/skills.git', automatic: !alone, state: empty ? 'current' : 'pending', confirmed: { commit: '8e2b1f06c3d95a47', at: now - 5400 } } : null,
+    backup: backedUp ? { url: 'git@github.com:dev/skills.git', automatic: !alone && scenario !== 'backup-auth', on_commit: scenario === 'backup-auth', authorization_required: scenario === 'backup-auth', state: empty ? 'current' : 'pending', confirmed: { commit: '8e2b1f06c3d95a47', at: now - 5400 } } : null,
     divergences: diverged ? [{ source: 'peer-laptop', name: 'laptop', commit: '1b2c3d4e5f60' }] : [],
     review_harnesses: scenario === 'review', last_error: null, assignment_revision: 42, report: local, draft_commit_complete: false,
   };
@@ -525,17 +525,20 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'init': status.repo_ready = true; return delay(undefined);
       // A repo that came from elsewhere: the user reviews the Harnesses before anything is placed.
       case 'clone_repo':
-        Object.assign(status, { repo_ready: true, review_harnesses: true, backup: { url: a.url as string, automatic: false, state: 'current', confirmed: { commit: local.baseline!, at: now } } satisfies T.BackupView });
+        Object.assign(status, { repo_ready: true, review_harnesses: true, backup: { url: a.url as string, automatic: false, on_commit: false, authorization_required: false, state: 'current', confirmed: { commit: local.baseline!, at: now } } satisfies T.BackupView });
         return delay(undefined, 500);
       case 'confirm_harnesses': status.review_harnesses = false; return delay(undefined, 500);
       case 'change_backup': {
         const change = a.change as T.BackupChange;
         if (change.do === 'remove') { status.backup = null; local.unpushed = []; }
-        else if (change.do === 'automatic') status.backup!.automatic = change.enabled;
-        else status.backup = { url: change.url, automatic: status.backup?.automatic ?? false, state: 'pending' };
+        else if (change.do === 'automatic' || change.do === 'on_commit') {
+          status.backup!.automatic = change.do === 'automatic' && change.enabled;
+          status.backup!.on_commit = change.do === 'on_commit';
+        }
+        else status.backup = { url: change.url, automatic: status.backup?.automatic ?? false, on_commit: status.backup?.on_commit ?? false, authorization_required: false, state: 'pending' };
         return delay(status.backup);
       }
-      case 'check_backup': return delay(status.backup, 500);
+      case 'check_backup': if (status.backup) status.backup.authorization_required = false; return delay(status.backup, 500);
       case 'divergence': return delay(merge);
       case 'resolve_divergence': {
         const request = a.request as T.ResolveDivergenceRequest;
@@ -586,7 +589,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'let_peer_manage': peers.peers.find(peer => peer.id === a.id)!.may_manage = Boolean(a.allow); return delay(peers);
       case 'push': {
         const pushed = local.unpushed.length > 0; local.unpushed = [];
-        Object.assign(status.backup!, { state: 'current', confirmed: { commit: local.baseline!, at: Math.floor(Date.now() / 1000) } });
+        Object.assign(status.backup!, { authorization_required: false, error: undefined, state: 'current', confirmed: { commit: local.baseline!, at: Math.floor(Date.now() / 1000) } });
         items.forEach(item => { item.unpushed = false; });
         return delay({ pushed });
       }

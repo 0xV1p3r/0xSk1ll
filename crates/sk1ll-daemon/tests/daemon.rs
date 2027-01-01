@@ -1158,6 +1158,47 @@ async fn it_syncs_and_keeps_the_assignment_across_restarts() {
     assert!(m.harness_skill("new").is_none());
 }
 
+/// An agent refusal pauses even after restart and new commits. One explicit
+/// retry sends the accumulated history and re-enables automatic pushes.
+#[tokio::test]
+async fn backup_waits_for_authorization() {
+    use sk1ll_daemon::local_api::BackupChange;
+    let m = solo("solo", &["x"]);
+    let log = m.home.path().join("attempts");
+    let allow = m.home.path().join("allow");
+    let bare = m.home.path().join("origin.git");
+    let ssh = format!(
+        "echo push >> '{}'; if test -f '{}'; then exec git-receive-pack '{}'; fi; echo 'sign_and_send_pubkey: signing failed: agent refused operation' >&2; exit 1; :",
+        log.display(),
+        allow.display(),
+        bare.display()
+    );
+    let mut m = m
+        .with_env("GIT_SSH_COMMAND", &ssh)
+        .with_env("GIT_SSH_VARIANT", "simple")
+        .with_env("SK1LL_BACKUP_RETRY", "100ms");
+    git(&m.repo(), &["remote", "set-url", "origin", "ssh://sk1ll.invalid/test.git"]);
+    m.start().await;
+    m.client.call::<ep::ChangeBackup>((), &BackupChange::Automatic { enabled: true }).await.unwrap();
+    m.write_repo("personal/x/SKILL.md", "one");
+    m.commit(&["x"]).await;
+    eventually(|| async { m.status().await.backup.filter(|b| b.authorization_required) }).await;
+    m.stop();
+    m.start().await;
+    assert!(m.status().await.backup.unwrap().authorization_required);
+    m.write_repo("personal/x/SKILL.md", "two");
+    let latest = m.commit(&["x"]).await.sha;
+    tokio::time::sleep(Duration::from_millis(450)).await;
+    assert_eq!(std::fs::read_to_string(&log).unwrap(), "push\n");
+    std::fs::write(&allow, "").unwrap();
+    assert!(m.client.push().await.unwrap().pushed);
+    assert_eq!(git(&bare, &["rev-parse", "main"]), latest);
+    assert!(!m.status().await.backup.unwrap().authorization_required);
+    m.write_repo("personal/x/SKILL.md", "three");
+    let next = m.commit(&["x"]).await.sha;
+    eventually(|| async { (git(&bare, &["rev-parse", "main"]) == next).then_some(()) }).await;
+}
+
 /// Commit is local; the backup takes it on a Push and gives others' commits
 /// on a Pull. If both have commits the other lacks, neither is rewritten.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -362,6 +362,10 @@ fn a_backup_is_named_confirmed_and_cloned_from() {
     let shown = run(&a, &["backup"]).unwrap();
     let confirmed = format!("last confirmed commit: {} at ", &a.repo.head()[..10]);
     assert!(shown.contains("it has every commit") && shown.contains(&confirmed), "{shown}");
+    assert!(run(&a, &["backup", "mode", "on-commit"]).unwrap().contains("once when you commit"));
+    fs::write(a.repo.root().join("personal/pdf/SKILL.md"), "updated pdf").unwrap();
+    assert!(run(&a, &["commit", "--all"]).unwrap().contains("pushed to the backup"));
+    assert_eq!(sk1ll_testkit::git::git(&bare, &["rev-parse", "main"]), a.repo.head());
     assert!(run(&a, &["backup", "auto", "on"]).unwrap().contains("on their own"));
     assert!(run(&a, &["backup", "auto", "off"]).unwrap().contains("with `sk1ll push`"));
 

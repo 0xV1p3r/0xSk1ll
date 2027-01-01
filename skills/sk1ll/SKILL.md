@@ -5,8 +5,9 @@ description: Manage the user's agent skills with the sk1ll CLI. Use when the use
 
 # sk1ll
 
-The user's skills live in one sk1ll repo and are synced into every agent
-harness. Use the `sk1ll` CLI for them; never copy skill files by hand.
+Use the `sk1ll` CLI for managed skills and rules. Never copy files by hand.
+Each Machine has its own Assignment. A skill reaches only the Harnesses
+where it is enabled. Check `sk1ll explain <name>` before changing placement.
 
 ## Add a skill
 
@@ -24,10 +25,11 @@ sk1ll add <link> --name <name>    # add it under another name
 - If the name is taken (`already exists`, or `taken` in `--list`), add it
   with `--name <other-name>` and tell the user the name you chose.
 - Add right away; don't ask for confirmation first.
-- It prints `added NAME @ COMMIT`. The skill lands in this machine's Draft
-  (not shared with other machines); the daemon syncs it into the harnesses
-  (without a daemon, run `sk1ll sync`). Report the name, the source and the
-  commit.
+- An Import prints `added NAME @ COMMIT`. Report the name, source and commit.
+  It lands in this Machine's Draft. The daemon syncs it to enabled Harnesses
+  (without a daemon, run `sk1ll sync`). Sharing and backup require a commit.
+- If the documented sk1ll link fails to fetch and the CLI adds its bundled
+  copy, report that it is an editable Personal Skill with no upstream updates.
 
 ## Add the skills it needs
 
@@ -73,14 +75,21 @@ sk1ll add <link> --path <path> --with <name>,<name> --require
 
 ```sh
 sk1ll list                # skills and instruction rules
-sk1ll status              # import state and pending sync actions
+sk1ll list --unmanaged    # skills found outside the repo in Harnesses
+sk1ll status              # import state, pending sync, links and backup
 sk1ll search <word>...    # find skills and rules by name, tag or content
 sk1ll lint                # broken links, missing files and bad metadata
 sk1ll explain <name>      # why an item is or isn't in each harness
+sk1ll draft               # this Machine's uncommitted changes
+sk1ll diff <name>         # review the item's Draft changes
+sk1ll history <name>      # committed changes to this item
+sk1ll update <name> --dry-run  # preview upstream changes to a pinned Import
 sk1ll update <name>       # re-fetch an import from its source into the Draft
 ```
 
-`update` refuses to overwrite local edits; tell the user instead of forcing it.
+Use `update` only for Imports. A Personal Skill, including the bundled sk1ll
+copy added from Library, has no tracked source. If an update would overwrite
+local edits, tell the user and leave the edits intact.
 It lists skills that the new version has started to mention and doesn't add
 them, so go through those as above.
 

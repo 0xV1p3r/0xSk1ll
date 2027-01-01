@@ -1106,9 +1106,18 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 s.block(c.push())?;
                 println!("pushed to the backup");
             } else if let Some(backup) = &s.status.backup {
-                match backup.automatic && !s.in_process() {
-                    true => println!("the daemon pushes it to the backup"),
-                    false => println!("run `sk1ll push` to push it to the backup"),
+                if backup.authorization_required {
+                    println!("backup needs authorization. Retry with `sk1ll push`");
+                } else if backup.on_commit {
+                    match s.block(c.push()) {
+                        Ok(_) => println!("pushed to the backup"),
+                        Err(e) => eprintln!("committed locally, but the backup failed: {e}"),
+                    }
+                } else {
+                    match backup.automatic && !s.in_process() {
+                        true => println!("the daemon pushes it to the backup"),
+                        false => println!("run `sk1ll push` to push it to the backup"),
+                    }
                 }
             }
         }
