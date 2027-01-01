@@ -10,6 +10,7 @@ import { resetAppUpdate } from '../updateStore';
 configure({ asyncUtilTimeout: 5000 });
 
 // jsdom has no media queries: every window is a wide, light-themed desktop one.
+window.innerWidth = 1240;
 window.matchMedia = query => ({ matches: false, media: query, onchange: null, addEventListener() {}, removeEventListener() {},
   addListener() {}, removeListener() {}, dispatchEvent: () => false });
 afterEach(() => {

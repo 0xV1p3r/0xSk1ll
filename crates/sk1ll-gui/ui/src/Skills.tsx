@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { DropdownMenu, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { toast } from './toast';
+import { cn } from '@/lib/utils';
 import { api, errorMessage } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { ChangeBadge, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, When } from './shared';
@@ -246,6 +247,8 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     const lost = ['tag' in gone && `the tag ${wanted.tag}`, 'harness' in gone && `the Harness ${wanted.harness}`, 'collection' in gone && 'its collection'].filter(Boolean).join(' and ');
     if (lost) toast({ title: `${name} finds more than it did`, description: `There is no longer ${lost}, so the search goes on without.`, tone: 'warning' });
   };
+  // The first column to go where the panel is narrow, unless the list is about it.
+  const changedColumn = sort.column === 'changed' || active.days > 0 ? undefined : '@max-[46rem]/library:hidden';
   const current = { search: search.trim(), filters: toSaved(active) };
   const collectionName = (id: string) => groups.find(group => group.id === id)?.name;
   const linked = !!peers.data?.peers.length;
@@ -256,7 +259,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const sortBy = (column: LibrarySort['column']) => setSort(previous => ({ column, descending: previous.column === column ? !previous.descending : column === 'changed' }));
   return <div className="flex min-w-0 flex-col gap-4">
     <RepoFindings findings={unlisted} />
-    <Panel label="Library contents"><PanelToolbar>
+    <Panel label="Library contents" className="@container/library"><PanelToolbar>
       <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search names, descriptions, tags and file contents</FieldLabel>
         <Input ref={searchInput} id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, tags and contents"
           onKeyDown={event => {
@@ -283,7 +286,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     {unplacedUnknown > 0 && <LibraryNote action={{ label: unplacedUnknown === 1 ? 'Show it' : 'Show them', run: () => changeFilters({ placement: 'unknown' }) }}>{plural(unplacedUnknown, 'more item')} {unplacedUnknown === 1 ? 'has' : 'have'} an unknown placement and {unplacedUnknown === 1 ? "isn't" : "aren't"} listed here.</LibraryNote>}
     {undated > 0 && <LibraryNote>{plural(undated, 'more item')} {undated === 1 ? "isn't" : "aren't"} listed here, because it isn't known when {undated === 1 ? 'it' : 'they'} last changed.</LibraryNote>}
     {ordering && entries.length ? <div className="p-3.5"><Loading rows={6} /></div> : visible.length ? <Table aria-label="Skills and Rules" stickyFirstColumn>
-      <TableHeader><TableRow>{(['name', 'type', 'changed'] as const).map(column => <TableHead key={column} title={column === 'changed' ? 'From its files in the Draft if it has changes there, else from the last commit that changed it' : undefined}
+      <TableHeader><TableRow>{(['name', 'type', 'changed'] as const).map(column => <TableHead key={column} className={column === 'changed' ? changedColumn : undefined} title={column === 'changed' ? 'From its files in the Draft if it has changes there, else from the last commit that changed it' : undefined}
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
         {column === 'name' && <Checkbox className="mr-3 inline-flex align-middle" aria-label="Select all items shown" disabled={!shownIds.length} checked={shownIds.length > 0 && shownSelected.length === shownIds.length} indeterminate={shownSelected.length > 0 && shownSelected.length < shownIds.length}
           onCheckedChange={on => selection.set(shownIds, on)} />}
@@ -309,10 +312,10 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
               <Checkbox className="self-center" aria-label={`Select ${value.name}`} title={id ? undefined : value.type === 'unmanaged' ? 'Adopt this skill to tag it or add it to a collection' : undefined} disabled={!id} checked={chosen} onCheckedChange={on => { if (id) select(id, on); }} /></span>
             <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium" title={value.name}>{value.name}</span>
               <FindingsBadge findings={issues} /><RowTags tags={value.tags} filter={filterTag} /></div>
-            {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>
+            {value.description && <p className="mt-0.5 w-0 min-w-full truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>
             {id && <MarkButtons id={id} name={value.name} marking={marking} inRow />}</div></TableCell>
-          <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell className="text-muted-foreground" title={when.source}>{value.type === 'unmanaged' ? '—' : when.text}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
-          <TableCell><div className="flex max-w-sm flex-wrap gap-1">
+          <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell className={cn('text-muted-foreground', changedColumn)} title={when.source}>{value.type === 'unmanaged' ? '—' : when.text}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
+          <TableCell><div className="flex w-max max-w-sm flex-wrap gap-1">
             {harnessesOf(value).map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
               onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') open(key, name); else if (value.item) assignment(value.item, name); }} />}>{name}</Badge>)}
             {value.variants.length > 1 && <DiffersBadge count={value.variants.length} />}

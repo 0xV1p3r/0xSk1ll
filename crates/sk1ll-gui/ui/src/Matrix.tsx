@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ChevronDown, ChevronRight, History, Info, LoaderCircle, Lock, MoreHorizontal, RotateCcw } from 'lucide-react';
 import { Switch } from '@base-ui/react/switch';
 import { Button } from '@/components/ui/button';
@@ -82,12 +82,23 @@ function useLate(active: boolean) {
 }
 // Stays focusable while a Machine saves (`locked`), so the focus comes back to it after its action. Most saves are
 // over at once, so it only looks unavailable when one takes long (`dim`).
-function Actions({ label, actions, where, disabled = false, locked, dim }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean; dim: boolean }) {
-  return <DropdownMenu onOpenChange={(open, details) => { if (open && locked) details.cancel(); }}>
-    <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className={cn(locked && dim && 'cursor-not-allowed opacity-50')} aria-label={label} disabled={disabled} aria-disabled={disabled || locked || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
+function Actions({ label, actions, where, disabled = false, locked, dim }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean | (() => boolean); dim: boolean }) {
+  return <DropdownMenu onOpenChange={(open, details) => { if (open && (typeof locked === 'function' ? locked() : locked)) details.cancel(); }}>
+    <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className={cn(dim && 'cursor-not-allowed opacity-50')} aria-label={label} disabled={disabled} aria-disabled={disabled || dim || locked === true || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
     <DropdownMenuContent className={where && 'max-w-80'}><DropdownMenuGroup>{where && <DropdownMenuLabel className="font-normal whitespace-normal">In {where}</DropdownMenuLabel>}{actions.map(action =>
       <DropdownMenuItem key={action.label} onClick={action.run}>{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent>
   </DropdownMenu>;
+}
+// What a row's controls do. Rows keep an old closure while nothing in them changed, so they go through these.
+type RowActions = { set: (item: ItemView, machine: string, harness: string, enabled: boolean | null) => void; bulk: (item: ItemView, enabled: boolean | null) => void; /** Whether a Machine the table shows still saves. */ saving: () => boolean };
+/** `shows`: everything `render` reads, as text. A toggle then draws one row again, not hundreds. */
+type RowView = { key: string; shows: string; render: (act: RowActions) => ReactNode };
+const Row = memo(function Row({ render, act }: RowView & { act: RowActions }) { return render(act); }, (before, after) => before.shows === after.shows);
+function Rows({ rows, actions }: { rows: (Omit<RowView, 'key'> & { id: string })[]; actions: RowActions }) {
+  const latest = useRef(actions);
+  useLayoutEffect(() => { latest.current = actions; }, [actions]);
+  const [act] = useState<RowActions>(() => ({ set: (...args) => latest.current.set(...args), bulk: (...args) => latest.current.bulk(...args), saving: () => latest.current.saving() }));
+  return rows.map(({ id, ...row }) => <Row key={id} {...row} act={act} />);
 }
 export function Matrix({ revision, status, entries, target, openHistory, session }: MatrixProps) {
   const localSession = useRef(newMatrixSession), memory = session ?? localSession;
@@ -159,12 +170,16 @@ export function Matrix({ revision, status, entries, target, openHistory, session
   // Settings go by Item ID, so an item in the Baseline can be set for a Machine before it gets there.
   const available = (item: ItemView, machine: string) =>
     item.id != null && (item.in_baseline || !!reportedName(item, machine) || machine === here);
-  const cell = (item: ItemView, machine: string, harness: string) => {
+  const setItem: RowActions['set'] = (item, machine, harness, enabled) => {
+    const { kind, name } = splitItem(reportedName(item, machine) ?? item.item);
+    void save(machine, { changes: [{ harness, kind: kind as 'skill' | 'rule', item_id: item.id!, name, enabled }] }, { expected: expectedFor(machine), when: 'queue' });
+  };
+  const isAimed = (item: ItemView) => target?.item === item.item;
+  const cell = (item: ItemView, machine: string, harness: string, act: RowActions) => {
     const state = stateOf(item, machine, harness), followed = state.setBy.length > 0;
     const defaults = harnessOf(assignment(machine), harness);
     const differs = state.explicit && state.enabled !== (followed ? state.setBy[0].on : defaults[splitItem(item.item).kind === 'skill' ? 'new_skills_default' : 'new_rules_default']);
     const localOnly = !available(item, machine), locked = readOnly(machine), disabled = localOnly || !!locked, where = `${nameOf(machine)} / ${harness}`;
-    const { kind, name } = splitItem(reportedName(item, machine) ?? item.item);
     const current = state.by === 'collection' ? collectionReason(state.setBy) : `${state.explicit ? terms.explicit : terms.inherited}.${followed ? ` ${overruled(state.setBy)}` : ''}`;
     const reason = item.id == null ? 'This item uses the Harness default until it has an Item ID.' : localOnly ? `${current} ${itemStateLabel(item) ?? 'Not on this Machine'}. ${nameOf(machine)} has no report of the item yet.`
       : locked ? `${current} ${locked}`
@@ -173,22 +188,22 @@ export function Matrix({ revision, status, entries, target, openHistory, session
       : state.explicit ? `${terms.explicit}, ${differs ? 'unlike' : 'same as'} the Harness default. Use the reset button to go back to the default.`
         : `${terms.inherited} of this Harness. Toggle to set it here.`;
     const note = state.by === 'collection' ? current : followed ? overruled(state.setBy) : differs ? 'Differs from the Harness default.' : undefined;
-    const focused = target?.item === item.item && harness === aimed && machine === here;
+    const focused = isAimed(item) && harness === aimed && machine === here;
     return <TableCell key={`${machine}/${harness}`} data-highlighted={focused && highlighted || undefined} className={cn('border-l', focused && highlighted && 'bg-info/15 ring-2 ring-info ring-inset')}><div className="flex min-h-8 items-center justify-center gap-1">
       <Tooltip disableHoverablePopup><TooltipTrigger render={<label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-sm has-aria-disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         tabIndex={disabled ? 0 : undefined} role={disabled ? 'group' : undefined}
         aria-label={disabled ? `${item.item} in ${where}, ${localOnly ? 'unavailable' : 'read-only'}` : undefined} aria-description={disabled ? reason : undefined} />}>
-        <Checkbox ref={focused ? destination : undefined} className={matrixCheckbox(state.by, state.enabled)} checked={state.enabled} disabled={disabled}
+        <Checkbox ref={focused ? destination : undefined} className={cn(matrixCheckbox(state.by, state.enabled), locked && 'data-disabled:opacity-80')} checked={state.enabled} disabled={disabled}
           aria-label={`${item.item} in ${where}, ${stateWords[state.by]}`}
           aria-description={disabled ? reason : note}
-          onCheckedChange={enabled => void save(machine, { changes: [{ harness, kind: kind as 'skill' | 'rule', item_id: item.id!, name, enabled }] }, { expected: expectedFor(machine), when: 'queue' })} />
+          onCheckedChange={enabled => act.set(item, machine, harness, enabled)} />
       </TooltipTrigger><TooltipContent className="pointer-events-none max-w-64">{reason}</TooltipContent></Tooltip>
       <span className="inline-flex size-6 shrink-0 items-center justify-center">{state.explicit && !disabled && <Tooltip disableHoverablePopup><TooltipTrigger render={<Button size="icon-xs" variant="ghost"
         aria-label={`${followed ? 'Follow the collection again' : 'Use default'} for ${item.item} in ${where}`}
         onClick={event => {
           // This button goes away with the explicit value.
           event.currentTarget.closest('td')?.querySelector<HTMLElement>('[role=checkbox]')?.focus();
-          void save(machine, { changes: [{ harness, kind: kind as 'skill' | 'rule', item_id: item.id!, name, enabled: null }] }, { expected: expectedFor(machine), when: 'queue' });
+          act.set(item, machine, harness, null);
         }} />}>
         <RotateCcw /></TooltipTrigger><TooltipContent className="pointer-events-none">{followed ? `Follow ${state.setBy.map(c => c.name).join(', ')}` : 'Use the Harness default'}</TooltipContent></Tooltip>}</span>
     </div></TableCell>;
@@ -255,6 +270,14 @@ export function Matrix({ revision, status, entries, target, openHistory, session
   const rowColumns = (item: ItemView) => columns.filter(c => available(item, c.machine) && !readOnly(c.machine));
   const rowBulk = (item: ItemView, enabled: boolean | null) => void bulk([item], columns, enabled,
     (_, cells) => `${verb(enabled)} ${splitItem(item.item).name}${enabled === null ? followsIn(item) ? ' to its collections or the default' : ' to the default' : ''} in ${places(cells)}`);
+  // A row only looks locked once that takes long: otherwise each toggle would draw all of them again.
+  const saves = () => columns.some(c => pending.has(c.machine));
+  // All that a row and its cells read.
+  const shownIn = (item: ItemView) => JSON.stringify([item, isAimed(item) && [aimed, highlighted], slow && saves(),
+    groups.map(({ machine, harnesses, collapsed }) => [machine.key, machine.name, collapsed, machine.readOnly, available(item, machine.key), harnesses.map(harness => {
+      const { new_skills_default, new_rules_default } = harnessOf(assignment(machine.key), harness);
+      return [harness, new_skills_default, new_rules_default, stateOf(item, machine.key, harness)];
+    })])]);
   const setsCollections = (machine: string) => Object.values(assignment(machine).harnesses).some(h => Object.keys(h.collections ?? {}).length > 0);
   const anySet = selected.some(machine => setsCollections(machine.key));
   const saving = [...pending.keys()].flatMap(machine => data.members.filter(m => m.key === machine).map(m => m.name));
@@ -332,7 +355,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
           { label: `Turn on the ${shownItems} shown`, run: () => columnBulk(c, true) },
           { label: `Turn off the ${shownItems} shown`, run: () => columnBulk(c, false) },
           { label: 'Copy Assignment from…', run: () => setCopyTarget(c) },
-        ]} locked={pending.has(c.machine)} dim={slow} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
+        ]} locked={pending.has(c.machine)} dim={slow && pending.has(c.machine)} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
         g => <TableHead key={`${g.machine.key}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{harnessCount(g.harnesses.length)}</TableHead>)}
       </TableRow></TableHeader>
       <TableBody id="assignment-items">
@@ -342,34 +365,34 @@ export function Matrix({ revision, status, entries, target, openHistory, session
             <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={`About the default for new ${kind}s`} />}><Info /></TooltipTrigger>
               <TooltipContent className="max-w-64">{defaultHint}</TooltipContent></Tooltip></div></TableHead>
           {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><div className="flex min-h-8 items-center justify-center gap-1"><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center">
-            <Switch.Root className={cn('inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75', (!!readOnly(c.machine) || (slow && pending.has(c.machine))) && 'cursor-not-allowed opacity-50')}
+            <Switch.Root className={cn('inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75', readOnly(c.machine) ? 'cursor-not-allowed opacity-65' : slow && pending.has(c.machine) && 'cursor-not-allowed opacity-50')}
               checked={defaultOf(c, kind === 'skill' ? 'new_skills_default' : 'new_rules_default')}
               readOnly={pending.has(c.machine) || !!readOnly(c.machine)} aria-disabled={pending.has(c.machine) || !!readOnly(c.machine) || undefined} aria-label={`Default for new ${kind}s in ${nameOf(c.machine)} / ${c.harness}`} aria-describedby="default-hint"
               onCheckedChange={enabled => void setDefault(c, kind, enabled)}>
               <Switch.Thumb className="size-3.5 rounded-full bg-card shadow-sm transition-transform data-checked:translate-x-3.5" /></Switch.Root></label><span className="size-6 shrink-0" /></div></TableCell>,
           g => <TableCell key={`${g.machine.key}/collapsed`} className="border-l" />)}
         </TableRow>)}
-        {items.map(item => <TableRow key={item.id ?? item.item} data-item data-item-id={item.id ?? undefined}>
+        <Rows actions={{ set: setItem, bulk: rowBulk, saving: saves }} rows={items.map(item => ({ id: item.id ?? item.item, shows: shownIn(item), render: act => <TableRow data-item data-item-id={item.id ?? undefined}>
           <TableHead scope="row" aria-label={`${splitItem(item.item).name}, ${splitItem(item.item).kind === 'skill' ? 'Skill' : 'Rule'}`} className="sticky left-0 z-10 h-14 min-w-60 max-w-80 bg-background py-2 pr-9 font-normal whitespace-normal">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium" title={item.id ?? undefined}>{splitItem(item.item).name}</span><KindBadge kind={splitItem(item.item).kind} />
               <span className="absolute top-1/2 right-2 -translate-y-1/2"><Actions label={`Actions for ${item.item}`} actions={[
-                { label: 'Turn on', run: () => rowBulk(item, true) },
-                { label: 'Turn off', run: () => rowBulk(item, false) },
-                { label: followsIn(item) ? 'Use its collections or the default' : 'Use the default', run: () => rowBulk(item, null) },
-              ]} where={places(rowColumns(item))} locked={columns.some(c => pending.has(c.machine))} dim={slow} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
+                { label: 'Turn on', run: () => act.bulk(item, true) },
+                { label: 'Turn off', run: () => act.bulk(item, false) },
+                { label: followsIn(item) ? 'Use its collections or the default' : 'Use the default', run: () => act.bulk(item, null) },
+              ]} where={places(rowColumns(item))} locked={act.saving} dim={slow && saves()} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
               {item.draft === 'deleted' ? <Badge variant="info">Deleted in Draft</Badge> : itemStateLabel(item) && <Badge variant="info">{itemStateLabel(item)}</Badge>}
               {/* Takes its space beside the kind alone, so a toggle that mixes the row doesn't widen the column. After a state badge it would wrap and leave a gap. */}
               {new Set(columns.map(c => stateOf(item, c.machine, c.harness).enabled)).size > 1
                 ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">On in some of the Harnesses shown and off in others.</TooltipContent></Tooltip>
                 : columns.length > 1 && item.draft !== 'deleted' && !itemStateLabel(item) && <Badge aria-hidden variant="secondary" className="invisible">Mixed</Badge>}</div>
-            {item.description && <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>}
+            {item.description && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground" title={item.description}>{item.description}</p>}
           </TableHead>
-          {segments(c => cell(item, c.machine, c.harness), g => {
+          {segments(c => cell(item, c.machine, c.harness, act), g => {
             const on = g.harnesses.filter(harness => stateOf(item, g.machine.key, harness).enabled).length;
             return <TableCell key={`${g.machine.key}/collapsed`} className="border-l text-center text-xs text-muted-foreground tabular-nums">
               <span aria-hidden>{on}/{g.harnesses.length}</span><span className="sr-only">On in {on} of {harnessCount(g.harnesses.length)}</span></TableCell>;
           })}
-        </TableRow>)}
+        </TableRow> }))} />
       </TableBody>
     </Table></div>}
     {!items.length && <Nothing className="rounded-none border-0" title={search || kindFilter !== 'all' ? 'No matching items' : 'No Skills or Rules'}>

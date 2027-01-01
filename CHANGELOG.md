@@ -79,6 +79,9 @@ break compatibility.
 - Arrow keys move between the cells of the Assignment matrix. Assignment and
   Activity keep their search, filters and position while you visit other screens.
 - **Review in Draft** for one item offers **Commit only this**.
+- Ctrl/Cmd with `+`, `-` or `0` zooms the app.
+- In a narrow window the Library leaves out **Changed** and keeps **On in** in view,
+  and long descriptions in the Assignment matrix take two lines at most.
 - Every failed read in the app has **Retry**. "Daemon started" turns into **Start
   again** when the daemon doesn't answer.
 
@@ -99,6 +102,8 @@ break compatibility.
   view or move it.
 - A toggle no longer dims the rest of the Assignment matrix, and its default
   switches move at once. Activity no longer fades every 15 seconds.
+- No window width scrolls the whole page sideways any more.
+- Toggles in the Assignment matrix stay fast with hundreds of items.
 - A collection deleted elsewhere while you edit it keeps what you typed on screen.
 
 ## [1.0.0] - 2026-12-28

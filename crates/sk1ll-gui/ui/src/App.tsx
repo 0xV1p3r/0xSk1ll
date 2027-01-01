@@ -64,7 +64,8 @@ export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as
 const blocked = () => dialogBusy() || !!document.querySelector('dialog[open]');
 /** An update waits for the user: an item changed on both sides, or it stopped half-way. */
 const updateBlocked = ({ report }: StatusView) => report.blocked || report.clashes.length > 0 || !!report.pull_pending;
-const wideWindow = () => window.innerWidth >= 1000;
+// Room for the open sidebar beside every column of the Library.
+const wideWindow = () => window.innerWidth >= 1100;
 export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; peers?: PeersView; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const drafts = status.report.drafts.length, conflicts = status.report.conflicts.length;
@@ -383,19 +384,19 @@ export function App() {
     <a href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }} className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to content</a>
     <AppSidebar peers={peers.data} screen={screen} setScreen={navigate} status={status} importUpdates={imports.data?.updates.length ?? 0} importErrors={imports.data?.errors.length ?? 0} unmanagedCount={skills.data?.filter(entry => entry.type === 'unmanaged').length ?? 0} />
     <SidebarInset className="min-w-0">
-      <header className="sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
+      <header className="@container/header sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
         <SidebarTrigger className="-ml-1 size-8" />
         <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />
         <span className="hidden min-w-0 truncate text-xs text-muted-foreground md:block">{status.machine_id}</span>
-        <Button variant="search" className="ml-auto h-8 min-w-0 gap-2 lg:w-full lg:max-w-72" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
-          <Search data-icon="inline-start" /><span className="truncate max-lg:sr-only">Jump to machine, skill, action…</span><kbd aria-hidden className="ml-auto rounded border px-1 font-mono text-[10px]">Ctrl K</kbd>
+        <Button variant="search" className="ml-auto h-8 min-w-0 shrink gap-2 @min-[51.5rem]/header:w-full @min-[51.5rem]/header:max-w-72" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
+          <Search data-icon="inline-start" /><span className="truncate @max-[51.5rem]/header:sr-only">Jump to machine, skill, action…</span><kbd aria-hidden className="ml-auto rounded border px-1 font-mono text-[10px]">Ctrl K</kbd>
         </Button>
         <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground" role="status" aria-label={connection}>
           <span className={cn('size-2 shrink-0 rounded-full', cutOff ? 'bg-warning' : 'bg-success')} aria-hidden />
           <span className="hidden sm:inline">{connection}</span>
         </span>
-        <Tooltip><TooltipTrigger render={<Button variant="outline" className="max-lg:w-8 max-lg:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
-          <FolderSync /><span className="max-lg:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
+        <Tooltip><TooltipTrigger render={<Button variant="outline" className="@max-[51.5rem]/header:w-8 @max-[51.5rem]/header:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
+          <FolderSync /><span className="@max-[51.5rem]/header:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
         <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (!refreshPending) void refreshAll(); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />

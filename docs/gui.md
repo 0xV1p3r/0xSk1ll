@@ -140,6 +140,8 @@ Items that are only in the Draft carry a `Draft only` badge, and you can only as
 
 The command palette (Ctrl/Cmd+K) also finds Skills and Rules by name, tag and description, opens collections, deleted items and the Assignment history, and switches the theme. Its last entry searches the Library for what you typed.
 
+Ctrl/Cmd with `+`, `-` or `0` changes the size of everything in the window. The size goes back to normal when the app restarts.
+
 When something can't be read, its message has **Retry**. A notification of a failure stays until you dismiss it. One about the Assignment also goes once the same change succeeds. A notification with **Undo** is always in view, and newer ones don't move it.
 
 A form you typed in stays open when you click beside it. Escape and **Cancel** close it at once.
