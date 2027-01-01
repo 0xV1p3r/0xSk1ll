@@ -65,7 +65,7 @@ export function MatchRow({ name, found, search, columns, open }: { name: string;
   </TableRow>;
 }
 
-const marked = [['favorite', 'Favorites'], ['pinned', 'Pinned'], ['broken', 'Broken']] as const;
+const marked = [['favorite', 'Favorites'], ['pinned', 'Pinned'], ['broken', 'Has errors']] as const;
 const placementChoices: LibraryPlacement[] = ['unassigned', 'unplaced', 'unknown', 'placed'];
 const dayChoices = [1, 7, 30];
 /** The filters that are not a list to choose from in the toolbar. Those that are on show as chips (`FilterChips`). */
@@ -74,7 +74,7 @@ function FilterMenu({ filters, change, linked }: { filters: LibraryFilters; chan
   return <DropdownMenu><DropdownMenuTrigger render={<Button variant="outline" />}><ListFilter data-icon="inline-start" />Filters</DropdownMenuTrigger>
     <DropdownMenuContent className="max-w-72">
       <DropdownMenuGroup>{marked.map(([name, label]) => <DropdownMenuCheckboxItem key={name} checked={filters[name]} onCheckedChange={on => change({ [name]: on })}
-        title={name === 'broken' ? 'Has errors in its findings, such as a broken link or a required item that is missing' : undefined}>{label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup>
+        title={name === 'broken' ? 'Its findings include an error, such as a broken link or a required item that is missing' : undefined}>{label}</DropdownMenuCheckboxItem>)}</DropdownMenuGroup>
       <DropdownMenuSeparator />
       <DropdownMenuRadioGroup value={filters.placement} onValueChange={(placement: '' | LibraryPlacement) => change({ placement })}>
         <DropdownMenuLabel>On this Machine{linked && <span className="block font-normal">Linked Machines don't count. An item's details say where it is on each.</span>}</DropdownMenuLabel>

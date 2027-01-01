@@ -150,7 +150,12 @@ it('marks the checklist commit step done after committing part of the Draft', as
   expect(daemon.status.report.drafts).toEqual(['rule:style']);
 
   await user.click(nav().getByRole('button', { name: 'Library' }));
-  await waitFor(() => expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull());
+  // The optional steps stay on offer until the user hides them, and the way back is named.
+  const checklist = within(await screen.findByRole('region', { name: 'Getting started' }));
+  expect(await checklist.findByText('2 of 2 done. The rest is optional.')).toBeTruthy();
+  await user.click(checklist.getByRole('button', { name: 'Dismiss' }));
+  expect(screen.queryByRole('region', { name: 'Getting started' })).toBeNull();
+  expect(await screen.findByText('Show it again from Ctrl K → Show getting started.')).toBeTruthy();
 });
 
 it('restores a repo from a Git remote, and places nothing before the Harnesses were reviewed', async () => {

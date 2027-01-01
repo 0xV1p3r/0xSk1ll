@@ -9,6 +9,7 @@ import {
   Sidebar, SidebarContent, SidebarGroup, SidebarGroupContent, SidebarHeader, SidebarInset,
   SidebarMenu, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarProvider, SidebarRail, SidebarTrigger, useSidebar,
 } from '@/components/ui/sidebar';
+import { Shortcuts } from './Shortcuts';
 import { setMode, ThemeSelector } from '@/components/theme-selector';
 import symbol from '@branding/symbol.svg';
 import { cn } from '@/lib/utils';
@@ -131,6 +132,7 @@ export function App() {
   // Counts failed polls: each one looks again whether an editor still holds unsaved text.
   const [, setFailures] = useState(0);
   const [checklist, setChecklist] = useState(0);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [checklistReopened, setChecklistReopened] = useState(false);
   const [checklistShown, setChecklistShown] = useState(false);
   const [machineTarget, setMachineTarget] = useState<{ id: string }>();
@@ -243,7 +245,9 @@ export function App() {
     };
     const keydown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); if (!event.repeat && !blocked()) setPaletteOpen(value => !value); }
-      if (event.key === '/' && !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length) {
+      const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length;
+      if (event.key === '?' && plain && !blocked()) { event.preventDefault(); setShortcutsOpen(true); }
+      if (event.key === '/' && plain) {
         const input = document.querySelector<HTMLInputElement>('#main input[type="search"], #main input[aria-label*="Search"], #main input[placeholder*="Search"]');
         if (input) { event.preventDefault(); input.focus(); }
       }
@@ -396,7 +400,7 @@ export function App() {
           <span className="hidden sm:inline">{connection}</span>
         </span>
         <Tooltip><TooltipTrigger render={<Button variant="outline" className="@max-[51.5rem]/header:w-8 @max-[51.5rem]/header:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
-          <FolderSync /><span className="@max-[51.5rem]/header:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
+          <FolderSync /><span className="@max-[51.5rem]/header:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Review what differs in this Machine's Harnesses and update them. This normally happens by itself.</TooltipContent></Tooltip>
         <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (!refreshPending) void refreshAll(); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />
@@ -432,7 +436,7 @@ export function App() {
           addImport={addImport} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
         {screen === 'Library' && <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? !skills.error && <Loading />
-          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
+          : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} openImports={() => navigate('Imports')} />}</>}
         {screen === 'Collections' && (skills.data ? <Collections target={collectionTarget} revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
           : <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.error && <Loading />}</>)}
         {screen === 'Assignment' && <Matrix session={matrixSession} entries={skills.data} revision={revision + revisions.machines} status={status} target={matrixTarget} openHistory={openHistory} />}
@@ -447,6 +451,7 @@ export function App() {
     {syncOpen && <SyncDialog onClose={() => setSyncOpen(false)} changed={changed} />}
     {resolving && <ResolveDialog key={resolving.source} divergence={diverged ?? resolving} gone={!diverged} name={sourceName(resolving.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
     {cutOff && !preserveEditor && <ConnectionLayer socket={socket} error={apiMismatch || error} apiMismatch={!!apiMismatch} />}
+    <Shortcuts open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
     <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading}
       otherwise={query => ({ id: 'cmd-search-library', label: `Search the Library for "${query}"`, select: () => inLibrary({ search: query }) })} commands={[
       ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => jump(name) })),
@@ -458,6 +463,7 @@ export function App() {
       ...(canSync ? [{ id: 'cmd-action-sync', label: 'Action: Update Harnesses', keywords: 'sync now', select: () => setSyncOpen(true) }] : []),
       { id: 'cmd-action-check-imports', background: true, label: 'Action: Check Imports', select: () => void runAction('check-imports', 'Checking Imports…', 'Import check failed', async () => { const result = await api.checkImports(); return { title: 'Import check complete', description: `${plural(result.updates.length, 'update')}, ${plural(result.errors.length, 'failed check')}`, tone: result.errors.length ? 'destructive' : undefined }; }) },
       { id: 'cmd-action-getting-started', label: 'Action: Show getting started', select: () => then(jump('Library'), () => { showGettingStarted(); setChecklistReopened(true); setChecklist(value => value + 1); }) },
+      { id: 'cmd-action-shortcuts', label: 'Action: Show keyboard shortcuts', keywords: 'keys hotkeys help guide docs', select: () => setShortcutsOpen(true) },
       { id: 'cmd-action-check-updates', label: 'Action: Check for app updates', select: () => then(jump('Settings'), () => void checkForUpdate()) },
       { id: 'cmd-action-add-import', label: 'Action: Add Import', select: addImport },
       ...(['Skill', 'Rule'] as const).map(type => ({ id: `cmd-action-new-${type.toLowerCase()}`, label: `Action: New ${type}`, select: () => inLibrary({ create: type === 'Skill' ? 'skill' : 'rule' }) })),

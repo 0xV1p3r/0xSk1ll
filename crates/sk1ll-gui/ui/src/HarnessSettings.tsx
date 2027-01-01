@@ -16,8 +16,8 @@ import { useMutation, useResource } from './hooks';
 import { useImpactConfirm } from './impact';
 import { plural } from './model';
 import { ErrorNotice, Loading, Pending } from './shared';
-import { InstanceDialog, type InstanceForm } from './HarnessInstance';
-import { toolName } from './harnessKinds';
+import { HarnessNameHint, InstanceDialog, type InstanceForm } from './HarnessInstance';
+import { formatLabels, harnessNamePattern, harnessNameRule, modeLabels, toolName } from './harnessKinds';
 import type { HarnessChange, HarnessChoice, HarnessTakenOut, HarnessView, PlacementView } from './types';
 
 type HarnessPaths = HarnessView['harness'];
@@ -32,8 +32,6 @@ export function harnessOrigin(h: HarnessChoice): string {
   return h.installed ? 'Detected' : 'Not detected';
 }
 
-// Same rule as sk1ll-core's check_name, so the form can say so before the Daemon does.
-export const harnessNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const placesPath = (value: string) => value === '' || value.startsWith('~/') || value.startsWith('/');
 const loadCandidates = () => api.harnessCandidates();
 
@@ -76,8 +74,8 @@ export function HarnessPanel({ revision, editorId, changed, previewInstructions 
         onCheckedChange={on => setChange({ op: on ? 'enable' : 'disable', name: h.name })} /></label></TableCell>
       <TableCell className="font-medium">{h.name}</TableCell><TableCell><Path value={h.harness.skills} /></TableCell>
       <TableCell><Path value={h.harness.instructions} />
-        <p className="text-xs text-muted-foreground">{h.harness.instructions && (h.harness.instructions_format === 'block' ? 'Single file' : 'Rule files')}</p></TableCell>
-      <TableCell className={wideOnly}>{h.harness.mode === 'symlink' ? 'Symbolic link' : 'Copy'}</TableCell>
+        <p className="text-xs text-muted-foreground">{h.harness.instructions && formatLabels[h.harness.instructions_format]}</p></TableCell>
+      <TableCell className={wideOnly}>{modeLabels[h.harness.mode]}</TableCell>
       <TableCell><Badge variant="secondary">{harnessOrigin(h)}</Badge>
         {h.available && <p className="max-w-36 whitespace-normal text-xs text-muted-foreground @min-[800px]/harnesses:max-w-none">{h.enabled ? 'Gets Rules only. It can also get Skills.' : 'Off until you turn it on.'}</p>}</TableCell>
       <TableCell><div className="flex items-center justify-end gap-1">
@@ -117,12 +115,15 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
   const [instructions, setInstructions] = useState(initial.harness.instructions ?? '');
   const [format, setFormat] = useState(initial.harness.instructions_format);
   const [mode, setMode] = useState(initial.harness.mode);
+  const [nameError, setNameError] = useState('');
   const [error, setError] = useState('');
   const { close, ...exit } = useDialogExit(onClose);
   const submit = () => {
+    setNameError(''); setError('');
+    const refuseName = (why: string) => { setNameError(why); document.getElementById('harness-name')?.focus(); };
     const [s, i] = [skills.trim(), instructions.trim()];
-    if (!initial.existing && !harnessNamePattern.test(name)) return setError('Use lowercase letters, digits, - and _ (at most 64), starting with a letter or digit.');
-    if (!initial.existing && taken.includes(name)) return setError(`${name} already exists; edit it instead.`);
+    if (!initial.existing && !harnessNamePattern.test(name)) return refuseName(harnessNameRule);
+    if (!initial.existing && taken.includes(name)) return refuseName(`${name} already exists. Edit it instead.`);
     if (!s && !i) return setError('Set a skills directory, a Rules path, or both.');
     if (!placesPath(s) || !placesPath(i)) return setError('Paths must be absolute or start with ~/.');
     // A preset or preset instance keeps its kind and config directory; the dialog edits the rest.
@@ -135,14 +136,15 @@ function HarnessDialog({ initial, preset, taken, onClose, onSubmit }: {
         : initial.harness.kind ? <>Another {toolName(initial.harness.kind)} config folder (<code className="font-mono text-xs break-all">{initial.harness.home}</code>): it keeps its tool and folder, and changes here are saved in machine.toml.</>
         : 'A custom Harness is saved in machine.toml.'} The next step shows what changes in the Harness.</DialogDescription></DialogHeader>
       <form onSubmit={e => { e.preventDefault(); submit(); }}><FieldGroup>
-        <Field><FieldLabel htmlFor="harness-name">Name</FieldLabel><Input id="harness-name" required value={name} disabled={initial.existing} onChange={e => setName(e.target.value)} placeholder="agents" /></Field>
+        <Field data-invalid={!!nameError}><FieldLabel htmlFor="harness-name">Name</FieldLabel><Input id="harness-name" required value={name} disabled={initial.existing} onChange={e => { setName(e.target.value); setNameError(''); }} placeholder="agents" aria-invalid={!!nameError} aria-describedby={initial.existing ? undefined : 'harness-name-hint'} />
+          {!initial.existing && <HarnessNameHint id="harness-name-hint" error={nameError} />}</Field>
         <Field><FieldLabel htmlFor="harness-skills">Skills directory</FieldLabel><Input id="harness-skills" className="font-mono" value={skills} onChange={e => setSkills(e.target.value)} placeholder="~/.agents/skills" aria-describedby="harness-skills-hint" />
           <FieldDescription id="harness-skills-hint">Absolute, or starting with ~/. Leave empty for none.</FieldDescription></Field>
         <Field><FieldLabel htmlFor="harness-instructions">Rules path</FieldLabel><Input id="harness-instructions" className="font-mono" value={instructions} onChange={e => setInstructions(e.target.value)} placeholder="~/.agents/AGENTS.md" /></Field>
         <Field><FieldLabel htmlFor="harness-format">Rules format</FieldLabel><NativeSelect id="harness-format" value={format} onChange={e => setFormat(e.target.value as HarnessPaths['instructions_format'])}>
-          <option value="block">One file, with all Rules in a section sk1ll manages</option><option value="rules">A directory, with one file per Rule</option></NativeSelect></Field>
+          <option value="block">{formatLabels.block}, with all Rules in a section sk1ll manages</option><option value="rules">{formatLabels.rules}, one per Rule in a directory</option></NativeSelect></Field>
         <Field><FieldLabel htmlFor="harness-mode">Place skills as</FieldLabel><NativeSelect id="harness-mode" value={mode} onChange={e => setMode(e.target.value as HarnessPaths['mode'])}>
-          <option value="symlink">Links to your skills repo (edits there show up at once)</option><option value="copy">Copies (updated by sk1ll)</option></NativeSelect></Field>
+          <option value="symlink">{modeLabels.symlink} to your skills repo (edits there show up at once)</option><option value="copy">{modeLabels.copy} (updated by sk1ll)</option></NativeSelect></Field>
         <FieldError>{error}</FieldError>
         <DialogFooter><Button type="button" variant="outline" onClick={close}>Cancel</Button><Button type="submit">Preview change</Button></DialogFooter>
       </FieldGroup></form></DialogContent></Dialog>;
@@ -213,14 +215,14 @@ export function ChangeDialog({ change, preset = false, copyFrom, onClose, onBack
           {preview.data.warnings?.map(warning => <p key={warning} role="status" className="text-sm text-muted-foreground">{warning}</p>)}
           {preview.data.placed.length === 0 ? !preview.data.warnings?.length && <p className="text-sm text-muted-foreground">{preview.data.before ? 'Nothing that sk1ll placed is left behind by this change.' : 'Nothing: this Harness is not in use yet.'}</p> : <>
             <p className="text-sm text-muted-foreground">{offersTakeOut
-              ? `Choose what happens to these files. Remove files deletes them from ${change.name} and turns its items off under Assignment, so they stay off if you use the Harness again. Keep files leaves them there, and sk1ll no longer updates them.${edited > 0 ? ` ${edited} edited by hand ${edited === 1 ? 'stays' : 'stay'} either way.` : ''}`
+              ? `Remove files takes them out of ${change.name} and turns its items off under Assignment. They stay in your Library. Keep files leaves them there, and sk1ll no longer updates them.${edited > 0 ? ` ${edited} edited by hand ${edited === 1 ? 'stays' : 'stay'} either way.` : ''}`
               : `These stay where they are, and sk1ll no longer updates them.${edited > 0 ? ` ${edited} edited by hand.` : ''}`}</p>
             <Placements rows={preview.data.placed} placed /></>}
         </section>
-        <section aria-label="What changes in the Harness"><h3 className="text-sm font-medium">What changes in the Harness</h3>
+        {(!offersTakeOut || preview.data.sync.length > 0) && <section aria-label="What changes in the Harness"><h3 className="text-sm font-medium">What changes in the Harness</h3>
           {preview.data.sync.length === 0 ? <p className="text-sm text-muted-foreground">{preview.data.after ? 'Nothing: the Harness already matches.' : 'Nothing: sk1ll no longer updates this Harness.'}</p>
             : <Placements rows={preview.data.sync} />}
-        </section></div>}
+        </section>}</div>}
       <ErrorNotice error={apply.error} /><ErrorNotice error={takeOut.error} />
       {notTakenOut && <section aria-label="Files not removed" className="text-sm"><p className="font-medium">machine.toml was not changed{notTakenOut.left?.length ? `: ${notTakenOut.left.length} placed ${notTakenOut.left.length === 1 ? 'item is' : 'items are'} still there` : ''}. {change.name}'s items are off under Assignment now. Fix what failed, then remove the files again.</p>
         <ul className="mt-1 list-disc pl-5 text-destructive">{[...notTakenOut.errors, ...(notTakenOut.left ?? []).map(p => `Still placed: ${p.dest}`)].map(e => <li key={e} className="break-all">{e}</li>)}</ul></section>}

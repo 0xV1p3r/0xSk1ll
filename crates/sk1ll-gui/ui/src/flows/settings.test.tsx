@@ -13,7 +13,7 @@ it('shows this Machine\'s details in order, copies diagnostics as text, and save
   const { daemon, user } = launch('linked', { hash: '#/settings' });
   await heading('Settings');
   await screen.findByLabelText('Preferred editor');
-  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'App updates', 'Export and restore', 'Diagnostics']);
+  expect(screen.getAllByRole('heading', { level: 2 }).map(node => node.textContent)).toEqual(['This Machine', 'Git backup', 'Editor', 'Appearance', 'App updates', 'Export and restore', 'Diagnostics']);
   expect(screen.getByText('/run/user/1000/sk1ll/daemon.sock')).toBeTruthy();
   expect(screen.getAllByText('Repository')).toHaveLength(1);
   expect(screen.getByRole('checkbox', { name: 'Desktop notifications' }).getAttribute('aria-describedby')).toBe(screen.getByText(/^Sent when an update is blocked by your Draft/).id);
@@ -78,7 +78,9 @@ it('labels each Harness\'s origin, tucks away Harnesses not on this Machine, and
   await user.type(form.getByLabelText('Name'), 'Tool');
   await user.type(form.getByLabelText('Skills directory'), 'relative');
   await user.click(form.getByRole('button', { name: 'Preview change' }));
-  expect(form.getByText(/lowercase letters/)).toBeTruthy();
+  // The rule showed all along; now it is what's wrong with this field.
+  expect(form.getByRole('alert').textContent).toMatch(/lowercase letters/);
+  expect(document.activeElement).toBe(form.getByLabelText('Name'));
   await user.clear(form.getByLabelText('Name')); await user.type(form.getByLabelText('Name'), 'tool');
   await user.click(form.getByRole('button', { name: 'Preview change' }));
   expect(form.getByText(/must be absolute/)).toBeTruthy();
@@ -252,7 +254,9 @@ it('turns a Harness off after a preview, taking out what sk1ll placed or leaving
   await user.click(await screen.findByRole('checkbox', { name: 'Turn on claude' }));
   let change = await dialog('Turn off claude?');
   expect(await change.findByText('~/.claude/skills/code-review')).toBeTruthy();
-  expect(change.getByText(/Remove files deletes them from claude and turns its items off under Assignment/)).toBeTruthy();
+  expect(change.getByText(/Remove files takes them out of claude and turns its items off under Assignment\. They stay in your Library/)).toBeTruthy();
+  // "Nothing changes" beside a choice that removes files would be wrong.
+  expect(change.queryByRole('region', { name: 'What changes in the Harness' })).toBeNull();
   expect(daemon.sent('preview_harness')).toEqual([{ request: { change: { op: 'disable', name: 'claude' } } }]);
 
   // Take out fails partway: machine.toml stays as it was, the Harness stays on, and Take out can run again.

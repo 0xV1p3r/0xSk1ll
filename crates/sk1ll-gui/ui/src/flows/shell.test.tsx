@@ -190,6 +190,21 @@ it('asks before Back closes a dialog with typed text', async () => {
   await heading('Draft');
 });
 
+it('lists the keyboard shortcuts on ?, but not while typing, and from the palette', async () => {
+  const { user } = launch('linked', { hash: '#/library' });
+  await screen.findByRole('table', { name: 'Skills and Rules' });
+  await user.type(screen.getByRole('searchbox'), '?');
+  expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull();
+  act(() => screen.getByRole('heading', { level: 1 }).focus());
+  await user.keyboard('?');
+  expect((await dialog('Keyboard shortcuts')).getByText('Jump to a screen, item or action')).toBeTruthy();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Keyboard shortcuts' })).toBeNull());
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox', { name: 'Search commands' }), 'shortcuts{Enter}');
+  await dialog('Keyboard shortcuts');
+});
+
 it('covers the App while the Daemon is gone, and gives back the open dialog with its text', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills and Rules' });

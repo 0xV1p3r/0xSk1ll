@@ -52,7 +52,7 @@ export const daysLabel = (days: number) => `Changed in the last ${days === 1 ? '
 export function describeSearch({ search, filters }: Pick<SavedSearch, 'search' | 'filters'>, collection: (id: ItemId) => string | undefined): string {
   const parts = [search && `"${search}"`, filters.type && typeLabels[filters.type], filters.tag && `tag ${filters.tag}`, filters.harness && `in ${filters.harness}`,
     filters.collection && `collection ${collection(filters.collection) ?? 'that is gone'}`, filters.favorite && 'Favorites', filters.pinned && 'Pinned',
-    filters.broken && 'Broken', filters.findings && 'Has findings', filters.placement && placementLabels[filters.placement], filters.changed_days && daysLabel(filters.changed_days)];
+    filters.broken && 'Has errors', filters.findings && 'Has findings', filters.placement && placementLabels[filters.placement], filters.changed_days && daysLabel(filters.changed_days)];
   return parts.filter(Boolean).join(', ') || 'Everything';
 }
 /** The saved search that has `name`, in any case. */

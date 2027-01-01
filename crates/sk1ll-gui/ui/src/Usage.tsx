@@ -110,7 +110,7 @@ export function Usage({ entry, item, missing, status, peers, revision }: { entry
   const [self, ...others] = membersOf(status, peers.data);
   const read = [self, ...others].map(row => readReport(entry, row));
   const placed = read.filter(({ match }) => match?.placed_in?.length).length, unknown = read.filter(value => value.unknown).length;
-  const summary = unknown ? `On ${placed} of ${read.length} Machines · ${unknown} unknown` : `On ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'}`;
+  const summary = unknown ? `Placed on ${placed} of ${read.length} Machines · ${unknown} unknown` : `Placed on ${placed} of ${read.length} ${read.length === 1 ? 'Machine' : 'Machines'}`;
   const row = (value: Member) => <MachineReportRow key={value.key} entry={entry} row={value} baseline={status.report.baseline} />;
   return <details open={open} className="shrink-0 rounded-lg border text-xs">
     <summary onClick={event => { event.preventDefault(); setOpen(!open); }} className="flex cursor-pointer list-none items-center gap-2 rounded-lg px-3 py-2.5 hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">

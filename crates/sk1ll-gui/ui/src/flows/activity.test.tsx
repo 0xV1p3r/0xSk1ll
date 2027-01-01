@@ -18,7 +18,7 @@ it('lists what happened by day, marks failures in words and says whose log it is
   const all = rows().join('\n');
   expect(all).toMatch(/Received 3 commits from laptop: deploy, code-review, .* and 1 more/);
   expect(all).toMatch(/Failed Could not push to the backup: it could not be reached/);
-  expect(all).toMatch(/Committed: code-review, style, the manifest/);
+  expect(all).toMatch(/Committed: code-review, style, sk1ll\.toml/);
   expect(all).toMatch(/Harness claude-work renamed to claude/);
 });
 

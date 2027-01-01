@@ -70,8 +70,8 @@ const settleMs = 10000;
 // The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
 // come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
 type Selection = { key: string; visit: number; harness?: string; path?: string; line?: number | null; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
-export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, peers, marksRevision = 0, handoff = noHandoff, session, checklist = false, disconnected }: {
-  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; peers: Resource<PeersView>; entries: ContentEntry[]; revision: number; /** Moves on with each change of the favorites, pins and saved searches. */ marksRevision?: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness?: string) => void; addImport: () => void;
+export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, openImports, status, peers, marksRevision = 0, handoff = noHandoff, session, checklist = false, disconnected }: {
+  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; peers: Resource<PeersView>; entries: ContentEntry[]; revision: number; /** Moves on with each change of the favorites, pins and saved searches. */ marksRevision?: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness?: string) => void; addImport: () => void; openImports?: () => void;
   /** The getting-started checklist shows, with its own buttons for an empty Library. */
   checklist?: boolean;
   /** Why nothing can be saved right now. */
@@ -103,6 +103,8 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const createPending = creation.pending || !!created;
   const [nameTouched, setNameTouched] = useState(false);
   // The list can already hold the new item while its creation is still pending.
+  // Without one, a new Skill starts out with an error and its Harness can't tell when to load it.
+  const describe = creating === 'skill' && !description.trim();
   const nameError = createPending ? '' : !name ? 'Enter a name' : !validName(name) ? nameRule : creating && nameTaken(entries, creating, name) ? 'This name is already taken.' : '';
   const startCreate = useCallback((kind: 'skill' | 'rule') => { setName(''); setNameTouched(false); setDescription(''); resetCreation(); setCreating(kind); }, [resetCreation]);
 
@@ -327,21 +329,22 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
       })}</TableBody>
     </Table> : contents.searching && entries.length ? <p className="px-3.5 py-10 text-center text-sm text-muted-foreground">No names match. Searching file contents…</p>
       : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={entries.length ? <Button variant="outline" onClick={() => clear(true)}>{!isFiltered(active) ? 'Clear search' : search ? 'Clear search and filters' : 'Clear all filters'}</Button>
-        : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'
+        : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={() => startCreate('rule')}>New Rule</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Create a Skill or Rule, or import Skills from a git repo.'
         : isFiltered(active) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
     <BulkBar selection={selection} shown={shownSelected} showAll={() => { setFilters(noFilters); setSearch(''); }} known={tags} collections={collections} linked={linked} disconnected={disconnected} changed={changed} />
     <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
       <DialogDescription>Available right away in Harnesses where new {creating === 'rule' ? 'Rules' : 'Skills'} are on.{!!peers.data?.peers.length && ' Linked Machines get it after you commit.'}</DialogDescription></DialogHeader>
-      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
+      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !describe && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
       <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} readOnly={createPending} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">{nameRule}</p>}</Field>
-      <Field><FieldLabel htmlFor="new-description">Description (optional)</FieldLabel><Input id="new-description" value={description} readOnly={createPending} onChange={event => setDescription(event.target.value)} /></Field></FieldGroup>
+      <Field><FieldLabel htmlFor="new-description">{creating === 'rule' ? 'Description (optional)' : 'Description'}</FieldLabel><Input id="new-description" value={description} required={creating !== 'rule'} readOnly={createPending} aria-describedby={creating === 'rule' ? undefined : 'new-description-hint'} onChange={event => setDescription(event.target.value)} />
+        {creating !== 'rule' && <p id="new-description-hint" className="text-xs text-muted-foreground">Say what it does and when to use it. Harnesses use this to decide when to load it.</p>}</Field></FieldGroup>
       <p className="text-sm text-muted-foreground">You can turn it on or off for each Harness under Assignment.</p><ErrorNotice error={creation.error} />
-      <DialogFooter><Button type="button" variant="outline" disabled={createPending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || createPending}><Pending pending={createPending}>Create</Pending></Button></DialogFooter></form></DialogContent>
+      <DialogFooter><Button type="button" variant="outline" disabled={createPending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || describe || createPending}><Pending pending={createPending}>Create</Pending></Button></DialogFooter></form></DialogContent>
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
         {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} marking={marking} lastChange={entry.item ? changes?.get(entry.item) : undefined} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} peers={peers} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
-          openItem={item => leave(() => open(item))} assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
+          openItem={item => leave(() => open(item))} assignment={(item, harness) => leave(() => assignment(item, harness))} openImports={openImports && (() => leave(openImports))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
   </div>;
@@ -427,10 +430,10 @@ function VariantCompare({ item, base, variants, revision }: { item: string; base
   </div>;
 }
 
-function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, peers, assignment, openItem, guard, canLeave }: {
+function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, peers, assignment, openImports, openItem, guard, canLeave }: {
   findings: Finding[]; marking: Marking; /** When it last changed, if that is known by now. */ lastChange?: ItemChanged; tags: string[]; filterTag: (tag: string) => void; openItem: (item: string) => void; initialPath?: string; initialLine?: number | null;
   missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
-  guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness?: string) => void; status: StatusView; peers: Resource<PeersView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
+  guard: BrowserEditor['guard']; canLeave: () => boolean; openImports?: () => void; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness?: string) => void; status: StatusView; peers: Resource<PeersView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
   const [location, setLocation] = useState(() => {
     const variant = entry.variants.find(value => value.locations.some(loc => loc.harness === initialHarness));
@@ -546,7 +549,7 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
         <DialogDescription className={editing ? 'sr-only' : undefined}>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning" title="The Library already has a Skill with this name">Name taken</Badge>}
-          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Harnesses on this Machine where this item is on">On in: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0])}>Open Assignment</Button></>}</div>
+          {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Harnesses on this Machine where this item is on">On in: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0])}>Open Assignment</Button>{entry.type === 'import' && openImports && <Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={openImports}>Manage in Imports</Button>}</>}</div>
         {markable(entry) && !missing && !editing && <div role="group" aria-label="Marks on this Machine" className="-ml-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"><MarkButtons id={entry.id} name={entry.name} marking={marking} />
           <span className="text-muted-foreground" title={changedText(lastChange).source}>{lastChange?.at != null ? <>Changed <When seconds={lastChange.at} />, {lastChange.source === 'draft' ? 'in the Draft' : 'committed'}</> : 'Last change unknown'}</span></div>}
         {entry.item && entry.type !== 'unmanaged' && !editing && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} linked={!!peers.data?.peers.length} disconnected={disconnected} changed={changed} filter={filterTag} />}

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { Checkbox } from '@/components/ui/checkbox';
 import { NativeSelect } from '@/components/ui/native-select';
+import { setMode, useMode, type Mode } from '@/components/theme-selector';
 import { BackupPanel } from './Backup';
 import { toast } from './toast';
 import { InstructionsDialog } from './SyncDialogs';
@@ -21,6 +22,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
   // False keeps unsaved Library edits (an app update relaunches).
   canLeave?: () => boolean;
 }) {
+  const mode = useMode();
   const [previewHarness, setPreviewHarness] = useState<string>();
   // The copied text has the Repository too; on screen it is listed once, under This Machine.
   const diagnostics: [string, string | number][] = [
@@ -68,6 +70,11 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
           <Button variant="outline" size="icon" aria-label="Refresh editors" title="Refresh editors" disabled={editorData.loading} onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw /></Button></div></Field>}
       </div>
 
+    </Panel>
+    <Panel label="Appearance"><PanelToolbar><SectionTitle>Appearance</SectionTitle></PanelToolbar>
+      <Field className="max-w-sm p-3.5"><FieldLabel htmlFor="theme">Theme</FieldLabel>
+        <NativeSelect id="theme" className="w-full" value={mode} onChange={event => setMode(event.target.value as Mode)}>
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></NativeSelect></Field>
     </Panel>
     <Panel label="App updates"><PanelToolbar><SectionTitle>App updates</SectionTitle></PanelToolbar>
       <div className="p-3.5"><AppUpdateSettings canLeave={canLeave} /></div>

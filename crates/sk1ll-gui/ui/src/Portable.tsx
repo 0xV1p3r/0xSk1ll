@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/input';
 import { api, errorStatus } from './api';
 import { applyPreferences, readPreferences } from './appPreferences';
 import { Path, Placements } from './HarnessSettings';
+import { formatLabels, modeLabels } from './harnessKinds';
 import { useMutation, useResource } from './hooks';
 import { plural } from './model';
 import { ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
@@ -184,8 +185,8 @@ function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: 
 
 // The settings of a Harness in words, to compare them before and after.
 function settings({ enabled, harness }: HarnessChoice): [string, string][] {
-  return [['Sync', onOff(enabled)], ['Config folder', harness.home ?? 'none'], ['Skills', harness.skills ?? 'none'], ['Rules', harness.instructions ?? 'none'],
-    ['Rules as', harness.instructions_format === 'rules' ? 'one file each' : 'one block'], ['Place skills as', harness.mode === 'copy' ? 'copies' : 'symbolic links']];
+  return [['On', enabled ? 'Yes' : 'No'], ['Config folder', harness.home ?? 'none'], ['Skills', harness.skills ?? 'none'], ['Rules', harness.instructions ?? 'none'],
+    ['Rules format', formatLabels[harness.instructions_format]], ['Place skills as', modeLabels[harness.mode]]];
 }
 
 function HarnessRow({ row }: { row: HarnessRestore }) {

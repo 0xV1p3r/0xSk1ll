@@ -9,6 +9,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/component
 import { Field, FieldDescription, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { ThemeSelector } from '@/components/theme-selector';
+import { toast } from './toast';
 import wordmarkDark from '@branding/wordmark-dark.svg';
 import wordmarkLight from '@branding/wordmark-light.svg';
 import { cn } from '@/lib/utils';
@@ -103,10 +104,10 @@ export function ConnectionPage({ socket, error, apiMismatch = false, covers = fa
           <CopyCommand command={commands.start} /></div>}
         <div className="flex flex-col gap-2"><span className="text-muted-foreground">Or run it in a terminal</span>
           <CopyCommand command="sk1ll daemon" /></div>
+        <p className="text-xs text-muted-foreground">Socket <code className="font-mono break-all">{socket}</code></p>
+        <ErrorNotice error={error} />
       </CollapsibleContent>
     </Collapsible>
-    <p className="text-xs text-muted-foreground">Socket <code className="font-mono break-all">{socket}</code></p>
-    <ErrorNotice error={error} />
     <Badge variant="secondary" role="status"><LoaderCircle className="animate-spin" />{started ? 'Waiting for the Daemon…' : 'Reconnecting…'}</Badge>
   </Frame>;
 }
@@ -164,7 +165,7 @@ export function SetupWizard({ status, peers, onDone }: { status: StatusView; pee
   const requests = peers.data?.requests ?? [];
   const asking = requests.length > 0 && <PeerRequests requests={requests} answered={view => { peers.setData(view); showGettingStarted(); }} />;
   const last = 'Step 3 of 3';
-  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and puts them into every Harness.">
+  if (step === 'path') return <Frame wide step="Step 1 of 3" title="Set up this Machine" description="0xSk1ll keeps your agent Skills and Rules in one git repo and puts them into every Harness (an agent tool such as Claude Code or Codex).">
     {asking}
     <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); run.reset(); setStep(path === 'local' ? 'harnesses' : 'details'); }}>
     <fieldset className="flex flex-col gap-2"><legend className="sr-only">How this Machine starts</legend>
@@ -256,7 +257,7 @@ export const showGettingStarted = () => { try { localStorage.setItem(gettingStar
 export const gettingStartedShown = () => { try { return localStorage.getItem(gettingStartedKey) === 'show'; } catch { return false; } };
 const hideGettingStarted = () => { try { localStorage.removeItem(gettingStartedKey); } catch { /* Storage may be unavailable. */ } };
 
-// Shown in the Library after the setup wizard until every step is done or it is dismissed.
+// Shown in the Library after the setup wizard until every step, optional ones too, is done or it is dismissed.
 export function GettingStarted({ status, entries, linked, connect, setUpBackup, addImport, newSkill, newRule, showUnmanaged, reviewDraft, reopened, onDismiss, onShown }: {
   status: StatusView; entries: ContentEntry[] | undefined; linked: boolean; connect: () => void; setUpBackup: () => void;
   reopened: boolean; onDismiss: () => void; onShown: (shown: boolean) => void; addImport: () => void; newSkill: () => void; newRule: () => void; showUnmanaged: () => void; reviewDraft: () => void;
@@ -267,7 +268,6 @@ export function GettingStarted({ status, entries, linked, connect, setUpBackup, 
   const { blocked, clashes } = status.report;
   const committed = status.draft_commit_complete;
   const waiting = !committed && (blocked || clashes.length) ? 'Blocked: an update changes the same items' : '';
-  // Optional steps never keep the checklist open: some Unmanaged skills are meant to stay that way.
   const steps: { title: string; done: boolean; optional?: boolean; note?: string; action?: ReactNode }[] = [
     { title: 'Add a Skill or Rule', done: added,
       action: <><Button size="sm" onClick={addImport}>Add Import</Button><Button size="sm" variant="outline" onClick={newSkill}>New Skill</Button><Button size="sm" variant="outline" onClick={newRule}>New Rule</Button></> },
@@ -280,7 +280,8 @@ export function GettingStarted({ status, entries, linked, connect, setUpBackup, 
   ];
   const known = !!entries;
   const required = steps.filter(step => !step.optional);
-  const finished = known && required.every(step => step.done);
+  const enough = required.every(step => step.done);
+  const finished = known && steps.every(step => step.done);
   // Reopening a finished checklist keeps it open; one with steps left still closes when they're done.
   const [sawUnfinished, setSawUnfinished] = useState(false);
   useEffect(() => { if (known && !finished) setSawUnfinished(true); }, [known, finished]);
@@ -291,8 +292,8 @@ export function GettingStarted({ status, entries, linked, connect, setUpBackup, 
   useLayoutEffect(() => { onShown(shown); return () => onShown(false); }, [shown, onShown]);
   if (!shown) return null;
   return <Panel label="Getting started"><PanelToolbar><SectionTitle>Getting started</SectionTitle>
-    <span className="text-xs text-muted-foreground tabular-nums">{required.filter(step => step.done).length} of {required.length} done</span>
-    <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { hideGettingStarted(); setVisible(false); onDismiss(); }}>Dismiss</Button></PanelToolbar>
+    <span className="text-xs text-muted-foreground tabular-nums">{required.filter(step => step.done).length} of {required.length} done{enough && '. The rest is optional.'}</span>
+    <Button variant="ghost" size="sm" className="ml-auto" onClick={() => { hideGettingStarted(); setVisible(false); onDismiss(); toast({ title: 'Getting started hidden', description: 'Show it again from Ctrl K → Show getting started.' }); }}>Dismiss</Button></PanelToolbar>
     <ol className="divide-y">{steps.map(step => <li key={step.title} className="flex flex-wrap items-center gap-3 px-3.5 py-2.5">
       <span aria-hidden className={cn('grid size-5 shrink-0 place-items-center rounded-full border', step.done && 'border-success bg-success text-background')}>{step.done && <Check className="size-3" />}</span>
       <span className={cn('min-w-0 flex-1 text-sm', step.done && 'text-muted-foreground line-through')}>{step.title}{step.optional && <Badge variant="secondary" className="ml-2">Optional</Badge>}{step.note && <span className="block text-xs text-muted-foreground">{step.note}</span>}<span className="sr-only">{step.done ? ', done' : step.optional ? ', optional' : ', to do'}</span></span>

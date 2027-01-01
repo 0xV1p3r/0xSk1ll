@@ -132,9 +132,13 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
     await user.clear(name); await user.type(name, taken);
     expect(isDisabled(form.getByRole('button', { name: 'Create' }))).toBe(true);
   }
-  await user.clear(name); await user.type(name, 'style{Enter}');
+  // Without a description its Harness can't tell when to load it, and its findings have an error.
+  await user.clear(name); await user.type(name, 'style');
+  expect(isDisabled(form.getByRole('button', { name: 'Create' }))).toBe(true);
+  expect(form.getByText(/^Say what it does and when to use it/)).toBeTruthy();
+  await user.type(form.getByLabelText('Description'), 'Use when writing{Enter}');
   await dialog('style');
-  expect(daemon.sent('create_item')).toEqual([{ request: { kind: 'skill', name: 'style' } }]);
+  expect(daemon.sent('create_item')).toEqual([{ request: { kind: 'skill', name: 'style', description: 'Use when writing' } }]);
   await user.keyboard('{Escape}');
 
   await user.click(screen.getByRole('row', { name: 'View Personal deploy' }));
@@ -396,7 +400,7 @@ it('opens on Library and matches placements by ID across renames, offline report
   await heading('Library');
   await user.click(await screen.findByRole('row', { name: 'View Personal deploy' }));
   const detail = await dialog('deploy');
-  expect(detail.getByText(/^On \d of \d Machines · 1 unknown$/)).toBeTruthy();
+  expect(detail.getByText(/^Placed on \d of \d Machines · 1 unknown$/)).toBeTruthy();
   await user.click(detail.getByText('Where it’s used'));
   const row = (name: string) => detail.getByRole('listitem', { name }).textContent;
   expect(row('laptop')).toMatch(/as ship.*Draft.*claude_2/);

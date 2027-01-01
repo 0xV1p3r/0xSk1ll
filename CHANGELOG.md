@@ -84,6 +84,12 @@ break compatibility.
   and long descriptions in the Assignment matrix take two lines at most.
 - Every failed read in the app has **Retry**. "Daemon started" turns into **Start
   again** when the daemon doesn't answer.
+- **New Skill** in the app asks for a description, so a Skill no longer starts with
+  an error.
+- The getting-started checklist stays until you dismiss it or every step is done.
+- `?` lists the keyboard shortcuts, and Settings has the theme too.
+- The Library filter **Broken** is now called **Has errors**.
+- An Import's details have **Manage in Imports**.
 
 ### Fixed
 

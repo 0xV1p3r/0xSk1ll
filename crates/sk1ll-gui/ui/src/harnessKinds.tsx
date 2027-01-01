@@ -23,3 +23,11 @@ export function HarnessKindBadge({ harness, className }: { harness: { name: stri
   if (!kind) return null;
   return <Badge variant="outline" className={cn('h-4 px-1.5 font-sans text-[10px] font-normal text-muted-foreground', className)} title={`An instance of the ${kind} preset`}>{toolName(kind)}</Badge>;
 }
+
+/** What the Rules format and the way Skills are placed are called, everywhere they show. */
+export const formatLabels = { block: 'Single file', rules: 'Rule files' } as const;
+export const modeLabels = { symlink: 'Symbolic link', copy: 'Copy' } as const;
+
+// Same rule as sk1ll-core's check_name, so a form can say so before the Daemon does.
+export const harnessNamePattern = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+export const harnessNameRule = 'Use lowercase letters, digits, - and _ (at most 64), starting with a letter or digit.';

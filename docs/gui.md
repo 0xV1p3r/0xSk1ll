@@ -14,7 +14,7 @@
 
 `sk1ll setup` asks the same questions on the command line. It goes through the daemon if one is running, otherwise through the engine it runs itself, and at the end it offers to install and start the service. Answers come from standard input, so it can be scripted.
 
-After the wizard, the Library shows a getting-started checklist: add a skill or rule, commit the draft and, optionally, adopt unmanaged skills, connect another Machine and set up a Git backup. The commit step is done once this Machine commits a Draft. It goes away when every required step is done or you dismiss it. Choose **Show getting started** in the command palette to bring it back, including on Machines set up before the checklist existed.
+After the wizard, the Library shows a getting-started checklist: add a skill or rule, commit the draft and, optionally, adopt unmanaged skills, connect another Machine and set up a Git backup. The commit step is done once this Machine commits a Draft. It stays until you dismiss it or every step is done, the optional ones too. Choose **Show getting started** in the command palette to bring it back, including on Machines set up before the checklist existed.
 
 ## Screens
 
@@ -62,7 +62,7 @@ The **Undo** in the notification after a change is a shortcut for that change on
 
 Search matches names, descriptions and tags as you type. From two characters on, it also looks inside every text file of your Skills, Imports, Rules and Unmanaged skills, and shows the matching lines with their file. Case doesn't matter. With several words, one file has to contain each word that the item's name, description and tags don't. Binary files, files over 1 MiB and symlinks are skipped, and one search reads at most 32 MiB; the Library says so when it stopped there. An item you deleted in the Draft is searched as it was last committed. Items that only a file matches are listed below the others. Choose a match to open the file at that line, or press Enter in the search to open the first item. `sk1ll search` [does the same](cli.md#search-and-tag) in a terminal.
 
-Narrow the list by type, tag, Harness and collection. **Filters** has the rest: favorites, pinned items, **Broken** ones (their findings include an error), when they last changed, and where they are on this Machine:
+Narrow the list by type, tag, Harness and collection. **Filters** has the rest: favorites, pinned items, **Has errors** (an error in an item's findings), when they last changed, and where they are on this Machine:
 
 | Filter | The item is |
 |---|---|
@@ -138,7 +138,7 @@ Choose **Update Harnesses** in the header or the command palette to review what 
 
 Items that are only in the Draft carry a `Draft only` badge, and you can only assign them on this Machine.
 
-The command palette (Ctrl/Cmd+K) also finds Skills and Rules by name, tag and description, opens collections, deleted items and the Assignment history, and switches the theme. Its last entry searches the Library for what you typed.
+The command palette (Ctrl/Cmd+K) also finds Skills and Rules by name, tag and description, opens collections, deleted items and the Assignment history, and switches the theme. Its last entry searches the Library for what you typed. Press `?` outside a text field for the list of keyboard shortcuts.
 
 Ctrl/Cmd with `+`, `-` or `0` changes the size of everything in the window. The size goes back to normal when the app restarts.
 

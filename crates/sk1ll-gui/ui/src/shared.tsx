@@ -27,7 +27,7 @@ const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted' 
 export function ChangeBadge({ change }: { change: keyof typeof changeTone }) {
   return <Badge variant={changeTone[change]}>{changeLabels[change]}</Badge>;
 }
-const kindLabels: Record<string, string> = { rule: 'Rule', collection: 'Collection', manifest: 'Manifest', other: 'File' };
+const kindLabels: Record<string, string> = { rule: 'Rule', collection: 'Collection', manifest: 'sk1ll.toml', other: 'File' };
 export function KindBadge({ kind }: { kind: string }) {
   return <Badge variant="secondary" className="font-sans">{kindLabels[kind] ?? 'Skill'}</Badge>;
 }

@@ -204,7 +204,7 @@ function Items({ items, target, open }: { items: ActivityItem[]; target: (item: 
     const { kind, name } = splitItem(item.item);
     const present = target(item);
     // The comma stays with its name when the line wraps.
-    return <span key={i}>{i > 0 && ' '}<span className="inline-block max-w-full">{kind !== 'skill' && kind !== 'rule' ? (kind === 'manifest' ? 'the manifest' : 'another file')
+    return <span key={i}>{i > 0 && ' '}<span className="inline-block max-w-full">{kind !== 'skill' && kind !== 'rule' ? (kind === 'manifest' ? <code className="font-mono text-[13px]">sk1ll.toml</code> : 'another file')
       : present ? <button type="button" title={`Open ${splitItem(present).name} in the Library`} className="rounded-sm text-left font-mono text-[13px] underline decoration-dotted underline-offset-4 outline-none hover:decoration-solid focus-visible:ring-2 focus-visible:ring-ring" onClick={() => open(present)}>{name}</button>
         : <span className="font-mono text-[13px]">{name}</span>}{i < shown.length - 1 && ','}</span></span>;
   })}{items.length > shown.length && <> <Button variant="link" size="sm" className="h-auto p-0" onClick={() => setAll(true)}>and {items.length - shown.length} more</Button></>}</>;

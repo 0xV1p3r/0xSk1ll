@@ -95,7 +95,7 @@ it('sorts by the last change, and filters by marks, state and time', async () =>
   await filter('Favorites');
   expect(names()).toEqual(['deploy', 'pdf']);
   await user.click(screen.getByRole('button', { name: 'Remove filter Favorites' }));
-  await filter('Broken');
+  await filter('Has errors');
   await waitFor(() => expect(names()).toEqual(['code-review']));
   await user.click(screen.getByRole('button', { name: 'Clear filters' }));
   await filter('In the last 7 days');
@@ -131,7 +131,7 @@ it('saves a search, replaces one only when told to, runs it, and deletes it', as
   await choose('Save this search…');
   const form = await dialog('Save this search');
   await user.type(form.getByLabelText('Name'), 'BROKEN skills');
-  expect(form.getByText(/^It finds: Personal, Broken\./)).toBeTruthy();
+  expect(form.getByText(/^It finds: Personal, Has errors\./)).toBeTruthy();
   await user.clear(form.getByLabelText('Name'));
   await user.type(form.getByLabelText('Name'), 'Shipping{Enter}');
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
