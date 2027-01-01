@@ -9,7 +9,7 @@
 //! are followed by path, only while no other item can claim them
 //! ([`MatchedBy::Path`]).
 //!
-//! [`index`] reads all of `HEAD`'s history at once with a fixed number of
+//! [`modified`] says when each item last changed. [`index`] reads all of `HEAD`'s history at once with a fixed number of
 //! git processes and is kept per `HEAD`; [`restore`] shows, then makes, the
 //! Draft change that brings a revision back.
 
@@ -25,8 +25,10 @@ use crate::skill::{ID_FILE, IMPORTED_DIR, PERSONAL_DIR};
 use crate::{Error, IoExt, ItemRef, Repo, Result};
 
 mod index;
+mod modified;
 mod restore;
 
+pub use modified::{ChangedSource, ItemChanged, last_changes};
 pub use restore::{
     Blocker, BlockerKind, RestorePreview, RestoreRevision, RestoredRevision, finish_restore, preview_restore,
     restore_revision,

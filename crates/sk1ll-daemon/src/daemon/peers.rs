@@ -11,6 +11,8 @@ use crate::local_api::{
     FoundMachine, KeySetup, MachineName, PeerCheck, PeerRequestView, PeerSync, PeerView, PeersView, SetUpKeyRequest,
     TailnetView,
 };
+use sk1ll_proto::ToggleKind;
+
 use crate::peers::protocol::Outcome;
 use crate::peers::{self, Command, Link, Stage, hostkey, key, link, ssh, tailnet};
 
@@ -368,6 +370,15 @@ impl Daemon {
             return Err(Error::BadRequest(format!(
                 "{0} doesn't let this Machine change its Assignment; allow it on {0} with `sk1ll peer allow {1}`",
                 link.name, self.machine_id
+            )));
+        }
+        let collections = changes.changes.iter().any(|c| c.kind == ToggleKind::Collection)
+            || changes.replace.values().any(|h| !h.collections.is_empty());
+        if collections && link.state.as_ref().is_some_and(|state| state.report.collections.is_none()) {
+            return Err(Error::BadRequest(format!(
+                "{0} reports no collections, so none can be turned on or off there: its sk1ll is too old to know \
+                 them, or its collections.toml can't be read. Update sk1ll on {0}, or run `sk1ll lint` there",
+                link.name
             )));
         }
         let (reply, answered) = tokio::sync::oneshot::channel();

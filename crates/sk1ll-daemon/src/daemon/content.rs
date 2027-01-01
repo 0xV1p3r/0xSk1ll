@@ -111,14 +111,7 @@ impl Daemon {
         eng: &mut Engine,
         req: &crate::local_api::EditTags,
     ) -> Result<crate::local_api::ItemTags> {
-        self.require_repo()?;
-        self.lock_repo(eng)?;
-        let repo = Repo::open(self.repo_root())?;
-        // Tags go by Item ID, so a hand-made item gets its ID first.
-        repo.assign_missing_ids()?;
-        let tags = sk1ll_core::tags::edit(&repo, req)?;
-        self.reconcile(eng)?;
-        Ok(tags)
+        self.edit_by_item_id(eng, |repo| sk1ll_core::tags::edit(repo, req))
     }
 
     pub(crate) fn create_item(&self, eng: &mut Engine, req: crate::local_api::CreateItemRequest) -> Result<()> {
@@ -153,6 +146,7 @@ impl Daemon {
         // A hand-made item gets its Item ID first, so the rename keeps it.
         repo.assign_missing_ids()?;
         repo.check_rename(&req.kind, &req.name, &req.to)?;
+        self.keep_relations(&repo, &req);
         let item = if req.kind == "skill" { ItemRef::Skill(req.to.clone()) } else { ItemRef::Rule(req.to.clone()) };
         match repo.rename_item(&req.kind, &req.name, &req.to) {
             Ok(()) => {

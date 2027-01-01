@@ -10,26 +10,31 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use sk1ll_core::ItemId;
 use sk1ll_core::assignment::{HarnessAssignment, ToggleKind};
+use sk1ll_core::collections::{self, Collections};
 use sk1ll_core::sync::{self, PlanOptions};
 use sk1ll_proto::AssignmentUpdate;
 
 use crate::local_api::{
     AssignedItem, AssignmentChangeDetails, AssignmentChangeView, AssignmentComparison, AssignmentHistory,
     AssignmentHistoryQuery, AssignmentOrigin, AssignmentOriginKind, AssignmentPoint, AssignmentRestorePreview,
-    AssignmentToggle, ChangedSince, CompareAssignmentsRequest, DefaultChange, HarnessComparison, ItemRef,
-    ItemToggleChange, NamedAssignment, PlacementView, RenameNamedAssignment, RestoreAssignmentRequest, RestoreTarget,
-    SaveNamedAssignment,
+    AssignmentToggle, ChangedCollection, ChangedSince, CompareAssignmentsRequest, DefaultChange, HarnessComparison,
+    ItemRef, ItemToggleChange, NamedAssignment, PlacementView, RenameNamedAssignment, RestoreAssignmentRequest,
+    RestoreTarget, SaveNamedAssignment,
 };
 use crate::store::AssignmentWrite;
 use crate::store::history::{Change, Log, Past};
 
 const PAGE: usize = 50;
 const MAX_PAGE: usize = 200;
-/// How many items a change names in the list.
+/// How many items, and collections, a change names in the list.
 const NAMED_ITEMS: usize = 3;
 
-/// The repo's items by ID.
-type Names = BTreeMap<ItemId, ItemRef>;
+/// The repo's items by ID, and its collections.
+#[derive(Default)]
+struct Names {
+    items: BTreeMap<ItemId, ItemRef>,
+    collections: Collections,
+}
 
 /// What a restore makes of the Assignment, before it is described.
 struct Restored {
@@ -45,7 +50,7 @@ impl Daemon {
     pub(crate) fn assignment_history(&self, query: &AssignmentHistoryQuery) -> Result<AssignmentHistory> {
         let log = self.store.recorded_changes()?;
         let names = self.item_names();
-        let item = query.item.as_deref().map(|item| item_id(item, &names)).transpose()?;
+        let item = query.item.as_deref().map(|item| subject(item, &names)).transpose()?;
         let limit = query.limit.unwrap_or(PAGE).clamp(1, MAX_PAGE);
         let mut changes = Vec::new();
         let mut more = false;
@@ -63,9 +68,11 @@ impl Daemon {
                     continue;
                 }
             }
-            if let Some(id) = &item {
-                let toggles = comparison.iter().flat_map(|c| &c.harnesses).flat_map(|h| &h.items);
-                if !toggles.into_iter().any(|i| i.item.id == *id) {
+            if let Some(ids) = &item {
+                let harnesses = || comparison.iter().flat_map(|c| &c.harnesses);
+                if !harnesses().flat_map(|h| &h.items).any(|i| ids.contains(&i.item.id))
+                    && !harnesses().flat_map(|h| &h.collections).any(|c| ids.contains(&c.id))
+                {
                     continue;
                 }
             }
@@ -131,7 +138,12 @@ impl Daemon {
         let names = self.item_names();
         let mut restored = restored(&log, req)?;
         for since in &mut restored.changed_since {
-            since.item.item = names.get(&since.item.id).cloned();
+            match since.kind {
+                ToggleKind::Collection => {
+                    since.collection = names.collections.get(&since.item.id).map(|c| c.name.clone());
+                }
+                _ => since.item.item = names.items.get(&since.item.id).cloned(),
+            }
         }
         let Restored { now, result, changed_since, whole, fingerprint } = restored;
         let after = Past { assignment: result.clone(), ..now.clone() };
@@ -196,14 +208,17 @@ impl Daemon {
         Ok(plan(result)?.into_iter().filter(|placement| !before.contains(placement)).collect())
     }
 
-    /// The items of the repo by ID; none if it can't be read, which only
-    /// leaves them unnamed.
+    /// The items of the repo by ID, and its collections; none if they can't
+    /// be read, which leaves them unnamed.
     fn item_names(&self) -> Names {
         let items = Repo::open(self.repo_root()).and_then(|repo| repo.item_ids()).unwrap_or_else(|e| {
             tracing::debug!("the Assignment history names no items: {e}");
             Vec::new()
         });
-        items.into_iter().filter_map(|(item, id)| Some((id?, item))).collect()
+        Names {
+            items: items.into_iter().filter_map(|(item, id)| Some((id?, item))).collect(),
+            collections: Collections::load(self.repo_root()).unwrap_or_default(),
+        }
     }
 
     fn active_harnesses(&self) -> Result<BTreeSet<String>> {
@@ -236,23 +251,29 @@ fn point(log: &Log, point: &AssignmentPoint) -> Result<Past> {
     }
 }
 
-/// The Item ID a query's `item` means.
-fn item_id(item: &str, names: &Names) -> Result<ItemId> {
-    if let Some((id, _)) = names.iter().find(|(_, named)| named.to_string() == item) {
-        return Ok(id.clone());
+/// The IDs a query's `item` means: an item's and those of the collections it
+/// is in now, which may have turned it on or off, or a collection's own.
+fn subject(item: &str, names: &Names) -> Result<BTreeSet<ItemId>> {
+    let unknown = || {
+        Error::BadRequest(format!("no item `{item}`; give `skill:<name>`, `rule:<name>`, `collection:<name>` or an ID"))
+    };
+    if let Some(name) = item.strip_prefix("collection:") {
+        let all = names.collections.iter().map(|c| (&c.id, c.name.as_str(), c.id.clone()));
+        return Ok(BTreeSet::from([collections::find(all, name)?]));
     }
-    let unknown = || Error::BadRequest(format!("no item `{item}`; give `skill:<name>`, `rule:<name>` or an Item ID"));
-    if item.starts_with("skill:") || item.starts_with("rule:") {
-        return Err(unknown());
-    }
-    item.parse().map_err(|_| unknown())
+    let id = match names.items.iter().find(|(_, named)| named.to_string() == item) {
+        Some((id, _)) => id.clone(),
+        None if item.starts_with("skill:") || item.starts_with("rule:") => return Err(unknown()),
+        None => item.parse().map_err(|_| unknown())?,
+    };
+    Ok(names.collections.of(&id).map(|c| c.id.clone()).chain([id.clone()]).collect())
 }
 
 /// What `change` changed, by its entries alone.
 fn compared(log: &Log, change: &Change) -> Option<AssignmentComparison> {
     let (Some(before), Some(after)) = log.sides(change) else { return None };
     let before = log.renamed_to(before, after.named_at);
-    Some(compare(&before, &after, &BTreeSet::new(), &Names::new()))
+    Some(compare(&before, &after, &BTreeSet::new(), &Names::default()))
 }
 
 fn change_view(change: &Change, comparison: Option<&AssignmentComparison>, names: &Names) -> AssignmentChangeView {
@@ -263,9 +284,17 @@ fn change_view(change: &Change, comparison: Option<&AssignmentComparison>, names
             items.push(named(&toggle.item.id, names));
         }
     }
+    let mut collections = Vec::<ChangedCollection>::new();
+    for change in harnesses.iter().flat_map(|h| &h.collections) {
+        if collections.len() < NAMED_ITEMS && !collections.iter().any(|c| c.id == change.id) {
+            let name = names.collections.get(&change.id).map(|c| c.name.clone());
+            collections.push(ChangedCollection { id: change.id.clone(), name });
+        }
+    }
     let values = |h: &HarnessComparison| {
         usize::from(h.new_skills_default.is_some())
             + usize::from(h.new_rules_default.is_some())
+            + h.collections.len()
             + h.items.iter().filter(|i| i.before != i.after).count()
     };
     let new_harnesses = comparison.is_some_and(|c| c.new_harnesses_default.is_some());
@@ -277,13 +306,14 @@ fn change_view(change: &Change, comparison: Option<&AssignmentComparison>, names
         renamed: change.renamed.clone(),
         harnesses: harnesses.iter().map(|h| h.harness.clone()).collect(),
         items,
+        collections,
         values: harnesses.iter().map(values).sum::<usize>() + usize::from(new_harnesses),
         complete: change.previous.is_none() || comparison.is_some(),
     }
 }
 
 fn named(id: &ItemId, names: &Names) -> AssignedItem {
-    AssignedItem { id: id.clone(), item: names.get(id).cloned() }
+    AssignedItem { id: id.clone(), item: names.items.get(id).cloned() }
 }
 
 fn default_change(before: bool, after: bool) -> Option<DefaultChange> {
@@ -292,7 +322,9 @@ fn default_change(before: bool, after: bool) -> Option<DefaultChange> {
 
 /// Compares every Harness either has an entry for, and the `active` ones:
 /// without an entry they follow the default for new Harnesses. An item in
-/// `names` without a toggle in either is listed if a default turns it on or off.
+/// `names` without a toggle in either is listed if a collection or a default
+/// turns it on or off. What a collection holds is not in an Assignment, so
+/// both sides are compared with what it holds now.
 fn compare(before: &Past, after: &Past, active: &BTreeSet<String>, names: &Names) -> AssignmentComparison {
     let (from, to) = (before.revision, after.revision);
     let (before, after) = (&before.assignment, &after.assignment);
@@ -304,14 +336,14 @@ fn compare(before: &Past, after: &Past, active: &BTreeSet<String>, names: &Names
             ids.extend(set.skills.keys().map(|id| (ToggleKind::Skill, id)));
             ids.extend(set.rules.keys().map(|id| (ToggleKind::Rule, id)));
         }
-        ids.extend(names.iter().filter_map(|(id, item)| match item {
+        ids.extend(names.items.iter().filter_map(|(id, item)| match item {
             ItemRef::Skill(_) => Some((ToggleKind::Skill, id)),
             ItemRef::Rule(_) => Some((ToggleKind::Rule, id)),
             _ => None,
         }));
         let on = |set: &HarnessAssignment, kind, id| match kind {
-            ToggleKind::Skill => set.skill_enabled(id),
-            _ => set.rule_enabled(id),
+            ToggleKind::Skill => set.skill_enabled(Some(id), &names.collections),
+            _ => set.rule_enabled(Some(id), &names.collections),
         };
         let items: Vec<_> = ids
             .into_iter()
@@ -333,6 +365,7 @@ fn compare(before: &Past, after: &Past, active: &BTreeSet<String>, names: &Names
             own_after,
             new_skills_default: default_change(b.new_skills_default, a.new_skills_default),
             new_rules_default: default_change(b.new_rules_default, a.new_rules_default),
+            collections: names.collections.changes(b, a),
             items,
         };
         (b != a || own_before != own_after || !comparison.items.is_empty()).then_some(comparison)
@@ -425,6 +458,7 @@ fn undo(
         for (kind, was, made, is) in [
             (ToggleKind::Skill, &was_set.skills, &made_set.skills, &mut set.skills),
             (ToggleKind::Rule, &was_set.rules, &made_set.rules, &mut set.rules),
+            (ToggleKind::Collection, &was_set.collections, &made_set.collections, &mut set.collections),
         ] {
             let ids: BTreeSet<_> = was.keys().chain(made.keys()).collect();
             for id in ids {
@@ -439,6 +473,7 @@ fn undo(
                         harness: name.clone(),
                         kind,
                         item: AssignedItem { id: id.clone(), item: None },
+                        collection: None,
                         before: old,
                         now: current,
                         included,

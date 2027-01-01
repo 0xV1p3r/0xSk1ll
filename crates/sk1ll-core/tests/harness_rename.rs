@@ -33,7 +33,7 @@ fn a_pending_rename_carries_assignment_toggles_and_reports_rules_still_routed_to
     assert_eq!(cfg.harnesses["new"].skills, Some(home.path().join("skills").to_string_lossy().into_owned()));
     assert!(!cfg.harnesses.contains_key("old"));
     let after = Assignment::load(&file).unwrap();
-    assert!(!after.skill_enabled("new", &id) && !after.harness("new").new_rules_default);
+    assert!(!after.skill_enabled("new", Some(&id), &Default::default()) && !after.harness("new").new_rules_default);
     assert!(!after.harnesses.contains_key("old"));
     assert!(RenameIntent::load(&state, &config).unwrap().is_none());
     assert!(repo.read("instructions/routed.md").contains("harnesses: [old]"));

@@ -2,6 +2,7 @@ import { useCallback, useState, type ReactNode } from 'react';
 import { ChevronDown } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { api } from './api';
+import { listed } from './collections';
 import { useResource, type Resource } from './hooks';
 import { Action, ErrorNotice, Loading, When } from './shared';
 import { shortSha, splitItem } from './model';
@@ -13,8 +14,14 @@ const placements: Record<PlacementState, { label: string; tone: 'success' | 'inf
   placed: { label: 'Placed', tone: 'success' }, pending: { label: 'About to be added', tone: 'info' }, pending_removal: { label: 'About to be removed', tone: 'info' },
   conflict: { label: 'Conflict', tone: 'warning' }, not_placed: { label: 'Not placed', tone: 'secondary' }, unknown: { label: 'Unknown', tone: 'outline' },
 };
-function settingReason({ source }: HarnessExplanation['setting'], rule: boolean) {
-  if (source === 'explicit') return 'set for this item';
+function settingReason({ source, collections }: HarnessExplanation['setting'], rule: boolean) {
+  const named = (set: typeof collections) => `the collection${set.length === 1 ? '' : 's'} ${listed(set.map(c => c.name))}`;
+  if (source === 'explicit') return `set for this item${collections.length ? `, which overrules ${named(collections)}` : ''}`;
+  if (source === 'collection') {
+    // Any that is on decides; those that are off have no say then.
+    const deciding = collections.some(c => c.on) ? collections.filter(c => c.on) : collections, others = collections.filter(c => !deciding.includes(c));
+    return `follows ${named(deciding)}${others.length ? ` (${listed(others.map(c => c.name))} ${others.length === 1 ? 'is' : 'are'} off, but one that is on is enough)` : ''}`;
+  }
   if (source === 'harness_default') return `follows this Harness's default for new ${rule ? 'Rules' : 'Skills'}`;
   return 'default for new Harnesses';
 }

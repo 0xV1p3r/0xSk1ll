@@ -14,12 +14,18 @@
 mod contract_activity;
 #[path = "contract/assignment_history.rs"]
 mod contract_assignment_history;
+#[path = "contract/collections.rs"]
+mod contract_collections;
 #[path = "contract/history.rs"]
 mod contract_history;
+#[path = "contract/library.rs"]
+mod contract_library;
 #[path = "contract/portable.rs"]
 mod contract_portable;
 #[path = "contract/recovery.rs"]
 mod contract_recovery;
+#[path = "contract/relations.rs"]
+mod contract_relations;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -39,7 +45,9 @@ use sk1ll_gui::editors::{EditorKind, EditorView, EditorsView};
 use sk1ll_gui::events::ConnectionEvent;
 use sk1ll_gui::service::ServiceInfo;
 use sk1ll_gui::updates::{AvailableUpdate, Progress};
-use sk1ll_proto::{ConflictRef, ImportError, ReportedHarness, ReportedItem, ToggleChange, ToggleKind};
+use sk1ll_proto::{
+    ConflictRef, ImportError, ReportedCollection, ReportedHarness, ReportedItem, ToggleChange, ToggleKind,
+};
 
 /// `value` as JSON, after checking that the JSON reads back as the same value.
 fn sample<T: Serialize + DeserializeOwned>(value: T) -> Value {
@@ -101,6 +109,11 @@ fn report() -> MachineReport {
         drafts: vec![item("skill:release-notes"), item("rule:style")],
         unpushed: vec![item("skill:release-notes")],
         items: vec![ReportedItem { placed_in: None, item: item("skill:deploy"), id: id("01J0DEPLOY") }],
+        collections: Some(vec![ReportedCollection {
+            id: id("01J0RELEASE"),
+            name: "Release work".into(),
+            items: vec![id("01J0DEPLOY")],
+        }]),
         inventory_complete: false,
         inventory_error: Some("could not read ~/.codex/skills".into()),
         conflicts: vec![ConflictRef { item: item("skill:code-review"), harness: "codex".into() }],
@@ -124,6 +137,7 @@ fn assignment() -> Assignment {
         new_rules_default: false,
         skills: BTreeMap::from([(id("01J0DEPLOY"), false)]),
         rules: BTreeMap::from([(id("01J0STYLE"), true)]),
+        collections: BTreeMap::from([(id("01J0RELEASE"), true)]),
     };
     Assignment { harnesses: BTreeMap::from([("claude".into(), claude)]), new_harnesses_default: true }
 }
@@ -197,9 +211,15 @@ fn status_golden() -> Value {
         Event::Assignment { revision: 43 },
         Event::Imports { updates: vec![import_update()] },
         Event::Peers,
+        Event::Library,
     ];
     let _every = |e: &Event| match e {
-        Event::Status | Event::Draft | Event::Assignment { .. } | Event::Imports { .. } | Event::Peers => (),
+        Event::Status
+        | Event::Draft
+        | Event::Assignment { .. }
+        | Event::Imports { .. }
+        | Event::Peers
+        | Event::Library => (),
     };
     use BackupState as B;
     let states = [B::Current, B::Pending, B::Ahead, B::Diverged, B::Unrelated, B::Refused];
@@ -280,9 +300,9 @@ fn status_golden() -> Value {
 fn machines_golden() -> Value {
     use ToggleKind::*;
     let _every = |k: ToggleKind| match k {
-        Skill | Rule | NewSkillsDefault | NewRulesDefault => (),
+        Skill | Rule | Collection | NewSkillsDefault | NewRulesDefault => (),
     };
-    let toggles = [Skill, Rule, NewSkillsDefault, NewRulesDefault].map(|kind| ToggleChange {
+    let toggles = [Skill, Rule, Collection, NewSkillsDefault, NewRulesDefault].map(|kind| ToggleChange {
         harness: "claude".into(),
         kind,
         item_id: kind.has_item().then(|| id("01J0DEPLOY")),
@@ -726,7 +746,10 @@ fn content_golden() -> Value {
         Severity::Error | Severity::Warning => (),
     };
     let _every = |s: SettingSource| match s {
-        SettingSource::Explicit | SettingSource::HarnessDefault | SettingSource::NewHarnessDefault => (),
+        SettingSource::Explicit
+        | SettingSource::Collection
+        | SettingSource::HarnessDefault
+        | SettingSource::NewHarnessDefault => (),
     };
     let _every = |s: PlacementState| match s {
         PlacementState::Placed
@@ -784,21 +807,25 @@ fn content_golden() -> Value {
             harnesses: vec![
                 HarnessExplanation {
                     harness: "claude".into(),
-                    setting: Setting { source: SettingSource::Explicit, enabled: true },
+                    setting: Setting {
+                        source: SettingSource::Explicit,
+                        enabled: true,
+                        collections: vec![CollectionSetting { id: id("01J0RELEASE"), name: "Release work".into(), on: false }],
+                    },
                     not_applicable: None,
                     placement: Placement { state: PlacementState::Conflict, dest: Some("/home/dev/.claude/skills/notes".into()), mode: Some(LinkMode::Copy) },
                     issues: vec![Issue { message: "edited by hand in the harness".into(), action: Some("Adopt it.".into()), command: Some("sk1ll adopt claude notes".into()) }],
                 },
                 HarnessExplanation {
                     harness: "codex".into(),
-                    setting: Setting { source: SettingSource::NewHarnessDefault, enabled: false },
+                    setting: Setting { source: SettingSource::NewHarnessDefault, enabled: false, collections: vec![] },
                     not_applicable: Some("codex has no skills directory".into()),
                     placement: Placement { state: PlacementState::Unknown, dest: None, mode: None },
                     issues: vec![Issue { message: "could not read the Harness".into(), action: None, command: None }],
                 },
             ],
         }),
-        "setting_source": by_name([SettingSource::Explicit, SettingSource::HarnessDefault, SettingSource::NewHarnessDefault]),
+        "setting_source": by_name([SettingSource::Explicit, SettingSource::Collection, SettingSource::HarnessDefault, SettingSource::NewHarnessDefault]),
         "placement_state": by_name([PlacementState::Placed, PlacementState::Pending, PlacementState::PendingRemoval, PlacementState::Conflict, PlacementState::NotPlaced, PlacementState::Unknown]),
     })
 }
@@ -911,8 +938,11 @@ fn every_api_type_the_gui_consumes_matches_its_golden_json_and_round_trips() {
         ("history", contract_history::golden()),
         ("activity", contract_activity::golden()),
         ("assignment_history", contract_assignment_history::golden()),
+        ("library", contract_library::golden()),
         ("portable", contract_portable::golden()),
         ("recovery", contract_recovery::golden()),
+        ("collections", contract_collections::golden()),
+        ("relations", contract_relations::golden()),
     ];
     let mut drifted = vec![];
     for (name, golden) in goldens {

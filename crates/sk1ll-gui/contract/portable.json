@@ -199,6 +199,14 @@
       "changed": true,
       "harnesses": [
         {
+          "collections": [
+            {
+              "after": true,
+              "before": null,
+              "id": "01J0RELEASE",
+              "name": "Release work"
+            }
+          ],
           "harness": "claude",
           "new_rules_default": null,
           "new_skills_default": {
@@ -224,6 +232,11 @@
           "id": "01J0OTHER",
           "kind": "rule",
           "name": null
+        },
+        {
+          "id": "01J0ELSEWHERE",
+          "kind": "collection",
+          "name": "Elsewhere"
         }
       ],
       "new_harnesses_default": {
@@ -234,6 +247,7 @@
     "contents": {
       "assignment": true,
       "harnesses": true,
+      "library": true,
       "notifications": true
     },
     "fingerprint": "sha256:12",
@@ -279,6 +293,28 @@
     "kept": [
       "agents"
     ],
+    "library": {
+      "favorites": [
+        {
+          "id": "01J0DEPLOY",
+          "item": "skill:deploy",
+          "name": "deploy"
+        }
+      ],
+      "pins": [
+        {
+          "id": "01J0GONE",
+          "item": null,
+          "name": null
+        }
+      ],
+      "replaced": [
+        "Docs"
+      ],
+      "searches": [
+        "Drafts"
+      ]
+    },
     "not_detected": [
       "codex"
     ],
@@ -340,6 +376,7 @@
       "parts": {
         "assignment": true,
         "harnesses": true,
+        "library": true,
         "notifications": false
       }
     },
@@ -355,6 +392,7 @@
       "parts": {
         "assignment": true,
         "harnesses": true,
+        "library": true,
         "notifications": false
       }
     }

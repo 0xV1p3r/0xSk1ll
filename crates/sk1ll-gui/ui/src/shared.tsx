@@ -17,7 +17,7 @@ import { toast } from './toast';
 import { errorMessage } from './api';
 import { useMutation } from './hooks';
 import { matrixCheckbox } from './assignments';
-import { ago, statusHints, statusLabels, statusTone, time } from './model';
+import { ago, statusHints, statusLabels, statusTone, time, type DecidedBy } from './model';
 import { scanDiff } from './textDiff';
 import type { MachineStatus } from './types';
 import { forApp } from './wording';
@@ -27,13 +27,13 @@ const changeLabels = { added: 'Added', modified: 'Modified', deleted: 'Deleted' 
 export function ChangeBadge({ change }: { change: keyof typeof changeTone }) {
   return <Badge variant={changeTone[change]}>{changeLabels[change]}</Badge>;
 }
-const kindLabels: Record<string, string> = { rule: 'Rule', manifest: 'Manifest', other: 'File' };
+const kindLabels: Record<string, string> = { rule: 'Rule', collection: 'Collection', manifest: 'Manifest', other: 'File' };
 export function KindBadge({ kind }: { kind: string }) {
   return <Badge variant="secondary" className="font-sans">{kindLabels[kind] ?? 'Skill'}</Badge>;
 }
 // Inert copy of an Assignment checkbox, for legends.
-export function CheckboxSwatch({ explicit, enabled }: { explicit: boolean; enabled: boolean }) {
-  return <span inert aria-hidden className="inline-flex"><Checkbox tabIndex={-1} className={matrixCheckbox(explicit, enabled)} checked={enabled} /></span>;
+export function CheckboxSwatch({ by, enabled }: { by: DecidedBy; enabled: boolean }) {
+  return <span inert aria-hidden className="inline-flex"><Checkbox tabIndex={-1} className={matrixCheckbox(by, enabled)} checked={enabled} /></span>;
 }
 type DiffRow = { kind: 'file' | 'hunk' | 'add' | 'delete' | 'context' | 'note'; text: string; old?: number; new?: number };
 type DiffFile = { name: string; git: boolean; from?: string; mode?: string; state?: 'new' | 'deleted'; binary?: boolean; rows: DiffRow[] };

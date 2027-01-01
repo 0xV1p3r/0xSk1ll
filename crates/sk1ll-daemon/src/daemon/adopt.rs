@@ -196,7 +196,8 @@ impl Daemon {
         }
         let harnesses = MachineConfig::load(&self.cfg.machine_config)?.harnesses();
         let snapshot = self.applied();
-        adoption.locations.retain(|l| snapshot.assignment.skill_enabled(&l.harness, &id));
+        let collections = sk1ll_core::Collections::for_assignment(self.repo_root(), &snapshot.assignment)?;
+        adoption.locations.retain(|l| snapshot.assignment.skill_enabled(&l.harness, Some(&id), &collections));
         sync::unmanaged::complete(&repo, &harnesses, &adoption)?;
         self.reconcile(eng)?;
         self.event(Event::Draft);

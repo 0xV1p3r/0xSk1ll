@@ -96,6 +96,10 @@ how words match.
 and returns the item's tags as saved, `{"item": "skill:pdf", "tags": ["docs"]}`.
 It edits `tags.toml` in the Draft.
 
+`POST /items/tags/bulk` takes `{"items": ["skill:pdf", "rule:style"], "add":
+["docs"], "remove": []}`, makes the same change to each item in one write, and
+returns each item's tags. If it can't change one of them, it changes none.
+
 `GET /lint` returns `{"findings": [...], "checked": 12}`. A finding has `code`,
 `severity` (`error` or `warning`), `uncertain`, `item` (null for the repo
 itself), a repo-relative `path`, `line`, `message` and `action`.
@@ -104,6 +108,51 @@ itself), a repo-relative `path`, `line`, `message` and `action`.
 `harness` is optional. Each entry of `harnesses` has the `setting` and its source, `not_applicable`, the
 `placement` and `issues`, each with a `message` and an optional `action` and
 `command`.
+
+## Collections
+
+`GET /collections` returns `{"collections": [...], "problem": null}`. A
+collection has `id`, `name`, `description` and `items`, each with an `id` and
+an `item`, which is null if no item has that Item ID now. If
+`collections.toml` can't be read, the list is empty and `problem` says why.
+
+`POST /collections` takes `name` and optional `description` and `items`
+(`skill:<name>` or `rule:<name>`). `POST /collections/edit` takes the `id` and
+what changes: `name`, `description` (empty removes it), `add`, `remove`, and
+`remove_ids` for members no item has any more. Both return the collection.
+`POST /collections/delete` takes `{"id": "..."}` and returns 204. All three
+change `collections.toml` in the Draft, then sync. A name another collection
+has, in any case, is refused.
+
+Where a collection is on is in the [Assignment](#assignment-writes).
+
+## Relations and impact
+
+`GET /relations` returns every item in brief, `{"items": [...], "cycles": [...], "problem": null}`.
+An item has `requires`, `missing` (those the repo lacks), `unmet_in` (Harnesses
+it is on in without something it requires) and `suggestions`, the number of
+references nobody confirmed. `problem` says why `relations.toml` or
+`collections.toml` can't be read.
+
+`GET /relations/item?item=skill:pdf` returns one item's `outgoing` and
+`incoming` links, its `collections` and `cycles`, what it lacks in each of
+`harnesses`, and what its `deletion` would affect. A link's `kind` is
+`requires`, `recommends` or `refers`. `evidence` has the `path`, `line` and
+shortened `text` that name the other item.
+
+`POST /relations/edit` takes
+`{"item": "skill:pdf", "set": [{"target": "skill:ocr", "kind": "requires"}], "remove": []}`
+and returns the item's relations. It edits `relations.toml` in the Draft.
+
+`POST /impact` takes a planned change, such as
+`{"do": "delete_item", "item": "skill:pdf"}`, and changes nothing. It returns
+the items the change turns `on` and `off` in each Harness, the requirements
+that are met now and would be `unmet`, and for a deletion the items it is
+`required_by`.
+
+`POST /imports/related` takes the `source`, `git_ref` and `commit` of a resolved
+link and the `paths` of skills in it. It returns the skills those mention, read
+from what was fetched. It imports nothing.
 
 ## Tree and text
 
@@ -244,12 +293,17 @@ undo a rename.
 toggle takes `harness`, `kind`, `item_id`, `enabled` and the optional display
 `name`. A null `enabled` clears the explicit toggle. A default change takes
 `kind: "new_skills_default"` or `"new_rules_default"` and a boolean `enabled`.
+A collection is set with `kind: "collection"` and its ID in `item_id`; a null
+`enabled` makes it decide nothing there. To turn one on for every item in it,
+clear the items' own toggles in the same write.
 `replace` maps Harness names to whole Assignments that take the place of theirs
 before `changes`. Unknown Item IDs are accepted and inert. A stale `expected`
 returns 409 and changes nothing.
 
 `PUT /peers/{id}/assignment` sends the same body to a linked Machine, and there
-`expected` is required. It returns 400 if that Machine doesn't allow it, 409 if
+`expected` is required. It returns 400 if that Machine doesn't allow it, or if
+the body sets a collection and that Machine reports none (`report.collections`
+is missing), 409 if
 its Assignment moved on, and 503 if it isn't connected, or if the connection
 dropped before it answered. In that last case the error says the change may or
 may not have been made. Nothing is queued or sent again.
@@ -262,7 +316,7 @@ When an item is replaced with a different ID under the same name, `GET /items`
 returns separate Baseline and Draft rows.
 
 `POST /assignment/harness/{harness}` takes `{"enabled":false}` and sets both
-defaults and every explicit toggle for that Harness. It returns the
+defaults, every explicit toggle and every collection setting for that Harness. It returns the
 Assignment update, including any local placement errors.
 
 ## Sync and instruction previews

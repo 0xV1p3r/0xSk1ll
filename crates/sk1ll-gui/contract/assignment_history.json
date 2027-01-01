@@ -2,6 +2,12 @@
   "details": {
     "change": {
       "at": 1700000000,
+      "collections": [
+        {
+          "id": "01J0RELEASE",
+          "name": "Release work"
+        }
+      ],
       "complete": true,
       "harnesses": [
         "claude"
@@ -25,12 +31,20 @@
         "to": "claude_2"
       },
       "revision": 43,
-      "values": 2
+      "values": 3
     },
     "comparison": {
       "from": 42,
       "harnesses": [
         {
+          "collections": [
+            {
+              "after": true,
+              "before": null,
+              "id": "01J0RELEASE",
+              "name": "Release work"
+            }
+          ],
           "harness": "claude",
           "here": true,
           "items": [
@@ -70,6 +84,12 @@
     "changes": [
       {
         "at": 1700000000,
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "name": "Release work"
+          }
+        ],
         "complete": true,
         "harnesses": [
           "claude"
@@ -93,10 +113,16 @@
           "to": "claude_2"
         },
         "revision": 43,
-        "values": 2
+        "values": 3
       },
       {
         "at": 1700000000,
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "name": "Release work"
+          }
+        ],
         "complete": true,
         "harnesses": [
           "claude"
@@ -115,7 +141,7 @@
         "previous": null,
         "renamed": null,
         "revision": 43,
-        "values": 2
+        "values": 3
       }
     ],
     "more": true,
@@ -173,6 +199,7 @@
     "changed_since": [
       {
         "before": null,
+        "collection": "Release work",
         "harness": "claude",
         "id": "01J0DEPLOY",
         "included": false,
@@ -185,6 +212,14 @@
       "from": 42,
       "harnesses": [
         {
+          "collections": [
+            {
+              "after": true,
+              "before": null,
+              "id": "01J0RELEASE",
+              "name": "Release work"
+            }
+          ],
           "harness": "claude",
           "here": true,
           "items": [

@@ -1,5 +1,6 @@
 //! Commands use the Daemon's response types and never retry writes.
 use serde::{Deserialize, Serialize};
+use sk1ll_core::ItemId;
 use sk1ll_daemon::client::{Client, ClientError};
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::*;
@@ -76,6 +77,16 @@ command!(search_skills(query: SearchQuery) => SearchSkills(&query, &()));
 command!(lint() => Lint((), &()));
 command!(explain(query: ExplainQuery) => Explain(&query, &()));
 command!(edit_tags(request: EditTags) => EditTags((), &request));
+command!(edit_tags_of_many(request: EditTagsOfMany) => EditTagsOfMany((), &request));
+command!(collections() => Collections((), &()));
+command!(create_collection(request: CreateCollection) => CreateCollection((), &request));
+command!(edit_collection(request: EditCollection) => EditCollection((), &request));
+command!(delete_collection(id: ItemId) => DeleteCollection((), &DeleteCollection { id }));
+command!(relations() => Relations((), &()));
+command!(item_relations(item: String) => ItemRelations(&RelationsQuery { item }, &()));
+command!(edit_relations(request: EditRelations) => EditRelations((), &request));
+command!(impact(change: PlannedChange) => Impact((), &change));
+command!(related_imports(request: RelatedImportsRequest) => RelatedImports((), &request));
 command!(write_skill_file(request: WriteFileRequest) => WriteSkillFile((), &request));
 command!(adopt_unmanaged(target: ConflictTarget) => AdoptUnmanaged((), &target));
 command!(fork(name: String) => Fork((), &ImportName { name }));
@@ -155,6 +166,10 @@ command!(deleted_items() => DeletedItems((), &()));
 command!(compare_revisions(query: CompareQuery) => CompareRevisions(&query, &()));
 command!(preview_restore_revision(revision: RestoreRevision) => PreviewRestoreRevision(&revision, &()));
 command!(restore_revision(request: RestoreRevisionRequest) => RestoreRevision((), &request));
+command!(library() => Library((), &()));
+command!(edit_library(request: sk1ll_daemon::local_api::EditLibrary) => EditLibrary((), &request));
+command!(save_search(request: sk1ll_daemon::local_api::SaveSearch) => SaveSearch((), &request));
+command!(delete_search(name: String) => DeleteSearch((), &sk1ll_daemon::local_api::DeleteSearch { name }));
 command!(activity(query: sk1ll_daemon::local_api::ActivityQuery) => Activity(&query, &()));
 command!(
     assignment_history(query: sk1ll_daemon::local_api::AssignmentHistoryQuery) =>

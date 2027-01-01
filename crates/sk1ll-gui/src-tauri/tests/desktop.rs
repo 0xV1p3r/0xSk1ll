@@ -162,6 +162,10 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
     let delete = json!({"kind":"rule","name":"style"});
     let rename = json!({"kind":"skill","name":"pdf","to":"docs"});
     let target = json!({"harness":"claude","name":"pdf","kind":"skill"});
+    let collection = json!({"id":"c1","name":"Docs","description":null,"items":[{"id":"one","item":"skill:pdf"}]});
+    let create_collection = json!({"name":"Docs","description":null,"items":["skill:pdf"]});
+    let edit_collection =
+        json!({"id":"c1","name":"Writing","description":null,"add":[],"remove":["skill:pdf"],"remove_ids":["gone"]});
 
     // Each row: registered Tauri name, IPC arguments, the one daemon request it makes, the
     // request body, and the daemon's reply. `connection_info` answers without a request.
@@ -226,6 +230,22 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
             {"item":"skill:pdf","id":"one","harnesses":[]}],
         ["edit_tags", {"request":{"item":"skill:pdf","add":["docs"],"remove":[]}}, "POST /items/tags",
             {"item":"skill:pdf","add":["docs"],"remove":[]}, 200, {"item":"skill:pdf","tags":["docs"]}],
+        ["edit_tags_of_many", {"request":{"items":["skill:pdf"],"add":["docs"],"remove":[]}}, "POST /items/tags/bulk",
+            {"items":["skill:pdf"],"add":["docs"],"remove":[]}, 200, [{"item":"skill:pdf","tags":["docs"]}]],
+        ["collections", {}, "GET /collections", null, 200, {"collections":[collection],"problem":null}],
+        ["create_collection", {"request":create_collection}, "POST /collections", create_collection, 200, collection],
+        ["edit_collection", {"request":edit_collection}, "POST /collections/edit", edit_collection, 409,
+            {"error":"collections.toml changed while it was edited; try again"}],
+        ["delete_collection", {"id":"c1"}, "POST /collections/delete", {"id":"c1"}, 204, null],
+        ["relations", {}, "GET /relations", null, 200, {"items":[],"cycles":[],"problem":null}],
+        ["item_relations", {"item":"skill:pdf"}, "GET /relations/item?item=skill%3Apdf", null, 409, {"error":"a pull is pending"}],
+        ["edit_relations", {"request":{"item":"skill:pdf","set":[],"remove":["skill:web"]}}, "POST /relations/edit",
+            {"item":"skill:pdf","set":[],"remove":["skill:web"]}, 409, {"error":"a pull is pending"}],
+        ["impact", {"change":{"do":"delete_item","item":"skill:pdf"}}, "POST /impact",
+            {"do":"delete_item","item":"skill:pdf"}, 200, {"harnesses":[],"required_by":[],"problem":null}],
+        ["related_imports", {"request":{"source":"github:o/r","git_ref":"HEAD","commit":"abcdef","paths":["pdf"]}},
+            "POST /imports/related", {"source":"github:o/r","git_ref":"HEAD","commit":"abcdef","paths":["pdf"]}, 200,
+            {"related":[]}],
         ["adopt_unmanaged", {"target":target}, "POST /skills/adopt", target, 204, null],
         ["fork", {"name":"pdf"}, "POST /imports/fork", {"name":"pdf"}, 409, {"error":"Skill changed"}],
         ["create_item", {"request":create}, "POST /items/create", create, 204, null],

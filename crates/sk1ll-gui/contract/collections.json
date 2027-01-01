@@ -1,0 +1,55 @@
+{
+  "collections_view": {
+    "collections": [
+      {
+        "description": "What a release needs",
+        "id": "01J0RELEASE",
+        "items": [
+          {
+            "id": "01J0DEPLOY",
+            "item": "skill:deploy"
+          },
+          {
+            "id": "01J0GONE",
+            "item": null
+          }
+        ],
+        "name": "Release work"
+      }
+    ],
+    "problem": "collections.toml does not parse"
+  },
+  "create_collection": {
+    "description": "What a release needs",
+    "items": [
+      "skill:deploy"
+    ],
+    "name": "Release work"
+  },
+  "edit_collection": {
+    "add": [
+      "rule:style"
+    ],
+    "description": "",
+    "id": "01J0RELEASE",
+    "name": "Releases",
+    "remove": [
+      "skill:deploy"
+    ],
+    "remove_ids": [
+      "01J0GONE"
+    ]
+  },
+  "edit_tags_of_many": {
+    "add": [
+      "release"
+    ],
+    "items": [
+      "skill:deploy",
+      "rule:style"
+    ],
+    "remove": [
+      "old"
+    ]
+  }
+}

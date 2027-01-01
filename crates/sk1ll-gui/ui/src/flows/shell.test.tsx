@@ -42,7 +42,7 @@ it('opens the screen named in the address, the Library otherwise, and moves focu
   draft.view.unmount();
   const { user } = launch('linked', { hash: '#/unknown' });
   await heading('Library');
-  expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual(['Library', 'Draft', 'Conflicts', 'Imports', 'Assignment', 'Machines', 'Activity', 'Settings']);
+  expect(nav().getAllByRole('button').map(button => button.textContent)).toEqual(['Library', 'Draft', 'Conflicts', 'Imports', 'Collections', 'Assignment', 'Machines', 'Activity', 'Settings']);
   expect(await nav().findByLabelText('1 linked Machine to look at')).toBeTruthy();
   await user.click(nav().getByRole('button', { name: 'Machines' }));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('heading', { name: 'Machines', level: 1 })));

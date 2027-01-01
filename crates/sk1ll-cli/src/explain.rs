@@ -61,11 +61,30 @@ fn print_explanation(e: &Explanation) {
 fn setting(setting: &Setting) -> String {
     let state = if setting.enabled { "on" } else { "off" };
     let why = match setting.source {
-        SettingSource::Explicit => "set for this item",
-        SettingSource::HarnessDefault => "the harness's default for new items",
-        SettingSource::NewHarnessDefault => "the default for a harness without an Assignment",
+        SettingSource::Explicit if setting.collections.is_empty() => "set for this item".into(),
+        SettingSource::Explicit => {
+            format!("set for this item, which wins over its collections ({})", collections(setting, None))
+        }
+        // One that is on decides; the others only count if none is.
+        SettingSource::Collection => {
+            let deciding = collections(setting, Some(setting.enabled));
+            let others = collections(setting, Some(!setting.enabled));
+            let wins = if others.is_empty() { String::new() } else { format!(", and on wins over off ({others})") };
+            format!("by its collection {deciding}{wins}; nothing is set for the item itself")
+        }
+        SettingSource::HarnessDefault => "the harness's default for new items".into(),
+        SettingSource::NewHarnessDefault => "the default for a harness without an Assignment".into(),
     };
-    format!("{state}: {why}")
+    terminal_text(&format!("{state}: {why}")).into_owned()
+}
+
+/// The item's collections that are set in the harness, or those that are `on`.
+fn collections(setting: &Setting, on: Option<bool>) -> String {
+    let named = setting.collections.iter().filter(|c| on.is_none_or(|on| c.on == on)).map(|c| match on {
+        Some(_) => format!("`{}`", c.name),
+        None => format!("`{}` {}", c.name, if c.on { "on" } else { "off" }),
+    });
+    named.collect::<Vec<_>>().join(", ")
 }
 
 fn placement(h: &HarnessExplanation) -> String {

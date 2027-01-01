@@ -1,0 +1,153 @@
+{
+  "changed_source": {
+    "commit": {
+      "at": 1760000000,
+      "id": "01J0DEPLOY",
+      "item": "skill:deploy",
+      "source": "commit"
+    },
+    "draft": {
+      "at": 1760000000,
+      "id": "01J0DEPLOY",
+      "item": "skill:deploy",
+      "source": "draft"
+    },
+    "unknown": {
+      "at": null,
+      "id": "01J0DEPLOY",
+      "item": "skill:deploy",
+      "source": "unknown"
+    }
+  },
+  "edit": [
+    {
+      "favorite": [
+        "01J0DEPLOY"
+      ],
+      "move_pin": {
+        "before": "01J0GONE",
+        "id": "01J0DEPLOY"
+      },
+      "pin": [
+        "01J0DEPLOY"
+      ],
+      "unfavorite": [
+        "01J0STYLE"
+      ],
+      "unpin": [
+        "01J0STYLE"
+      ]
+    },
+    {
+      "favorite": [],
+      "move_pin": {
+        "before": null,
+        "id": "01J0DEPLOY"
+      },
+      "pin": [],
+      "unfavorite": [],
+      "unpin": []
+    }
+  ],
+  "marks": {
+    "favorites": [
+      "01J0DEPLOY"
+    ],
+    "pins": [
+      "01J0DEPLOY",
+      "01J0GONE"
+    ],
+    "problem": "library.json can't be read",
+    "searches": [
+      {
+        "filters": {
+          "broken": true,
+          "changed_days": 7,
+          "collection": "01J0RELEASE",
+          "favorite": true,
+          "findings": true,
+          "harness": "claude",
+          "pinned": true,
+          "placement": "unplaced",
+          "tag": "docs",
+          "type": "import"
+        },
+        "name": "Broken imports",
+        "search": "pdf"
+      },
+      {
+        "filters": {},
+        "name": "All",
+        "search": ""
+      }
+    ]
+  },
+  "placement": {
+    "placed": "placed",
+    "unassigned": "unassigned",
+    "unknown": "unknown",
+    "unplaced": "unplaced"
+  },
+  "save_search": {
+    "replace": true,
+    "search": {
+      "filters": {
+        "broken": true,
+        "changed_days": 7,
+        "collection": "01J0RELEASE",
+        "favorite": true,
+        "findings": true,
+        "harness": "claude",
+        "pinned": true,
+        "placement": "unplaced",
+        "tag": "docs",
+        "type": "import"
+      },
+      "name": "Broken imports",
+      "search": "pdf"
+    }
+  },
+  "view": {
+    "changed": [
+      {
+        "at": null,
+        "id": null,
+        "item": "skill:deploy",
+        "source": "unknown"
+      }
+    ],
+    "changed_problem": "git log failed",
+    "favorites": [
+      "01J0DEPLOY"
+    ],
+    "pins": [
+      "01J0DEPLOY",
+      "01J0GONE"
+    ],
+    "problem": "library.json can't be read",
+    "searches": [
+      {
+        "filters": {
+          "broken": true,
+          "changed_days": 7,
+          "collection": "01J0RELEASE",
+          "favorite": true,
+          "findings": true,
+          "harness": "claude",
+          "pinned": true,
+          "placement": "unplaced",
+          "tag": "docs",
+          "type": "import"
+        },
+        "name": "Broken imports",
+        "search": "pdf"
+      },
+      {
+        "filters": {},
+        "name": "All",
+        "search": ""
+      }
+    ],
+    "sync_error": "sync: codex is locked"
+  }
+}

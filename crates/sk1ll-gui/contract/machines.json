@@ -6,6 +6,9 @@
   "assignment_snapshot": {
     "harnesses": {
       "claude": {
+        "collections": {
+          "01J0RELEASE": true
+        },
         "new_rules_default": false,
         "new_skills_default": true,
         "rules": {
@@ -99,6 +102,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -142,6 +148,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -187,6 +202,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -230,6 +248,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -275,6 +302,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -318,6 +348,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -363,6 +402,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -406,6 +448,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -451,6 +502,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -494,6 +548,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -567,6 +630,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -610,6 +676,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -655,6 +730,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -698,6 +776,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -743,6 +830,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -786,6 +876,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -831,6 +930,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -874,6 +976,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -919,6 +1030,9 @@
       "assignment": {
         "harnesses": {
           "claude": {
+            "collections": {
+              "01J0RELEASE": true
+            },
             "new_rules_default": false,
             "new_skills_default": true,
             "rules": {
@@ -962,6 +1076,15 @@
         "blocked": true,
         "clashes": [
           "skill:deploy"
+        ],
+        "collections": [
+          {
+            "id": "01J0RELEASE",
+            "items": [
+              "01J0DEPLOY"
+            ],
+            "name": "Release work"
+          }
         ],
         "conflicts": [
           {
@@ -1014,6 +1137,9 @@
         "assignment": {
           "harnesses": {
             "claude": {
+              "collections": {
+                "01J0RELEASE": true
+              },
               "new_rules_default": false,
               "new_skills_default": true,
               "rules": {
@@ -1057,6 +1183,15 @@
           "blocked": true,
           "clashes": [
             "skill:deploy"
+          ],
+          "collections": [
+            {
+              "id": "01J0RELEASE",
+              "items": [
+                "01J0DEPLOY"
+              ],
+              "name": "Release work"
+            }
           ],
           "conflicts": [
             {
@@ -1188,6 +1323,13 @@
     }
   },
   "toggle_kind": {
+    "collection": {
+      "enabled": false,
+      "harness": "claude",
+      "item_id": "01J0DEPLOY",
+      "kind": "collection",
+      "name": "deploy"
+    },
     "new_rules_default": {
       "enabled": false,
       "harness": "claude",

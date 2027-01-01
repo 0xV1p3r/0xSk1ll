@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, errorMessage, errorStatus } from './api';
-import { applyToggle, own, plural } from './model';
+import { applyToggle, own, plural, type DecidedBy } from './model';
 import { here } from './machines';
 import { cn } from '@/lib/utils';
 import { closeToast, toast } from './toast';
 import type { Assignment, AssignmentUpdate, CachedAssignmentSnapshot, Expected, HarnessAssignment, ToggleChange } from './types';
 
-// Explicit: solid box with a pinned corner dot. Inherited: hollow dashed outline with a ghost tick. Shape alone tells them apart.
-export const matrixCheckbox = (explicit: boolean, enabled: boolean) => cn('size-[22px] rounded-[6px]', explicit
+// Set here: solid box with a pinned corner dot. By a collection: one of a stack, with a second edge behind it. By default: hollow dashed
+// outline with a ghost tick. Shape alone tells them apart.
+export const matrixCheckbox = (by: DecidedBy, enabled: boolean) => cn('size-[22px] rounded-[6px]', by === 'toggle'
   ? 'before:absolute before:-top-[3px] before:-right-[3px] before:size-2 before:rounded-full before:bg-foreground before:ring-2 before:ring-card'
-  : 'border-[1.5px] border-dashed bg-transparent data-checked:bg-transparent', !explicit && (enabled
+  : by === 'collection' ? cn('border-[1.5px] data-checked:bg-brand-soft', enabled
+    ? 'shadow-[2px_2px_0_0_var(--color-card),3.5px_3.5px_0_0_var(--color-primary)] data-checked:text-brand-ink'
+    : 'shadow-[2px_2px_0_0_var(--color-card),3.5px_3.5px_0_0_var(--color-control-border)]')
+  : 'border-[1.5px] border-dashed bg-transparent data-checked:bg-transparent', by === 'default' && (enabled
   ? 'border-primary/70 data-checked:border-primary/70 data-checked:text-brand-ink dark:border-primary/60 dark:data-checked:border-primary/60'
   : 'border-control-border'));
 
@@ -21,9 +25,12 @@ export type Edit = { replace?: Record<string, HarnessAssignment>; changes: Toggl
 // Names a failed write by its one change, or by how many it had.
 function failureTitle(machine: string, { changes, replace }: Edit) {
   if (replace) return `Couldn't change the Assignment of ${machine} / ${Object.keys(replace).join(', ')}`;
-  if (changes.length !== 1) return `Couldn't make ${plural(changes.length, 'change')} on ${machine}`;
-  const [{ kind, name, item_id, harness, enabled }] = changes;
-  const what = kind === 'skill' || kind === 'rule' ? name ?? item_id : defaultName(kind), where = `in ${machine} / ${harness}`;
+  // A collection goes with the toggles of its members that were cleared for it.
+  const set = changes.filter(change => change.kind === 'collection');
+  if (changes.length !== 1 && set.length !== 1) return `Couldn't make ${plural(changes.length, 'change')} on ${machine}`;
+  const { kind, name, item_id, harness, enabled } = set[0] ?? changes[0];
+  const what = kind === 'new_skills_default' || kind === 'new_rules_default' ? defaultName(kind) : name ?? item_id, where = `in ${machine} / ${harness}`;
+  if (enabled === null && kind === 'collection') return `Couldn't clear ${what} ${where}`;
   return enabled === null ? `Couldn't use the default for ${what} ${where}` : `Couldn't turn ${enabled ? 'on' : 'off'} ${what} ${where}`;
 }
 /** The Assignment was saved, but the Daemon could not place some of it. */
@@ -38,6 +45,26 @@ export function toastUndo(machines: string[], options: { title: string; descript
   over.forEach(old => closeToast(old.id));
   undoable = undoable.filter(old => !old.machines.every(machine => machines.includes(machine)));
   undoable.push({ machines, id: toast({ id, title: options.title, description: options.description, action: { label: 'Undo', run: options.undo } }) });
+}
+
+/** A write a Machine accepted, and the one that takes it back. */
+export type Accepted = { machine: string; name: string; changes: number; previous: Edit; snapshot: CachedAssignmentSnapshot };
+type WriteTo = (machine: string, edit: Edit, options: WriteOptions) => Promise<CachedAssignmentSnapshot | null>;
+/** Puts back what `accepted` replaced, from any screen. Each Machine whose Assignment changed since refuses it. */
+export async function undoWrites(write: WriteTo, accepted: Accepted[], title: (changes: number) => string) {
+  const results = await Promise.all(accepted.map(async result => {
+    let conflict = false;
+    const restored = !!await write(result.machine, result.previous, { expected: { revision: result.snapshot.revision }, when: 'idle', onConflict: () => { conflict = true; } });
+    return { ...result, restored, conflict };
+  }));
+  const kept = results.filter(result => result.conflict), restored = results.filter(result => result.restored);
+  if (kept.length === results.length) { toast({ title: 'Undo is no longer available', description: 'Something else changed the Assignment since.' }); return; }
+  // Every failed write has already said so.
+  if (!restored.length) return;
+  const failed = restored.length + kept.length < results.length;
+  toast({ title: title(restored.reduce((sum, result) => sum + result.changes, 0)), tone: !failed && !kept.length ? 'default' : 'destructive',
+    description: [failed && 'Some changes could not be undone.',
+      kept.length > 0 && `${kept.map(result => result.name).join(', ')} changed since, so nothing was undone there.`].filter(Boolean).join(' ') || undefined });
 }
 
 type Write = Edit & { onConflict?: () => void; settle: (accepted: CachedAssignmentSnapshot | null) => void };

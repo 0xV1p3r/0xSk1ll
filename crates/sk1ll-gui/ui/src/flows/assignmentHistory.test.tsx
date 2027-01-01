@@ -128,7 +128,7 @@ it('saves, compares, renames, restores and deletes snapshots', async () => {
 it('follows changes made elsewhere, pages, and shows what it cannot read', async () => {
   const { user, history, daemon } = await open('empty');
   expect(await history.findByText('The Assignment as it was then')).toBeTruthy();
-  const change = (revision: number) => ({ revision, previous: revision - 1, at: 1_700_000_000, origin: null, renamed: null, harnesses: ['claude'], items: [], values: 1, complete: revision !== 200 });
+  const change = (revision: number) => ({ revision, previous: revision - 1, at: 1_700_000_000, origin: null, renamed: null, harnesses: ['claude'], items: [], collections: [], values: 1, complete: revision !== 200 });
   daemon.override('assignment_history', ({ query }) => {
     const { before = 201, limit } = query as { before?: number; limit: number };
     return { changes: Array.from({ length: limit }, (_, i) => change(before - 1 - i)), more: true, revision: 200, problem: 'some of the Assignment history could not be read (1 in all)' };

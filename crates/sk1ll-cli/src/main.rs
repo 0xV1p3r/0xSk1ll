@@ -18,8 +18,9 @@ use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AddImportRequest, ChangeKind, CloneRequest, CommitRequest, ConflictKind, ConflictTarget, ConflictView,
     ContentEntry, ContentType, CreateItemRequest, DeleteItemRequest, Fresh, ImportChangesQuery, ImportName,
-    ImportsUpdated, ItemQuery, PlacementView, PullKeepRequest, PullResult, RemoveImportRequest, RenameItemRequest,
-    ResolveImportRequest, RestoreRequest, ReviewedDraftItem, SyncPreviewQuery, SyncRequest, UpdateImportsRequest,
+    ImportsUpdated, ItemQuery, PlacementView, PlannedChange, PullKeepRequest, PullResult, RelationKind,
+    RemoveImportRequest, RenameItemRequest, ResolveImportRequest, RestoreRequest, ReviewedDraftItem, SyncPreviewQuery,
+    SyncRequest, UpdateImportsRequest,
 };
 
 use session::Session;
@@ -40,13 +41,17 @@ mod activity;
 mod assign;
 mod assignment_history;
 mod backup;
+mod collection;
 mod explain;
 mod harnesses;
 mod history;
+mod library;
 mod lint;
 mod peer;
 mod portable;
 mod recover;
+mod related;
+mod relations;
 mod release_check;
 mod resolve;
 mod search;
@@ -99,22 +104,35 @@ enum Cmd {
         url: String,
     },
     /// List skills and instruction rules in the repo
-    List {
-        /// List unmanaged skills in this machine's harnesses
-        #[arg(long)]
-        unmanaged: bool,
-        /// Print repo Skills and Rules as JSON
-        #[arg(long, conflicts_with = "unmanaged")]
-        json: bool,
-    },
+    List(library::ListArgs),
+    /// List this Machine's favorites, or make items favorites
+    Favorite(library::FavoriteArgs),
+    /// List the pinned items, or pin items to the top of this Machine's Library
+    Pin(library::PinArgs),
+    /// List, save, run or delete this Machine's saved searches
+    Searches(library::SearchesArgs),
     /// Check Skills, Imports and Rules for malformed metadata, broken references and missing files
     Lint(lint::LintArgs),
     /// Explain why an item is, or isn't, in this Machine's harnesses
     Explain(explain::ExplainArgs),
     /// Search names, descriptions, tags and file contents of the repo's items and Unmanaged skills
     Search(search::SearchArgs),
-    /// List, add or remove the tags of a Skill, Import or Rule, in the Draft
+    /// List, add or remove the tags of Skills, Imports and Rules, in the Draft
     Tag(tag::TagArgs),
+    /// Group Skills, Imports and Rules into collections, and turn those on or off per harness
+    #[command(after_help = collection::HELP)]
+    Collection {
+        #[command(subcommand)]
+        command: collection::CollectionCmd,
+    },
+    /// Show what an item requires, recommends and mentions, what needs it, and where that isn't met
+    Relations(relations::RelationsArgs),
+    /// List, add or remove what an item doesn't work without, in the Draft
+    #[command(after_help = relations::REQUIRES_HELP)]
+    Requires(relations::DeclareArgs),
+    /// List, add or remove what an item works better with, in the Draft
+    #[command(after_help = relations::RECOMMENDS_HELP)]
+    Recommends(relations::DeclareArgs),
     /// Open a personal Skill or Rule in $VISUAL or $EDITOR
     Edit { name: String },
     /// Import a skill from a link (GitHub repo, folder or file), github:owner/repo, git URL or local path
@@ -137,6 +155,12 @@ enum Cmd {
         /// List the skills the link leads to, without adding any
         #[arg(long, conflicts_with = "name")]
         list: bool,
+        /// Also import these skills, which it mentions, from the same source
+        #[arg(long, value_name = "NAME", value_delimiter = ',', conflicts_with = "list")]
+        with: Vec<String>,
+        /// With --with: declare that it requires them
+        #[arg(long, requires = "with")]
+        require: bool,
     },
     /// Re-fetch imports and update the lockfile
     Update {
@@ -154,6 +178,9 @@ enum Cmd {
         /// Discard local edits or remove files for an unrecorded import
         #[arg(long)]
         force: bool,
+        /// Remove it even if another item requires it
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Create a personal skill or rule in the Draft
     #[command(
@@ -294,6 +321,9 @@ enum Cmd {
         /// A linked Machine, connected and allowing it, whose Assignment to change (default: this Machine)
         #[arg(long)]
         machine: Option<String>,
+        /// Turn off even what an item that stays on requires
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Show an item's commits across renames, compare revisions, or bring one back into the Draft
     History(history::HistoryArgs),
@@ -345,10 +375,11 @@ impl Cmd {
             Self::Status
                 | Self::Render { .. }
                 | Self::Sync { dry_run: true, .. }
-                | Self::List { .. }
+                | Self::List(_)
                 | Self::Lint(_)
                 | Self::Explain(_)
                 | Self::Search(_)
+                | Self::Relations(_)
                 | Self::Activity(_)
                 | Self::Diff { .. }
                 | Self::Edit { .. }
@@ -360,6 +391,11 @@ impl Cmd {
                 | Self::Recover { command: RecoverCmd::Adopt(recover::AdoptArgs { dry_run: true, .. }) }
                 | Self::Recover { command: RecoverCmd::Discard(recover::DiscardArgs { dry_run: true, .. }) }
         ) || matches!(self, Self::Tag(args) if args.only_lists())
+            || matches!(self, Self::Collection { command } if command.reads_only())
+            || matches!(self, Self::Favorite(args) if args.only_lists())
+            || matches!(self, Self::Pin(args) if args.only_lists())
+            || matches!(self, Self::Searches(args) if args.only_reads())
+            || matches!(self, Self::Requires(args) | Self::Recommends(args) if args.only_lists())
             || matches!(self, Self::Assignments { command } if command.reads_only())
             || matches!(self, Self::History(args) if args.only_reads())
             || matches!(self, Self::Peer { command } if peer::PeerCmd::only_lists(command.as_ref()))
@@ -617,6 +653,46 @@ fn local_path(url: &str) -> Result<String> {
     })
 }
 
+/// Every Skill, then every Rule, of the repo.
+fn list_repo(s: &Session) -> Result<()> {
+    let repo = s.block(s.client.repo(false))?;
+    // A new item gets its Item ID from the next change the engine
+    // makes (the daemon's reconcile, a sync), except into a pending pull.
+    let unassigned =
+        repo.skills.iter().filter(|s| s.id.is_none()).count() + repo.rules.iter().filter(|r| r.id.is_none()).count();
+    for skill in repo.skills {
+        let origin = match skill.origin {
+            Origin::Personal if skill.shadows_import => "personal*",
+            Origin::Personal => "personal",
+            Origin::Imported => "imported",
+        };
+        let line = format!(
+            "{:<24} {:<10} {}",
+            terminal_text(&skill.name),
+            origin,
+            terminal_text(skill.description.as_deref().unwrap_or_default())
+        );
+        println!("{}", line.trim_end());
+    }
+    for rule in repo.rules {
+        let scope = rule.harnesses.map(|t| format!("[{}] ", terminal_text(&t.join(", ")))).unwrap_or_default();
+        let line = format!(
+            "{:<24} {:<10} {scope}{}",
+            terminal_text(&rule.name),
+            "rule",
+            terminal_text(rule.description.as_deref().unwrap_or_default())
+        );
+        println!("{}", line.trim_end());
+    }
+    if unassigned > 0 && repo.pull_pending {
+        println!(
+            "{} no Item ID until the pending pull finishes, so no Assignment toggle; run `sk1ll pull`",
+            plural(unassigned, "item has", "items have")
+        );
+    }
+    Ok(())
+}
+
 /// What a Machine with a repo from elsewhere has to do first.
 const REVIEW: &str = "nothing goes into your harnesses yet: look at them with `sk1ll harnesses`, then run `sk1ll \
                       harnesses confirm` (or go through both with `sk1ll setup`)";
@@ -629,6 +705,13 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Explain(args) => explain::run(s, args)?,
         Cmd::Search(args) => search::run(s, args)?,
         Cmd::Tag(args) => tag::run(s, args)?,
+        Cmd::Collection { command } => collection::run(s, command)?,
+        Cmd::Favorite(args) => library::favorite(s, args)?,
+        Cmd::Pin(args) => library::pin(s, args)?,
+        Cmd::Searches(args) => library::searches(s, args)?,
+        Cmd::Relations(args) => relations::run(s, args)?,
+        Cmd::Requires(args) => relations::declare(s, RelationKind::Requires, args)?,
+        Cmd::Recommends(args) => relations::declare(s, RelationKind::Recommends, args)?,
         Cmd::History(args) => history::run(s, args)?,
         Cmd::Activity(args) => activity::run(s, args)?,
         Cmd::Assignments { command } => assignment_history::run(s, command)?,
@@ -696,7 +779,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             0 => println!("no notes to dismiss"),
             n => println!("dismissed {}; `sk1ll status` shows what is left", plural(n, "note", "notes")),
         },
-        Cmd::List { unmanaged: true, .. } => {
+        Cmd::List(args) if args.unmanaged => {
             for skill in
                 s.block(c.call::<ep::Skills>((), &()))?.into_iter().filter(|e| e.kind == ContentType::Unmanaged)
             {
@@ -710,48 +793,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 );
             }
         }
-        Cmd::List { unmanaged: false, json: true } => {
-            let repo = s.block(c.repo(false))?;
-            let content = serde_json::json!({ "skills": repo.skills, "rules": repo.rules });
-            println!("{}", serde_json::to_string_pretty(&content)?);
-        }
-        Cmd::List { unmanaged: false, json: false } => {
-            let repo = s.block(c.repo(false))?;
-            // A new item gets its Item ID from the next change the engine
-            // makes (the daemon's reconcile, a sync), except into a pending pull.
-            let unassigned = repo.skills.iter().filter(|s| s.id.is_none()).count()
-                + repo.rules.iter().filter(|r| r.id.is_none()).count();
-            for skill in repo.skills {
-                let origin = match skill.origin {
-                    Origin::Personal if skill.shadows_import => "personal*",
-                    Origin::Personal => "personal",
-                    Origin::Imported => "imported",
-                };
-                let line = format!(
-                    "{:<24} {:<10} {}",
-                    terminal_text(&skill.name),
-                    origin,
-                    terminal_text(skill.description.as_deref().unwrap_or_default())
-                );
-                println!("{}", line.trim_end());
-            }
-            for rule in repo.rules {
-                let scope = rule.harnesses.map(|t| format!("[{}] ", terminal_text(&t.join(", ")))).unwrap_or_default();
-                let line = format!(
-                    "{:<24} {:<10} {scope}{}",
-                    terminal_text(&rule.name),
-                    "rule",
-                    terminal_text(rule.description.as_deref().unwrap_or_default())
-                );
-                println!("{}", line.trim_end());
-            }
-            if unassigned > 0 && repo.pull_pending {
-                println!(
-                    "{} no Item ID until the pending pull finishes, so no Assignment toggle; run `sk1ll pull`",
-                    plural(unassigned, "item has", "items have")
-                );
-            }
-        }
+        Cmd::List(args) => library::list(s, args)?,
         Cmd::Edit { name } => {
             let path = s.block(c.call::<ep::Editable>(&ItemQuery { item: name.to_string() }, &()))?;
             open_editor(&path)?;
@@ -767,24 +809,32 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             if r.candidates.is_empty() {
                 println!("no SKILL.md found");
             }
-            for candidate in r.candidates {
+            for candidate in &r.candidates {
                 let path = terminal_text(if candidate.path.is_empty() { "." } else { &candidate.path });
                 let taken = if candidate.taken { "taken" } else { "" };
                 let description = terminal_text(candidate.description.as_deref().unwrap_or_default());
                 println!("{path:<32} {:<24} {taken:<5} {description}", terminal_text(&candidate.default_name));
                 println!("  {} bytes total", candidate.total_bytes);
-                for warning in candidate.warnings {
-                    let kinds: Vec<_> = warning.kinds.into_iter().map(|kind| kind.label()).collect();
+                for warning in &candidate.warnings {
+                    let kinds: Vec<_> = warning.kinds.iter().map(|kind| kind.label()).collect();
                     println!("  \"{}\": {}", terminal_text(&warning.path), kinds.join(", "));
                 }
             }
+            related::list(s, &r);
         }
-        Cmd::Add { source, path, git_ref, name, list: false } => {
+        Cmd::Add { source, path, git_ref, name, with, require, .. } if !with.is_empty() => {
+            let request = AddImportRequest { name: name.unwrap_or_default(), source, path, git_ref, commit: None };
+            related::add_with(s, request, &with, require)?;
+        }
+        Cmd::Add { source, path, git_ref, name, .. } => {
             // An empty name is the skill's default name, decided by the engine.
             let narrowed = path.is_some() || git_ref.is_some();
             let req = AddImportRequest { name: name.clone().unwrap_or_default(), source, path, git_ref, commit: None };
             match s.block(c.call::<ep::AddImport>((), &req)).map_err(fetch_hint) {
-                Ok(r) => println!("added {} @ {}", r.name, short(&r.new_commit)),
+                Ok(r) => {
+                    println!("added {} @ {}", r.name, short(&r.new_commit));
+                    related::after_add(s, &r.name)?;
+                }
                 Err(e) => {
                     let (bundled, e) = bundled_fallback(&req.source, narrowed, e)
                         .map_err(|e| anyhow::anyhow!("{}", terminal_text(&e.to_string())))?;
@@ -822,6 +872,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 [name] => println!("review with `sk1ll diff {name}`, then `sk1ll commit {name}`"),
                 names => println!("review each with `sk1ll diff <name>`, then `sk1ll commit {}`", names.join(" ")),
             }
+            related::after_update(s, &updated);
             for import in &failed {
                 eprintln!("{}: {}", terminal_text(&import.name), terminal_text(&import.message));
             }
@@ -829,7 +880,13 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
                 bail!("Could not update {}", plural(failed.len(), "import", "imports"));
             }
         }
-        Cmd::Remove { name, force } => {
+        Cmd::Remove { name, force, yes } => {
+            // A personal skill of its name hides an import: nothing changes for the others.
+            let used = |skill: &sk1ll_core::Skill| skill.name == name && skill.origin == Origin::Imported;
+            if s.block(c.repo(false))?.skills.iter().any(used) {
+                let item = sk1ll_core::ItemRef::Skill(name.clone());
+                relations::confirm_impact(s, &PlannedChange::DeleteItem { item }, yes)?;
+            }
             if let Err(e) = s.block(c.call::<ep::RemoveImport>((), &RemoveImportRequest { name: name.clone(), force }))
             {
                 let message = e.to_string();
@@ -877,6 +934,7 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
             if !yes && !std::io::stdin().is_terminal() {
                 bail!("deleting a {} requires terminal confirmation or `--yes`", kind.label());
             }
+            relations::show_impact(s, &PlannedChange::DeleteItem { item: item_ref.clone() })?;
             let never_committed =
                 s.block(c.draft_fresh())?.iter().any(|d| d.item == item_ref && d.change == ChangeKind::Added);
             let consequence = if never_committed {
@@ -1177,8 +1235,8 @@ fn command(s: &Session, cmd: Cmd) -> Result<()> {
         Cmd::Assign { harness, copy_from: Some(source), from, machine, .. } => {
             assign::copy(s, machine.as_deref(), from.as_deref(), &source, &harness)?;
         }
-        Cmd::Assign { harness, kind, name, state, default_skills, default_rules, all, machine, .. } => {
-            let change = assign::Change { kind, name, state, default_skills, default_rules, all };
+        Cmd::Assign { harness, kind, name, state, default_skills, default_rules, all, machine, yes, .. } => {
+            let change = assign::Change { kind, name, state, default_skills, default_rules, all, yes };
             assign::assign(s, machine.as_deref(), &harness, change)?;
         }
         Cmd::Init { .. }
@@ -1642,9 +1700,9 @@ mod tests {
             (&[], &["repo", "machine-config", "assignment"]),
             (&["setup"], &[]),
             (&["init"], &[]),
-            (&["add"], &["path", "name", "ref", "list"]),
+            (&["add"], &["path", "name", "ref", "list", "with", "require"]),
             (&["update"], &["force", "dry-run"]),
-            (&["remove"], &["force"]),
+            (&["remove"], &["force", "yes"]),
             (&["fork"], &[]),
             (&["new"], &["description"]),
             (&["edit"], &[]),
@@ -1654,6 +1712,9 @@ mod tests {
             (&["repair-ids"], &[]),
             (&["lint"], &["json", "strict"]),
             (&["explain"], &["harness", "json"]),
+            (&["relations"], &["json"]),
+            (&["requires"], &["remove", "source"]),
+            (&["recommends"], &["remove", "source"]),
             (&["status"], &[]),
             (&["sync"], &["dry-run", "force"]),
             (&["render"], &[]),
@@ -1664,7 +1725,7 @@ mod tests {
             (&["harnesses", "remove"], &["take-out"]),
             (&["harnesses", "rename"], &["replace"]),
             (&["harnesses", "confirm"], &["yes"]),
-            (&["assign"], &["default-skills", "default-rules", "all", "machine", "copy-from", "from"]),
+            (&["assign"], &["default-skills", "default-rules", "all", "machine", "copy-from", "from", "yes"]),
             (&["assignments", "history"], &["limit", "before", "origin", "harness", "item", "json"]),
             (&["assignments", "show"], &["json"]),
             (&["assignments", "diff"], &["json"]),

@@ -182,9 +182,12 @@ Then on desktop, use the app's Assignment matrix, or:
 ```sh
 sk1ll assign claude skill pdf on --machine laptop
 sk1ll assign claude --copy-from claude --from laptop   # copy laptop's to this Machine
+sk1ll collection on rust --harness claude --machine laptop
 ```
 
 Laptop's engine makes the change, and only if its Assignment is still the one desktop saw. Otherwise it refuses, and desktop shows the current one. Nothing is queued for a Machine that is offline: its column is read-only, with a last-seen time. If the connection drops after a change was sent, sk1ll says that it may or may not have been made and doesn't send it again. Look at the Assignment once the Machine is back. An Assignment change never makes a commit.
+
+What a [collection](configuration.md#collections) holds travels with the repo's commits, and where it is on is each Machine's own. A sk1ll that is too old to know collections reports none. This Machine then refuses to turn one on or off there, and to copy an Assignment there that has one set, until sk1ll is updated on it.
 
 What another Machine changed here is in this Machine's [Assignment history](cli.md#go-back-to-an-earlier-assignment) under its name, and you can undo it here. The history isn't sent to linked Machines.
 

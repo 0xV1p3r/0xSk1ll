@@ -208,6 +208,17 @@ fn two_machines_are_linked_and_managed_from_the_command_line() {
     assert!(lab.join("pdf/SKILL.md").is_file());
     assert_eq!((desktop.repo.head(), laptop.repo.head()), (head.clone(), head), "an Assignment is no commit");
 
+    on_laptop(&["collection", "create", "Docs", "web"]).unwrap();
+    let docs = ["collection", "off", "docs", "--harness", "lab", "--machine", "laptop", "--clear-items"];
+    until(&|| on_desktop(&docs).is_ok());
+    assert!(!lab.join("web").exists() && lab.join("pdf").exists());
+    // `--all` turns the collection with everything, and `web` goes on following it.
+    until(&|| on_desktop(&["assign", "lab", "--all", "on", "--machine", "laptop"]).is_ok());
+    assert!(lab.join("web/SKILL.md").is_file());
+    let saved = sk1ll_core::Assignment::load(&laptop.assignment()).unwrap();
+    let set = saved.harness("lab");
+    assert_eq!((set.collections.values().collect::<Vec<_>>(), set.skills.len()), (vec![&true], 1), "{set:?}");
+
     on_laptop(&["peer", "disallow", "desktop"]).unwrap();
     until(&|| on_desktop(&off).is_err_and(|e| e.contains("peer allow")));
     drop(there);

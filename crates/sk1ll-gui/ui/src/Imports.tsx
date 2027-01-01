@@ -10,6 +10,7 @@ import { toast } from './toast';
 import { api, errorMessage, errorStatus } from './api';
 import { AddImport } from './AddImport';
 import { useResource, type Resource } from './hooks';
+import { ConfirmImpact } from './impact';
 import { Action, Confirm, ErrorNotice, Loading, Nothing, Panel, PanelToolbar, SectionTitle, When } from './shared';
 import { InDraft } from './Conflicts';
 import { shortSha } from './model';
@@ -108,7 +109,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
               <Confirm key={update?.upstream} size="default" disabled={batchPending} label="Replace my edits" failure={`${entry.name} not updated`} title={`Replace your edits to ${entry.name}?`}
                 description={`This installs upstream commit ${shortSha(update?.upstream)} over your local edits, in this Machine's Harnesses too. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them.`}
                 action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />}
-            <Confirm key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Delete edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
+            <ConfirmImpact change={{ do: 'delete_item', item: `skill:${entry.name}` }} key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Delete edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
               ? "This Import has local edits. Removing it deletes them, and removes it from this Machine's Harnesses now. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them."
               : `This removes it from this Machine's Harnesses now. Until you commit, you can get it back by discarding the removal in Draft.`}
               action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removed`, description: 'Commit to keep the removal, or discard it in Draft.' }); changed(); }} /></div></TableCell></TableRow>;

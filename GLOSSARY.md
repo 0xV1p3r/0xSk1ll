@@ -27,6 +27,34 @@ _Avoid_: UUID, key
 A label the user gives a Skill, Import or Rule to find it in the Library. Tags are kept by Item ID in `tags.toml`, not in the item, and are part of the Draft like any other file.
 _Avoid_: Label, category
 
+**Collection**:
+A named group of Skills, Imports and Rules that can be turned on or off in a harness as one. What it holds is in `collections.toml`, by Item ID, and is part of the Draft like any other file. Where it is on is in each Machine's Assignment.
+_Avoid_: Group, bundle, set, preset
+
+**Favorite**:
+An item the user starred to find it again. Favorites are this Machine's own, kept by Item ID outside the repo ([ADR 0020](docs/adr/0020-library-marks-are-machine-local.md)).
+_Avoid_: Bookmark, like
+
+**Pin**:
+An item that comes first in this Machine's Library, in the order the user chose. Kept like a favorite, and apart from it. Not the commit an Import is pinned to.
+_Avoid_: Sticky
+
+**Saved search**:
+A search text and filters of the Library under a name, on this Machine. It has no result of its own: running it searches again.
+_Avoid_: View, smart folder
+
+**Requirement**:
+An item that another Skill, Import or Rule doesn't work without, as the user declared it. It is kept by Item ID in `relations.toml`, not in the item. It is **met** in a Harness where the required item is on, and so is everything that one requires.
+_Avoid_: Dependency, prerequisite
+
+**Recommendation**:
+An item that another works better with, as the user declared it. It is never a problem if it is missing or off.
+_Avoid_: Optional dependency, suggestion (a reference nobody has confirmed)
+
+**Reference**:
+Another item that an item's text names. sk1ll finds it from the wording and only suggests it. It counts for nothing until the user makes it a requirement or a recommendation. The commands say the item **mentions** it.
+_Avoid_: Dependency, link (between Machines)
+
 **Item history**:
 The commits that changed one item, found by its Item ID through renames, merges and a fork, and by path in commits older than the ID. It is read from Git, and sk1ll adds nothing to commits for it.
 _Avoid_: Version history, log
@@ -54,11 +82,15 @@ An agent tool on a machine (Claude Code, Codex, ...) that receives skills and/or
 _Avoid_: Target
 
 **Assignment**:
-Which skills and rules are enabled in which harness on a machine. Each Machine holds its own; it is not part of the repo, so it has no draft. Another Machine shows a copy of it, and may change it only where this one allows that.
+Which skills and rules are enabled in which harness on a machine. In each harness an item follows its own toggle, else the collections it is in that are on or off there, else the harness's default. Each Machine holds its own; it is not part of the repo, so it has no draft. Another Machine shows a copy of it, and may change it only where this one allows that.
 _Avoid_: Profile, selection, enablement
 
+**Library placement**:
+Where an item is on this Machine, as the Library filters by it. **Unassigned**: on in no Harness that can take it. **Unplaced**: on in a Harness that doesn't have it, which a successful sync found. **Placed**: in every Harness it is on in. **Placement unknown**: on, and nothing says whether it is there, for example after a failed sync. Unknown never counts as unplaced.
+_Avoid_: Missing (for unknown), installed
+
 **Configuration file**:
-A Machine's Harness settings, Assignment, notification setting and app preferences in one file, made by an **export** and read back by a **restore**, on the same Machine or another. It has no credentials and nothing of the Machine's identity, links or Backup.
+A Machine's Harness settings, Assignment, notification setting, favorites, pins, saved searches and app preferences in one file, made by an **export** and read back by a **restore**, on the same Machine or another. It has no credentials and nothing of the Machine's identity, links or Backup.
 _Avoid_: Backup, profile, snapshot; `machine.toml` (the file sk1ll reads its settings from)
 
 **Assignment history**:

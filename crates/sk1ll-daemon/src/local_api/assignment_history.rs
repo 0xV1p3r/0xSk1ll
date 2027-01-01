@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{ItemRef, MachineName, PlacementView, Url};
 use sk1ll_core::ItemId;
 use sk1ll_core::assignment::ToggleKind;
+pub use sk1ll_core::collections::CollectionChange;
 
 /// What changed this Machine's Assignment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,7 +79,9 @@ pub struct AssignmentHistoryQuery {
     /// Changes of this Harness, under its earlier names too.
     #[serde(default)]
     pub harness: Option<String>,
-    /// Changes of this item: `skill:<name>`, `rule:<name>` or an Item ID.
+    /// Changes of this item, and of the collections it is in now:
+    /// `skill:<name>`, `rule:<name>` or an Item ID. Or those of one
+    /// collection: `collection:<name>` or its ID.
     #[serde(default)]
     pub item: Option<String>,
 }
@@ -96,6 +99,14 @@ pub struct AssignedItem {
     pub id: ItemId,
     /// `None`: no item in the repo has this ID now.
     pub item: Option<ItemRef>,
+}
+
+/// A collection by its ID, with the name it has now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangedCollection {
+    pub id: ItemId,
+    /// `None`: the repo has no such collection now.
+    pub name: Option<String>,
 }
 
 /// One recorded change of this Machine's Assignment.
@@ -116,7 +127,9 @@ pub struct AssignmentChangeView {
     pub harnesses: Vec<String>,
     /// The first few items it changed a toggle of.
     pub items: Vec<AssignedItem>,
-    /// How many toggles and defaults it changed.
+    /// The first few collections it turned on or off, or cleared.
+    pub collections: Vec<ChangedCollection>,
+    /// How many toggles, collection settings and defaults it changed.
     pub values: usize,
     /// The Assignment before and after it can be rebuilt.
     pub complete: bool,
@@ -169,10 +182,12 @@ pub struct ItemToggleChange {
     pub item: AssignedItem,
     /// `skill` or `rule`.
     pub kind: ToggleKind,
-    /// The explicit toggle; `None`: it follows the Harness default.
+    /// The explicit toggle; `None`: it follows the collections it is in that
+    /// are set there, or the Harness default.
     pub before: Option<bool>,
     pub after: Option<bool>,
-    /// Whether it is on, by its toggle or the default.
+    /// Whether it is on. What a collection holds is not recorded, so one that
+    /// follows a collection is as if it had always held what it holds now.
     pub on_before: bool,
     pub on_after: bool,
 }
@@ -189,6 +204,10 @@ pub struct HarnessComparison {
     /// `None`: the same in both.
     pub new_skills_default: Option<DefaultChange>,
     pub new_rules_default: Option<DefaultChange>,
+    #[serde(default)]
+    pub collections: Vec<CollectionChange>,
+    /// Those that only follow a collection are as the collections are now:
+    /// what one held then is not recorded.
     pub items: Vec<ItemToggleChange>,
 }
 
@@ -257,7 +276,7 @@ pub enum RestoreTarget {
     Snapshot { name: String },
 }
 
-/// One item's toggle in one Harness.
+/// One item's toggle, or one collection's setting, in one Harness.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AssignmentToggle {
     pub harness: String,
@@ -285,7 +304,10 @@ pub struct ChangedSince {
     pub kind: ToggleKind,
     #[serde(flatten)]
     pub item: AssignedItem,
-    /// What the undone change replaced; `None`: the Harness default.
+    /// For a collection, its name now. Its ID is in `id`, and `item` is `null`.
+    pub collection: Option<String>,
+    /// What the undone change replaced; `None`: no toggle, or a collection
+    /// that decided nothing.
     pub before: Option<bool>,
     pub now: Option<bool>,
     /// The request includes it, so it goes back too.

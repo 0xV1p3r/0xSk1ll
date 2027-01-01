@@ -1,13 +1,14 @@
 //! A Machine's configuration as a file: what it holds and leaves out, what
 //! reading one refuses, and what restoring one plans.
 
+use sk1ll_core::assignment::ToggleKind;
 use sk1ll_core::config_file::Snapshot;
 use sk1ll_core::machine::MACHINE_FILE;
 use sk1ll_core::portable::{
     AppPreferences, Document, HarnessEffect, KIND, MAX_BYTES, Parts, PathMapping, Plan, Request, Theme, plan,
     read_file, write_file,
 };
-use sk1ll_core::{Assignment, HarnessAssignment, ItemId, MachineConfig, Repo, Result};
+use sk1ll_core::{Assignment, Collection, Collections, HarnessAssignment, ItemId, MachineConfig, Repo, Result};
 use sk1ll_testkit::{Home, Rule, Skill, SkillsRepo, child, write};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -40,7 +41,63 @@ fn load(text: &str) -> MachineConfig {
 }
 
 fn export(config: &str, assignment: &Assignment) -> String {
-    Document::of(&load(config), assignment, &[], None).export().unwrap().text
+    Document::of(&load(config), assignment, &[], &Collections::default(), None).export().unwrap().text
+}
+
+#[test]
+fn the_librarys_marks_are_a_part_of_their_own() {
+    use sk1ll_core::content::ContentType;
+    use sk1ll_core::library::{Library, LibraryFilters, LibraryPlacement, SavedSearch};
+    let search = |name: &str, text: &str| SavedSearch { name: name.into(), search: text.into(), ..Default::default() };
+    let filters = LibraryFilters {
+        kind: Some(ContentType::Import),
+        tag: Some("a \"b\"".into()),
+        collection: Some(id("id-work")),
+        placement: Some(LibraryPlacement::Unplaced),
+        changed_days: Some(7),
+        broken: true,
+        ..LibraryFilters::default()
+    };
+    let there = Library {
+        favorites: [id("id-pdf"), id("id-gone")].into(),
+        pins: vec![id("id-web"), id("id-git")],
+        searches: vec![search("Docs", "pdf"), SavedSearch { filters, ..search("Mine", "") }],
+    };
+    let items = [("skill:pdf", "id-pdf"), ("skill:web", "id-web"), ("rule:git", "id-git"), ("rule:x", "id-x")]
+        .map(|(item, i)| (item.parse().unwrap(), Some(id(i))));
+    let made = Document::of(&load(""), &Assignment::default(), &[], &sk1ll_core::Collections::default(), None)
+        .with_library(there.clone(), &items);
+    let text = made.export().unwrap().text;
+    assert_eq!(Document::parse(&text).unwrap(), made, "{text}");
+    assert!(text.contains("\n  { name = \"web\", id = \"id-web\" },") && !text.contains("id-x"), "{text}");
+
+    // Restoring adds to what is here, and takes nothing away.
+    let here = Library {
+        favorites: [id("id-pdf")].into(),
+        pins: vec![id("id-git"), id("id-x")],
+        searches: vec![search("docs", "word"), search("Own", "")],
+    };
+    let (next, change) = here.restored(&there, &items, &made.names).unwrap();
+    assert_eq!(next.pins, [id("id-git"), id("id-x"), id("id-web")]);
+    assert_eq!(next.favorites.len(), 2);
+    assert_eq!(next.searches.iter().map(|s| &*s.name).collect::<Vec<_>>(), ["Docs", "Mine", "Own"]);
+    assert_eq!(change.favorites.iter().map(|m| (&m.id, &m.item)).collect::<Vec<_>>(), [(&id("id-gone"), &None)]);
+    assert_eq!(change.pins[0].item, Some("skill:web".parse().unwrap()));
+    assert_eq!((change.searches, change.replaced), (vec!["Mine".to_string()], vec!["Docs".to_string()]));
+    assert!(!next.restored(&there, &items, &made.names).unwrap().1.changes());
+
+    // A file with nothing else can be restored; a broken one is refused.
+    let plan = Here::new("").plan(&document("[library]\npins = [{ id = \"id-pdf\" }]\n"));
+    assert_eq!(plan.problems, [""; 0]);
+    for bad in [
+        "[library]\nstars = []\n",
+        "[library]\npins = [{ id = \"\" }]\n",
+        "[[library.searches]]\nname = \"\"\n",
+        "[[library.searches]]\nname = \"a\"\n[[library.searches]]\nname = \"A\"\n",
+        "[[library.searches]]\nname = \"a\"\nfilters = { placement = \"lost\" }\n",
+    ] {
+        assert!(Document::parse(&document(bad)).is_err(), "{bad}");
+    }
 }
 
 struct Here {
@@ -112,7 +169,7 @@ fn a_document_reads_back_as_it_was_and_holds_only_what_is_allowed() {
     };
     let items = [("skill:pdf", "id-pdf"), ("rule:git", "id-git"), ("skill:untoggled", "id-other")]
         .map(|(item, i)| (item.parse().unwrap(), Some(id(i))));
-    let made = Document::of(&config, &assignment, &items, Some(app));
+    let made = Document::of(&config, &assignment, &items, &Collections::default(), Some(app));
     let exported = made.export().unwrap();
     let text = &exported.text;
     assert_eq!(Document::parse(text).unwrap(), made, "{text}");
@@ -226,7 +283,7 @@ fn restoring_keeps_comments_other_keys_and_harnesses_the_file_does_not_have() {
 
     // Each part by itself.
     let only = |parts: Parts| here.request(&Request { document: file.clone(), parts, ..Request::default() }).unwrap();
-    let none = Parts { harnesses: false, assignment: false, notifications: false };
+    let none = Parts { harnesses: false, assignment: false, notifications: false, library: false };
     let notifications = only(Parts { notifications: true, ..none });
     assert!(notifications.harnesses.is_empty() && notifications.next.is_none() && notifications.assignment.is_none());
     assert_eq!(load(&notifications.after).harnesses, load(&here.toml()).harnesses);
@@ -364,6 +421,43 @@ fn toggles_of_items_this_repo_does_not_have_are_kept() {
     assert_eq!(rows, [("nowhere", false), ("s", true)]);
     assert_eq!(assignment.harnesses[1].off.iter().map(ToString::to_string).collect::<Vec<_>>(), ["skill:pdf"]);
     assert_eq!(plan.next.unwrap().harness("s").skills.get(&id("id-far")), Some(&false));
+}
+
+/// What a collection's setting does here is previewed by what it holds here.
+#[test]
+fn collections_go_by_name_and_id_and_are_previewed_per_harness() {
+    let Some(_home) = at_home("collections_go_by_name_and_id_and_are_previewed_per_harness", &[]) else { return };
+    let toml = "[harnesses.s]\nskills = \"~/s\"\n";
+    let mut there = Assignment::default();
+    let mut s = HarnessAssignment::all_off();
+    s.collections.extend([(id("c-docs"), true), (id("c-far"), false)]);
+    there.harnesses.insert("s".into(), s);
+    let named = ["c-docs", "c-far", "c-unset"].into_iter().fold(Collections::default(), |all, c| {
+        let (name, items) = (c.trim_start_matches("c-").to_uppercase(), Default::default());
+        all.with(Collection { id: id(c), name, description: None, items })
+    });
+    let document = Document::of(&load(toml), &there, &[], &named, None);
+    let text = document.export().unwrap().text;
+    assert_eq!(Document::parse(&text).unwrap(), document);
+    assert!(text.contains("{ name = \"DOCS\", id = \"c-docs\", enabled = true }"), "{text}");
+    assert!(text.contains("version = 1\n") && !text.contains("UNSET"), "{text}");
+
+    let here = Here::new(toml);
+    let holds = |items: &str| {
+        here.repo.write("collections.toml", &format!("[collections.c-docs]\nname = \"Docs here\"\nitems = [{items}]\n"))
+    };
+    holds("\"id-pdf\", \"id-git\"");
+    let plan = here.plan(&text);
+    let assignment = plan.assignment.as_ref().unwrap();
+    let [row] = &assignment.harnesses[..] else { panic!("{assignment:?}") };
+    let set: Vec<_> = row.collections.iter().map(|c| (c.name.as_deref(), c.before, c.after)).collect();
+    assert_eq!(set, [(Some("Docs here"), None, Some(true)), (None, None, Some(false))]);
+    assert_eq!(row.off.iter().map(ToString::to_string).collect::<Vec<_>>(), ["skill:web"]);
+    let missing: Vec<_> = assignment.missing.iter().map(|m| (m.kind, m.name.as_deref())).collect();
+    assert_eq!(missing, [(ToggleKind::Collection, Some("FAR"))]);
+    assert_eq!(here.plan(&text).fingerprint, plan.fingerprint);
+    holds("\"id-pdf\", \"id-git\", \"later\"");
+    assert_ne!(here.plan(&text).fingerprint, plan.fingerprint, "it holds something else now");
 }
 
 #[test]

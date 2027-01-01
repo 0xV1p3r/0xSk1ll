@@ -1,6 +1,8 @@
 # A Machine's configuration is a portable file
 
-Status: accepted and implemented.
+Status: accepted and implemented. Amended by
+[ADR 0018](0018-collections-are-shared-their-activation-is-not.md): the
+Assignment in the file includes which collections are on.
 
 Harness settings and the Assignment belong to one Machine and never enter the
 skills repo ([ADR 0004](0004-assignment-is-machine-local.md)). So a reinstall
@@ -10,8 +12,9 @@ restores it, here or on another Machine.
 
 The file is TOML, with `kind = "sk1ll-machine-configuration"` and `version = 1`.
 The code builds it field by field from a list of what may be in it: the
-Harnesses' entries, the Assignment, the notification setting and the app's
-preferences. It never starts from a copy of `machine.toml`, so a setting added
+Harnesses' entries, the Assignment, the notification setting, the Library's
+[favorites, pins and saved searches](0020-library-marks-are-machine-local.md) and
+the app's preferences. It never starts from a copy of `machine.toml`, so a setting added
 there later stays out until someone decides it belongs in the file. Credentials,
 the Machine's identity, links, trust, the backup and the repo's path stay out.
 
@@ -19,8 +22,13 @@ The daemon makes and reads the text. The client reads and writes the file, with
 the user's own rights, and the app adds and applies its own preferences.
 
 A restore applies only what its preview showed. The fingerprint covers
-`machine.toml`, the Assignment's revision, the repo, the request and what would
-be placed.
+`machine.toml`, the Assignment's revision, the repo, the request, what would be
+placed, and the Library's marks if they are to be restored. If either Assignment
+has a collection set, it also covers `collections.toml`, since what a collection
+holds decides what its setting does.
+
+The marks are added to those the Machine has, and none is removed. A saved search
+replaces the one of its name, which the preview lists.
 
 `machine.toml` and the Assignment are two files, and either write can fail.
 Written in the wrong order, a Harness would be synced with its new settings and
@@ -32,6 +40,9 @@ order is therefore:
    would appear between the two writes.
 3. Write the Assignment.
 4. Write the restored `machine.toml`, sync, and rename the copy.
+
+5. Add the favorites, pins and saved searches. Nothing that is placed depends on
+   them, so if this fails the rest stays restored and the result says so.
 
 If step 3 fails, step 2 is taken back, unless the new Assignment is in its file
 already and only its revision wasn't recorded. If it stops after step 2 or 3, those
@@ -59,10 +70,13 @@ restoring the same file again finishes it.
 
 ## Consequences
 
-- A new key needs a new format version, because older releases refuse keys they
-  don't know.
+- A new key needs a new format version once a release reads the file, because
+  older releases refuse keys they don't know. `collections` joined version 1
+  before the first release that had it.
 - The file has paths, and the names of items and Harnesses. A path outside the
   home folder can still name a user or a project, so export warns about it.
+- Collections go into the file by ID, with their names. What they hold does not:
+  it is in the repo.
 - Toggles only mean something for the same skills repo. For another one they are
   kept and do nothing, as [Item IDs](0006-items-have-stable-ids.md) are unique.
 - One Harness with a problem stops the restore of all of them.

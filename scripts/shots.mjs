@@ -21,9 +21,45 @@ const states = {
   "library-item": { scenario: "default", steps: [
     { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] summary", text: "Where it", click: true },
     { at: "[role=dialog] button", text: "Add tag", click: true }, { at: "#new-tag", type: "w" }] },
+  "library-marks": { scenario: "marks", steps: [{ at: "#main th button", text: "Changed", click: true }] },
+  "library-filters": { scenario: "marks", steps: [
+    { at: "#main button", text: "Filters", click: true }, { at: "[role=menuitemcheckbox]", text: "Favorites", click: true }] },
+  "library-saved": { scenario: "marks", steps: [{ at: "#main button", text: "Saved searches", click: true }] },
+  "library-save-search": { scenario: "marks", steps: [
+    { at: "#skill-type", pick: "personal" }, { at: "#main button", text: "Saved searches", click: true },
+    { at: "[role=menuitem]", text: "Save this search", click: true }, { at: "#search-name", type: "broken skills" }] },
+  "library-selected": { scenario: "marks", steps: [
+    { at: '[role=checkbox][aria-label="Select all items shown"]', click: true }, { at: "#skill-type", pick: "personal" }] },
+  "library-bulk-tags": { scenario: "marks", steps: [
+    { at: '[role=checkbox][aria-label="Select code-review"]', click: true }, { at: '[role=checkbox][aria-label="Select deploy"]', click: true },
+    { at: "#main button", text: "Edit tags", click: true }, { at: 'button[aria-label^="Remove tag ops"]', click: true }, { at: "#new-tag", type: "w" }] },
+  "library-bulk-collection": { scenario: "marks", steps: [
+    { at: '[role=checkbox][aria-label="Select code-review"]', click: true }, { at: '[role=checkbox][aria-label="Select deploy"]', click: true },
+    { at: "#main button", text: "Collection…", click: true }] },
+  "library-pinned-item": { scenario: "marks", steps: [{ at: 'tr[aria-label^="View Personal deploy"]', click: true }] },
   "library-line": { scenario: "default", steps: [
     { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "SKILL.md:12", click: true }] },
   "assignment": { scenario: "default", steps: [{ at: "nav button", text: "Assignment", click: true }] },
+  "collections": { scenario: "collections", steps: [{ at: "nav button", text: "Collections", click: true }] },
+  "collections-empty": { scenario: "default", steps: [{ at: "nav button", text: "Collections", click: true }] },
+  "collections-unreadable": { scenario: "collections-unreadable", steps: [{ at: "nav button", text: "Collections", click: true }] },
+  "collections-new": { scenario: "collections", steps: [
+    { at: "nav button", text: "Collections", click: true }, { at: "#main button", text: "New collection", click: true }] },
+  "collections-detail": { scenario: "collections", steps: [
+    { at: "nav button", text: "Collections", click: true }, { at: 'tr[aria-label^="View collection Release work"]', click: true }] },
+  "collections-turn-off": { scenario: "collections", steps: [
+    { at: "nav button", text: "Collections", click: true }, { at: 'tr[aria-label^="View collection Release work"]', click: true },
+    { at: 'li[aria-label="workstation / claude"] button', text: "Off", click: true }] },
+  "collections-members": { scenario: "collections", steps: [
+    { at: "nav button", text: "Collections", click: true }, { at: 'tr[aria-label^="View collection Release work"]', click: true },
+    { at: "[role=dialog] button", text: "Add members", click: true }] },
+  "collections-delete": { scenario: "collections", steps: [
+    { at: "nav button", text: "Collections", click: true }, { at: 'tr[aria-label^="View collection Release work"]', click: true },
+    { at: "[role=dialog] button", text: "Delete…", click: true }] },
+  "collections-assignment": { scenario: "collections", steps: [{ at: "nav button", text: "Assignment", click: true }] },
+  "collections-history": { scenario: "collections", steps: [
+    { at: "nav button", text: "Assignment", click: true }, { at: "#main button", text: "History", click: true },
+    { at: 'button[aria-label="Details of revision 42"]', click: true }] },
   "machines": { scenario: "request", steps: [{ at: "nav button", text: "Machines", click: true }] },
   "machines-problems": { scenario: "unlinked", steps: [
     { at: "nav button", text: "Machines", click: true }, { at: 'button[aria-label="Check the connection to homelab at dev@homelab"]', click: true }] },
@@ -78,6 +114,22 @@ const states = {
   "recovery-export": { scenario: "recovery", steps: [
     { at: "nav button", text: "Conflicts", click: true }, { at: '[role=checkbox][aria-label^="Select Changes you discarded"]', click: true },
     { at: "#main button", text: "Export…", click: true }] },
+  "relations": { scenario: "relations", steps: [
+    { at: 'tr[aria-label^="View Personal deploy"]', click: true }, { at: "[role=dialog] button", text: "Relations", click: true }] },
+  "relations-below": { scenario: "relations", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "Relations", click: true },
+    { at: 'section[aria-label="If you delete it"]' }] },
+  "relations-add": { scenario: "relations", steps: [
+    { at: 'tr[aria-label^="View Import pdf"]', click: true }, { at: "[role=dialog] button", text: "Relations", click: true },
+    { at: "[role=dialog] button", text: "Add relation", click: true }, { at: "#relation-search", type: "re" }] },
+  "relations-turn-off": { scenario: "relations", steps: [
+    { at: "nav button", text: "Assignment", click: true }, { at: '[role=checkbox][aria-label^="skill:code-review in workstation / codex"]', click: true }] },
+  "relations-delete": { scenario: "relations", steps: [
+    { at: 'tr[aria-label^="View Personal code-review"]', click: true }, { at: "[role=dialog] button", text: "Delete…", click: true }] },
+  "import-related": { scenario: "relations", steps: [
+    { at: "nav button", text: "Imports", click: true }, { at: "#main button", text: "Add Import", click: true },
+    { at: "#import-link", type: "https://github.com/example/skills/tree/main/skills/pdf" }, { at: "[role=dialog] button", text: "Find Skills", click: true },
+    { at: '[role=checkbox][aria-label="Also add forms"]', click: true }, { at: '[role=checkbox][aria-label="Require forms in pdf"]', click: true }] },
   "clone": { scenario: "first-run", steps: [
     { at: "input[value=clone]", click: true }, { at: "button", text: "Continue", click: true }] },
 };

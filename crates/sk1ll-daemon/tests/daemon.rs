@@ -739,8 +739,8 @@ async fn skills_api_browses_content_and_adopts() {
     let snap = m.client.assignment().await.unwrap();
     let pdf = sk1ll_core::Repo::open(m.repo()).unwrap().skills().unwrap().into_iter().find(|s| s.name == "pdf");
     let pdf = pdf.unwrap().id.unwrap();
-    assert!(!snap.assignment.skill_enabled("different", &pdf));
-    assert!(!snap.assignment.skill_enabled("empty", &pdf));
+    assert!(!snap.assignment.skill_enabled("different", Some(&pdf), &Default::default()));
+    assert!(!snap.assignment.skill_enabled("empty", Some(&pdf), &Default::default()));
     assert!(!m.home.path().join("empty/pdf").exists());
     assert_eq!(std::fs::read_to_string(m.home.path().join("different/pdf/SKILL.md")).unwrap(), "different");
     assert!(m.skills().join(".sk1ll-tmp/displaced").is_dir());
@@ -805,7 +805,7 @@ async fn unmanaged_adoption_retries_after_crash_between_publication_and_assignme
     let snap = m.client.assignment().await.unwrap();
     let pdf = sk1ll_core::Repo::open(m.repo()).unwrap().skills().unwrap().into_iter().find(|s| s.name == "pdf");
     let pdf = pdf.unwrap().id.unwrap();
-    assert!(snap.assignment.skill_enabled(HARNESS, &pdf));
+    assert!(snap.assignment.skill_enabled(HARNESS, Some(&pdf), &Default::default()));
     assert_indexed_copy(&m.skills(), "pdf");
     assert_eq!(m.harness_skill("pdf").unwrap(), "original user content");
 }
@@ -1119,7 +1119,11 @@ async fn it_syncs_and_keeps_the_assignment_across_restarts() {
     };
     let update = m.client.set_assignment(&changes).await.unwrap();
     assert!(update.revision > original.revision);
-    assert!(!Assignment::load(&m.assignment_path()).unwrap().skill_enabled(HARNESS, &skill_id("pdf")));
+    assert!(!Assignment::load(&m.assignment_path()).unwrap().skill_enabled(
+        HARNESS,
+        Some(&skill_id("pdf")),
+        &Default::default()
+    ));
     assert!(m.harness_skill("pdf").is_none());
     let revision = update.revision;
     m.stop();
@@ -1547,7 +1551,7 @@ async fn harnesses_change_after_setup_with_a_preview_of_what_stays() {
 
     // Turning a harness's items off first lets sync take them out; then disabling leaves nothing.
     let result = m.client.set_harness_assignment(HARNESS, false).await.unwrap();
-    assert!(!result.assignment.skill_enabled(HARNESS, &skill_id("pdf")));
+    assert!(!result.assignment.skill_enabled(HARNESS, Some(&skill_id("pdf")), &Default::default()));
     eventually(|| async { m.harness_skill("pdf").is_none().then_some(()) }).await;
     let mut disable = HarnessChangeRequest {
         copy_assignment_from: None,
@@ -1924,7 +1928,7 @@ async fn unknown_id_is_inert_and_harness_rename_moves_explicit_toggles() {
         .unwrap();
     let update = update.update;
     assert!(!update.assignment.harnesses.contains_key(HARNESS));
-    assert!(update.assignment.skill_enabled("new-agent", &skill_id("x")));
+    assert!(update.assignment.skill_enabled("new-agent", Some(&skill_id("x")), &Default::default()));
     assert!(!update.assignment.harness("new-agent").new_skills_default);
     assert!(update.assignment.harness("new-agent").skills.contains_key(&"absent-id".parse().unwrap()));
     assert_eq!(

@@ -9,15 +9,15 @@ import { useMutation } from './hooks';
 import { ErrorNotice, Pending } from './shared';
 import type { ContentEntry } from './types';
 
-const maxTags = 20, maxLength = 40, suggested = 8;
-const normalized = (text: string) => text.trim().toLowerCase();
+export const maxTags = 20, maxTagLength = 40, suggestedTags = 8;
+export const normalized = (text: string) => text.trim().toLowerCase();
 // The Daemon's rules (sk1ll-core's tags); it lowercases and trims as well.
-function tagProblem(text: string, tags: string[]): string {
+export function tagProblem(text: string, tags: string[]): string {
   const tag = normalized(text);
   if (tags.length >= maxTags) return `An item can have at most ${maxTags} tags. Remove one to add another.`;
   if (tag.includes(',')) return "A tag can't contain a comma. Add tags one at a time.";
   if (/\p{Cc}/u.test(tag)) return "A tag can't contain control characters.";
-  if ([...tag].length > maxLength) return `Use at most ${maxLength} characters.`;
+  if ([...tag].length > maxTagLength) return `Use at most ${maxTagLength} characters.`;
   return tags.includes(tag) ? 'This item already has this tag.' : '';
 }
 
@@ -58,7 +58,7 @@ export function TagEditor({ entry, item, known, editable, linked, disconnected, 
   };
   const close = () => { setAdding(false); setText(''); mutation.reset(); returning.current = true; };
   useLayoutEffect(() => { if (!adding && returning.current) { returning.current = false; trigger.current?.focus(); } }, [adding]);
-  const suggestions = tags.length >= maxTags ? [] : known.filter(tag => !tags.includes(tag) && tag.includes(normalized(text))).slice(0, suggested);
+  const suggestions = tags.length >= maxTags ? [] : known.filter(tag => !tags.includes(tag) && tag.includes(normalized(text))).slice(0, suggestedTags);
   if (!editable && !tags.length) return null;
   return <div role="group" aria-label="Tags" className="flex min-w-0 flex-col gap-2 text-xs">
     <div className="flex flex-wrap items-center gap-1.5">

@@ -1,6 +1,6 @@
 // The mock Daemon's history of this Machine's Assignment, and what the engine's compare, undo and restore make of it.
 import type * as T from '../types';
-import { harnessOf, own } from '../model';
+import { cellState, harnessOf, own, type Membership } from '../model';
 
 type Past = { revision: number; assignment: T.Assignment };
 type Change = { revision: number; previous: Past | null; at: number; origin: T.AssignmentOrigin | null; after: T.Assignment };
@@ -9,16 +9,19 @@ const without = ({ harnesses, new_harnesses_default }: T.AssignmentSnapshot): T.
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /** `current` is the Assignment the mock's other commands change; `changed` tells it that a restore did. */
-export function assignmentHistoryMock({ current, items, active, now, changed, seeded }: {
-  current: T.AssignmentSnapshot; items: T.ItemView[]; active: () => string[]; now: number; changed: () => void; seeded: boolean;
+export function assignmentHistoryMock({ current, items, collections, active, now, changed, seeded }: {
+  current: T.AssignmentSnapshot; items: T.ItemView[]; collections: () => Membership[]; active: () => string[]; now: number; changed: () => void; seeded: boolean;
 }) {
   const changes: Change[] = [];
   let snapshots: (T.NamedAssignment & { assignment: T.Assignment })[] = [];
   if (seeded) {
     // Backwards from the Assignment as it is.
     const steps: { origin: T.AssignmentOrigin; ago: number; before: (assignment: T.Assignment) => void }[] = [
-      { origin: { by: 'local' }, ago: 60 * 12, before: a => { delete a.harnesses.claude.skills['id-deploy']; } },
-      { origin: { by: 'peer', machine: { id: 'peer-laptop', name: 'laptop' } }, ago: 3600 * 3, before: a => { delete a.harnesses.codex.rules['id-security']; a.harnesses.codex.skills['id-code-review'] = false; } },
+      { origin: { by: 'local' }, ago: 60 * 12, before: a => {
+        delete a.harnesses.claude.skills['id-deploy'];
+        delete a.harnesses.claude.collections?.['id-col-release'];
+      } },
+      { origin: { by: 'peer', machine: { id: 'peer-laptop', name: 'laptop' } }, ago: 3600 * 3, before: a => { delete a.harnesses.codex.collections; delete a.harnesses.codex.rules['id-security']; a.harnesses.codex.skills['id-code-review'] = false; } },
       { origin: { by: 'hand_edit' }, ago: 3600 * 26, before: a => { a.harnesses.claude.new_rules_default = true; delete a.harnesses.claude.skills['id-old-skill']; } },
     ];
     let after: Past = { revision: current.revision, assignment: without(current) };
@@ -43,30 +46,34 @@ export function assignmentHistoryMock({ current, items, active, now, changed, se
   const compare = (before: Past, after: Past, everything = true): T.AssignmentComparison => {
     const [b, a] = [before.assignment, after.assignment];
     const differs = (x: boolean, y: boolean) => x === y ? null : { before: x, after: y };
+    const held = everything ? collections() : [], on = (assignment: T.Assignment, harness: string, kind: string, id: string) => cellState(assignment, harness, `${kind}:`, id, held).enabled;
     const names = [...new Set([...Object.keys(b.harnesses), ...Object.keys(a.harnesses), ...everything ? active() : []])].sort();
     const harnesses = names.map((harness): T.HarnessComparison => {
       const [x, y] = [harnessOf(b, harness), harnessOf(a, harness)];
       const toggles = (['skill', 'rule'] as const).flatMap(kind => {
-        const [map, value] = kind === 'skill' ? ['skills', 'new_skills_default'] as const : ['rules', 'new_rules_default'] as const;
+        const map = kind === 'skill' ? 'skills' : 'rules';
         const known = everything ? items.filter(item => item.id != null && item.item.startsWith(`${kind}:`)).map(item => item.id!) : [];
         return [...new Set([...Object.keys(x[map]), ...Object.keys(y[map]), ...known])].map((id): T.ItemToggleChange => {
           const [before, after] = [own(x[map], id) ?? null, own(y[map], id) ?? null];
-          return { ...named(id), kind, before, after, on_before: before ?? x[value], on_after: after ?? y[value] };
+          return { ...named(id), kind, before, after, on_before: on(b, harness, kind, id), on_after: on(a, harness, kind, id) };
         });
       });
       return { harness, here: active().includes(harness), own_before: !!own(b.harnesses, harness), own_after: !!own(a.harnesses, harness),
         new_skills_default: differs(x.new_skills_default, y.new_skills_default), new_rules_default: differs(x.new_rules_default, y.new_rules_default),
+        collections: [...new Set([...Object.keys(x.collections ?? {}), ...Object.keys(y.collections ?? {})])]
+          .map(id => ({ id, name: collections().find(c => c.id === id)?.name ?? null, before: own(x.collections ?? {}, id) ?? null, after: own(y.collections ?? {}, id) ?? null })).filter(c => c.before !== c.after),
         items: toggles.filter(toggle => toggle.before !== toggle.after || toggle.on_before !== toggle.on_after) };
     });
     return { from: before.revision, to: after.revision, renamed: [], new_harnesses_default: differs(b.new_harnesses_default, a.new_harnesses_default),
-      harnesses: harnesses.filter(h => h.own_before !== h.own_after || h.new_skills_default || h.new_rules_default || h.items.length) };
+      harnesses: harnesses.filter(h => h.own_before !== h.own_after || h.new_skills_default || h.new_rules_default || h.collections.length || h.items.length) };
   };
   const view = (change: Change): T.AssignmentChange => {
     const comparison = change.previous && compare(change.previous, { revision: change.revision, assignment: change.after }, false);
     const toggles = comparison?.harnesses.flatMap(h => h.items.filter(item => item.before !== item.after)) ?? [];
     return { revision: change.revision, previous: change.previous?.revision ?? null, at: change.at, origin: change.origin, renamed: null, complete: true,
       harnesses: comparison?.harnesses.map(h => h.harness) ?? [], items: [...new Set(toggles.map(item => item.id))].slice(0, 3).map(named),
-      values: toggles.length + (comparison?.harnesses.flatMap(h => [h.new_skills_default, h.new_rules_default]).filter(Boolean).length ?? 0) };
+      collections: [...new Map(comparison?.harnesses.flatMap(h => h.collections).map(({ id, name }) => [id, { id, name }])).values()].slice(0, 3),
+      values: toggles.length + (comparison?.harnesses.flatMap(h => [...h.collections, h.new_skills_default, h.new_rules_default]).filter(Boolean).length ?? 0) };
   };
   const find = (revision: number) => {
     const change = changes.find(change => change.revision === revision);
@@ -100,17 +107,19 @@ export function assignmentHistoryMock({ current, items, active, now, changed, se
         const [was, set] = [harnessOf(before, name), harnessOf(made, name)];
         const h = structuredClone(harnessOf(result, name));
         for (const key of ['new_skills_default', 'new_rules_default'] as const) if (was[key] !== set[key]) h[key] = was[key];
-        for (const kind of ['skill', 'rule'] as const) {
-          const map = kind === 'skill' ? 'skills' : 'rules';
-          for (const id of new Set([...Object.keys(was[map]), ...Object.keys(set[map])])) {
-            const [old, made, now] = [was[map], set[map], h[map]].map(values => own(values, id) ?? null);
+        for (const kind of ['skill', 'rule', 'collection'] as const) {
+          const of = (values: T.HarnessAssignment) => kind === 'skill' ? values.skills : kind === 'rule' ? values.rules : values.collections ?? {};
+          for (const id of new Set([...Object.keys(of(was)), ...Object.keys(of(set))])) {
+            const [old, made, now] = [of(was), of(set), of(h)].map(values => own(values, id) ?? null);
             if (old === made || now === old) continue;
             if (now !== made) {
               const included = include.some(toggle => toggle.harness === name && toggle.kind === kind && toggle.id === id);
-              since.push({ ...named(id), harness: name, kind, before: old, now, included });
+              since.push({ ...named(id), harness: name, kind, collection: kind === 'collection' ? collections().find(c => c.id === id)?.name ?? null : null, before: old, now, included });
               if (!included) continue;
             }
-            if (old === null) delete h[map][id]; else h[map][id] = old;
+            if (kind === 'collection') h.collections ??= {};
+            if (old === null) delete of(h)[id]; else of(h)[id] = old;
+            if (kind === 'collection' && !Object.keys(of(h)).length) delete h.collections;
           }
         }
         if (!same(h, harnessOf(result, name))) result.harnesses[name] = h;

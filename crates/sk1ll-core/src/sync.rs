@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
 
 use crate::assignment::Assignment;
+use crate::collections::Collections;
 use crate::hash::{HashCache, Stamp, copy_hash, hash_dir, hash_payload, hash_str};
 use crate::instructions::Rule;
 use crate::machine::{Harness, InstructionsFormat, LinkMode};
@@ -170,6 +171,7 @@ pub mod unmanaged;
 struct Selection<'c> {
     skills: Vec<Skill>,
     rules: Vec<Rule>,
+    collections: Collections,
     /// Content hash of each repo skill a harness was compared against so
     /// far, by skill path: see [`Selection::source_hash`].
     source_hashes: RefCell<BTreeMap<PathBuf, String>>,
@@ -179,9 +181,10 @@ struct Selection<'c> {
 }
 
 impl<'c> Selection<'c> {
-    fn new(repo: &Repo, cache: Option<&'c HashCache>) -> Result<Self> {
+    fn new(repo: &Repo, assignment: &Assignment, cache: Option<&'c HashCache>) -> Result<Self> {
         let (skills, rules) = repo.content()?;
-        Ok(Self { skills, rules, source_hashes: RefCell::default(), cache })
+        let collections = Collections::for_assignment(repo.root(), assignment)?;
+        Ok(Self { skills, rules, collections, source_hashes: RefCell::default(), cache })
     }
 
     /// One look at a skill destination, for planning.
@@ -208,8 +211,7 @@ impl<'c> Selection<'c> {
 
     fn skills_for(&self, assignment: &Assignment, harness: &str) -> Vec<&Skill> {
         let a = assignment.harness(harness);
-        // An item without an Item ID yet has no toggle: the default applies.
-        self.skills.iter().filter(|s| s.id.as_ref().map_or(a.new_skills_default, |id| a.skill_enabled(id))).collect()
+        self.skills.iter().filter(|s| a.skill_enabled(s.id.as_ref(), &self.collections)).collect()
     }
 
     /// Assignment picks rules by Item ID; a rule's own `harnesses:` restricts further.
@@ -218,9 +220,7 @@ impl<'c> Selection<'c> {
         let kind = config.kind.as_deref();
         self.rules
             .iter()
-            .filter(|f| {
-                f.applies_to(harness, kind) && f.id.as_ref().map_or(a.new_rules_default, |id| a.rule_enabled(id))
-            })
+            .filter(|f| f.applies_to(harness, kind) && a.rule_enabled(f.id.as_ref(), &self.collections))
             .collect()
     }
 }
@@ -281,7 +281,7 @@ fn plan_with(
     cache: Option<&HashCache>,
     mut targets: Option<&mut Targets>,
 ) -> Result<Vec<Action>> {
-    let sel = Selection::new(repo, cache)?;
+    let sel = Selection::new(repo, assignment, cache)?;
     // Keep an empty list for disabled items. An item first seen after planning
     // has no result at all, even if it reuses a name from this plan.
     if let Some(targets) = targets.as_deref_mut() {
@@ -383,7 +383,7 @@ pub fn render_instructions(
     let Some(path) = h.instructions_file() else {
         return Ok(Vec::new());
     };
-    let sel = Selection::new(repo, None)?;
+    let sel = Selection::new(repo, assignment, None)?;
     let rules = sel.rules_for(assignment, harness, h);
     Ok(match h.instructions_format {
         InstructionsFormat::Block => {
@@ -422,7 +422,13 @@ pub fn instruction_file_text(file: &RenderedFile, format: InstructionsFormat) ->
 /// off, or as a Conflict when it was edited by hand. Content sk1ll doesn't
 /// manage is left out. Side-effect free; harness changes list it with this.
 pub fn placed(repo: &Repo, hname: &str, harness: &Harness) -> Result<Vec<Action>> {
-    let sel = Selection { skills: Vec::new(), rules: Vec::new(), source_hashes: RefCell::default(), cache: None };
+    let sel = Selection {
+        skills: Vec::new(),
+        rules: Vec::new(),
+        collections: Collections::default(),
+        source_hashes: RefCell::default(),
+        cache: None,
+    };
     let opts = PlanOptions::default();
     let mut skills = Vec::new();
     plan_skills(repo, hname, harness, &sel, &[], opts, &mut skills)?;

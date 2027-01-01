@@ -13,7 +13,7 @@ import { useMutation, useResource } from './hooks';
 import { plural } from './model';
 import { ErrorNotice, Loading, Notice, Panel, PanelToolbar, Pending, SectionTitle } from './shared';
 import { toast } from './toast';
-import type { AppPreferences, AssignmentRestore, ConfigFile, Editor, HarnessChoice, HarnessEffect, HarnessRestore, PathMapping, RestoreParts, Switched } from './types';
+import type { AppPreferences, AssignmentRestore, ConfigFile, Editor, HarnessChoice, HarnessEffect, HarnessRestore, LibraryRestore, PathMapping, RestoredMark, RestoreParts, Switched, ToggleKind } from './types';
 
 export function ConfigurationPanel({ preferredEditor, editors, changed }: {
   // Undefined until the app has looked for editors.
@@ -30,7 +30,7 @@ export function ConfigurationPanel({ preferredEditor, editors, changed }: {
   }, setExported); };
   return <Panel label="Export and restore"><PanelToolbar><SectionTitle>Export and restore</SectionTitle></PanelToolbar>
     <div className="flex flex-col gap-3 p-3.5">
-      <p className="text-sm text-muted-foreground">Save this Machine's Harnesses, Assignment, notifications and app preferences to a file, to restore them here or on another Machine. The file has no credentials, and leaves out the Git backup and linked Machines.</p>
+      <p className="text-sm text-muted-foreground">Save this Machine's Harnesses, Assignment, notifications, favorites, pins, saved searches and app preferences to a file, to restore them here or on another Machine. The file has no credentials, and leaves out the Git backup and linked Machines.</p>
       <div className="flex flex-wrap gap-2">
         <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending || !editors} onClick={run}><Pending pending={exporting.pending}>Export configuration</Pending></Button>
         <Button variant="outline" size="sm" disabled={exporting.pending || opening.pending} onClick={() => void opening.run(api.openConfigFile, chosen => { if (chosen) setFile(chosen); })}>
@@ -48,7 +48,7 @@ export function ConfigurationPanel({ preferredEditor, editors, changed }: {
 }
 
 type Part = keyof RestoreParts | 'app';
-const partLabel: Record<Part, string> = { harnesses: 'Harnesses', assignment: 'Assignment', notifications: 'Desktop notifications', app: 'App preferences' };
+const partLabel: Record<Part, string> = { harnesses: 'Harnesses', assignment: 'Assignment', notifications: 'Desktop notifications', library: 'Favorites, pins and saved searches', app: 'App preferences' };
 const effectLabel: Record<HarnessEffect, string> = { added: 'Added', changed: 'Changed', enabled: 'Turned on', disabled: 'Turned off', unchanged: 'No change' };
 const themeLabel = { system: 'System', light: 'Light', dark: 'Dark' };
 const onOff = (on: boolean) => on ? 'on' : 'off';
@@ -72,13 +72,13 @@ function appChanges(wanted: AppPreferences, current: AppPreferences, editors: Ed
 function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: {
   file: ConfigFile; editors: Editor[]; preferredEditor?: string; onClose: () => void; onRestored: () => void;
 }) {
-  const [parts, setParts] = useState<Record<Part, boolean>>({ harnesses: true, assignment: true, notifications: true, app: true });
+  const [parts, setParts] = useState<Record<Part, boolean>>({ harnesses: true, assignment: true, notifications: true, library: true, app: true });
   const [mappings, setMappings] = useState<PathMapping[]>([]);
   // What the user typed and hasn't previewed yet, by the path in the file.
   const [typed, setTyped] = useState<Record<string, string>>({});
-  const { harnesses, assignment, notifications } = parts;
-  const load = useCallback(() => api.previewRestoreConfig({ document: file.text, parts: { harnesses, assignment, notifications }, mappings }),
-    [file, harnesses, assignment, notifications, mappings]);
+  const { harnesses, assignment, notifications, library } = parts;
+  const load = useCallback(() => api.previewRestoreConfig({ document: file.text, parts: { harnesses, assignment, notifications, library }, mappings }),
+    [file, harnesses, assignment, notifications, library, mappings]);
   const preview = useResource(load, 0);
   const restore = useMutation(undefined, 'Configuration not restored');
   const [stopped, setStopped] = useState<{ complete: boolean; paused: string[]; errors: string[]; previous: string | null }>();
@@ -86,12 +86,12 @@ function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: 
   const { close, ...exit } = useDialogExit(() => (done ? onRestored : onClose)());
   const finish = () => { setDone(true); close(); };
   const data = preview.data;
-  const has: Record<Part, boolean> = { harnesses: false, assignment: false, notifications: false, ...data?.contents, app: !!data?.app };
+  const has: Record<Part, boolean> = { harnesses: false, assignment: false, notifications: false, library: false, ...data?.contents, app: !!data?.app };
   const app = data?.app && parts.app ? appChanges(data.app, readPreferences(preferredEditor), editors) : undefined;
   const unpreviewed = Object.entries(typed).some(([from, to]) => data?.paths.find(path => path.from === from)?.to !== to);
   const problems = (data?.problems.length ?? 0) + (data?.harnesses.filter(h => h.problem).length ?? 0);
   // The Daemon has something to do besides what the app does itself.
-  const daemonWork = !!data && (data.unfinished || !!data.assignment?.changed || !!data.notifications || data.harnesses.some(h => h.effect !== 'unchanged'));
+  const daemonWork = !!data && (data.unfinished || !!data.assignment?.changed || !!data.notifications || marksAdded(data.library) || data.harnesses.some(h => h.effect !== 'unchanged'));
   const changes = daemonWork || Object.keys(app?.apply ?? {}).length > 0;
   const ready = !!data && !preview.error && !preview.loading && !restore.pending && !unpreviewed && problems === 0 && changes;
   const map = (from: string, to: string) => {
@@ -109,7 +109,7 @@ function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: 
   const apply = () => void restore.run(async () => {
     try {
       const result = daemonWork
-        ? await api.restoreConfig({ document: file.text, parts: { harnesses, assignment, notifications }, mappings, fingerprint: data!.fingerprint })
+        ? await api.restoreConfig({ document: file.text, parts: { harnesses, assignment, notifications, library }, mappings, fingerprint: data!.fingerprint })
         : { complete: true, paused: [], errors: [], previous: null };
       // The app's own go last: with the rest refused, nothing changed.
       if (app && result.complete) {
@@ -160,6 +160,7 @@ function RestoreDialog({ file, editors, preferredEditor, onClose, onRestored }: 
           </section>}
           {data.assignment && <AssignmentChanges assignment={data.assignment} />}
           {data.notifications && <section aria-label="Notifications"><h3 className="text-sm font-medium">Desktop notifications</h3><p className="text-sm">Turned {onOff(data.notifications.after)}.</p></section>}
+          {data.library && <LibraryChanges library={data.library} />}
           {app && <section aria-label="App"><h3 className="text-sm font-medium">App preferences</h3>
             {app.rows.length === 0 ? <p className="text-sm text-muted-foreground">No change.</p> : <ul className="text-sm">{app.rows.map(row => <li key={row}>{row}</li>)}</ul>}</section>}
           {data.placed.length > 0 && <section aria-label="Already placed"><h3 className="text-sm font-medium">Already placed by sk1ll</h3>
@@ -198,17 +199,32 @@ function HarnessRow({ row }: { row: HarnessRestore }) {
   </li>;
 }
 
+const marksAdded = (library: LibraryRestore | null) => !!library && Object.values(library).some(rows => rows.length > 0);
+function LibraryChanges({ library }: { library: LibraryRestore }) {
+  const marks = [...library.favorites, ...library.pins], absent = [...new Map(marks.filter(mark => !mark.item).map(mark => [mark.id, mark.name ?? mark.id])).values()];
+  const nameOf = (mark: RestoredMark) => mark.item ? itemName(mark.item) : mark.name ?? mark.id;
+  const rows = [['New favorites', library.favorites.map(nameOf)], ['New pins, after yours', library.pins.map(nameOf)], ['New saved searches', library.searches],
+    ['Saved searches replaced', library.replaced]] as const;
+  return <section aria-label="Favorites, pins and saved searches"><h3 className="text-sm font-medium">Favorites, pins and saved searches</h3>
+    {!marksAdded(library) ? <p className="text-sm text-muted-foreground">No change.</p>
+      : <ul className="text-sm">{rows.map(([label, names]) => names.length > 0 && <li key={label} className="break-words">{label}: {names.join(', ')}</li>)}</ul>}
+    {absent.length > 0 && <p className="mt-1 text-sm text-muted-foreground">Not in this repo, so their marks are kept until they are: {absent.join(', ')}.</p>}
+  </section>;
+}
+
 const itemName = (item: string) => item.slice(item.indexOf(':') + 1);
 
 function AssignmentChanges({ assignment }: { assignment: AssignmentRestore }) {
   const changed = (label: string, value: Switched | null) => value ? [`${label} ${onOff(value.after)}`] : [];
+  const nameOf = (kind: ToggleKind, id: string) => assignment.missing.find(item => item.kind === kind && item.id === id)?.name ?? id;
   return <section aria-label="Assignment"><h3 className="text-sm font-medium">Assignment</h3>
     {!assignment.changed && <p className="text-sm text-muted-foreground">No change.</p>}
     {assignment.new_harnesses_default && <p className="text-sm">A new Harness starts with everything {onOff(assignment.new_harnesses_default.after)}.</p>}
     {assignment.harnesses.length > 0 && <ul className="mt-1 flex flex-col gap-1 text-sm">{assignment.harnesses.map(h => <li key={h.harness} className="break-words">
       <span className="font-medium">{h.harness}</span>: {[...changed('new Skills', h.new_skills_default), ...changed('new Rules', h.new_rules_default),
+        ...h.collections.map(c => `the collection ${c.name ?? nameOf('collection', c.id)} ${c.after === null ? 'not set any more' : onOff(c.after)}`),
         ...(h.on.length ? [`turned on ${h.on.map(itemName).join(', ')}`] : []), ...(h.off.length ? [`turned off ${h.off.map(itemName).join(', ')}`] : [])].join('; ')}
       {!h.synced && <span className="text-muted-foreground"> (not in use here; kept for when it is)</span>}</li>)}</ul>}
-    {assignment.missing.length > 0 && <p className="mt-1 text-sm text-muted-foreground">Not in this repo, so their settings are kept until they are: {assignment.missing.map(item => item.name ?? item.id).join(', ')}.</p>}
+    {assignment.missing.length > 0 && <p className="mt-1 text-sm text-muted-foreground">Not in this repo, so their settings are kept until they are: {assignment.missing.map(({ kind, id }) => `${kind === 'collection' ? 'the collection ' : ''}${nameOf(kind, id)}`).join(', ')}.</p>}
   </section>;
 }

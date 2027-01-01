@@ -245,7 +245,7 @@ fn the_assignment_file_round_trips_and_a_missing_one_is_the_default() {
 
     fs::write(&path, r#"{"harnesses":{"claude":{"skills":{"x":false}}}}"#).unwrap();
     let partial = Assignment::load(&path).unwrap();
-    assert!(!partial.skill_enabled("claude", &id("x")));
+    assert!(!partial.skill_enabled("claude", Some(&id("x")), &Default::default()));
     assert!(partial.harness("claude").new_skills_default);
     fs::write(&path, r#"{"harnesses":{"claude":{"skills":{"":false}}}}"#).unwrap();
     assert!(Assignment::load(&path).is_err(), "an empty id is refused");

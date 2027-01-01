@@ -5,6 +5,9 @@
 //! are kept apart: the new-items defaults are per kind, and a toggle's kind
 //! is known without looking up its item. Imports are skills.
 //!
+//! A harness can also have a [collection](crate::collections) on or off.
+//! What that makes of its items, [`Collections::resolve`] decides.
+//!
 //! Each machine owns its assignment (ADR 0004), keyed by harness name and
 //! kept as a local file. A missing file means everything is enabled
 //! everywhere.
@@ -21,6 +24,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::collections::{Collections, Decided};
 use crate::config_file::{Staged, existing_mode, sync_dir};
 use crate::instructions::write_file;
 use crate::real_path::real_path;
@@ -46,8 +50,8 @@ impl Default for Assignment {
     }
 }
 
-/// One harness's toggles. An item is enabled if explicitly toggled on, or if
-/// it has no toggle and the matching default is on.
+/// One harness's toggles. An item without one follows the collections it is
+/// in that are set here, else the matching default ([`Collections::resolve`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HarnessAssignment {
     #[serde(default = "yes")]
@@ -58,6 +62,9 @@ pub struct HarnessAssignment {
     pub skills: BTreeMap<ItemId, bool>,
     #[serde(default)]
     pub rules: BTreeMap<ItemId, bool>,
+    /// Collections by ID: on, or off; one that isn't here decides nothing.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub collections: BTreeMap<ItemId, bool>,
 }
 
 fn yes() -> bool {
@@ -75,6 +82,7 @@ impl HarnessAssignment {
             new_rules_default: enabled,
             skills: BTreeMap::new(),
             rules: BTreeMap::new(),
+            collections: BTreeMap::new(),
         }
     }
 
@@ -83,27 +91,29 @@ impl HarnessAssignment {
         Self::uniform(false)
     }
 
-    pub fn skill_enabled(&self, id: &ItemId) -> bool {
-        self.skills.get(id).copied().unwrap_or(self.new_skills_default)
+    /// Whether a Skill or Import is on here. `None`: it has no Item ID yet.
+    pub fn skill_enabled(&self, id: Option<&ItemId>, collections: &Collections) -> bool {
+        collections.resolve(self, false, id).enabled
     }
 
-    pub fn rule_enabled(&self, id: &ItemId) -> bool {
-        self.rules.get(id).copied().unwrap_or(self.new_rules_default)
+    pub fn rule_enabled(&self, id: Option<&ItemId>, collections: &Collections) -> bool {
+        collections.resolve(self, true, id).enabled
     }
 
-    /// One value of this entry: an item's explicit toggle (`None`: it has
-    /// none), or a default.
+    /// One value of this entry: an item's explicit toggle or a collection's
+    /// setting (`None`: it has none), or a default.
     pub fn value(&self, kind: ToggleKind, item_id: Option<&ItemId>) -> Option<bool> {
         match kind {
             ToggleKind::Skill => self.skills.get(item_id?).copied(),
             ToggleKind::Rule => self.rules.get(item_id?).copied(),
+            ToggleKind::Collection => self.collections.get(item_id?).copied(),
             ToggleKind::NewSkillsDefault => Some(self.new_skills_default),
             ToggleKind::NewRulesDefault => Some(self.new_rules_default),
         }
     }
 
     /// Every value of this entry, as `(kind, item, value)`: both defaults,
-    /// then each explicit toggle.
+    /// then each explicit toggle and collection.
     pub fn values(&self) -> Vec<(ToggleKind, Option<ItemId>, bool)> {
         let defaults = [
             (ToggleKind::NewSkillsDefault, None, self.new_skills_default),
@@ -111,7 +121,8 @@ impl HarnessAssignment {
         ];
         let skills = self.skills.iter().map(|(id, v)| (ToggleKind::Skill, Some(id.clone()), *v));
         let rules = self.rules.iter().map(|(id, v)| (ToggleKind::Rule, Some(id.clone()), *v));
-        defaults.into_iter().chain(skills).chain(rules).collect()
+        let collections = self.collections.iter().map(|(id, v)| (ToggleKind::Collection, Some(id.clone()), *v));
+        defaults.into_iter().chain(skills).chain(rules).chain(collections).collect()
     }
 }
 
@@ -121,14 +132,16 @@ impl HarnessAssignment {
 pub enum ToggleKind {
     Skill,
     Rule,
+    /// A collection, by its ID in `item_id`.
+    Collection,
     NewSkillsDefault,
     NewRulesDefault,
 }
 
 impl ToggleKind {
-    /// Whether `item_id` is required (item toggles) or must be absent (defaults).
+    /// Whether `item_id` is required (items and collections) or must be absent (defaults).
     pub fn has_item(self) -> bool {
-        matches!(self, Self::Skill | Self::Rule)
+        matches!(self, Self::Skill | Self::Rule | Self::Collection)
     }
 
     /// Whether a change that replaced `earlier` can be undone by setting it
@@ -140,8 +153,8 @@ impl ToggleKind {
 }
 
 /// One change to one value of a harness's Assignment ([`Assignment::apply`]):
-/// an item toggle, which `value: None` clears so the item follows the
-/// default again, or a default, which always needs a value.
+/// an item toggle or a collection's setting, which `value: None` clears so
+/// that it decides nothing here any more, or a default, which always needs a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Toggle<'a> {
     pub harness: &'a str,
@@ -165,7 +178,7 @@ impl Toggle<'_> {
 /// Why a [`Toggle`] has the wrong shape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum InvalidToggle {
-    #[error("skill and rule toggles need an `item_id`")]
+    #[error("skill, rule and collection toggles need an `item_id`")]
     MissingItemId,
     #[error("defaults take no `item_id`")]
     UnexpectedItemId,
@@ -175,16 +188,23 @@ pub enum InvalidToggle {
 
 /// The items that exist, by kind: those a changed default gives an explicit
 /// toggle with its earlier value ([`Assignment::apply`]). With none, a
-/// changed default applies to every item without a toggle.
+/// changed default applies to every item without a toggle. One that follows a
+/// collection gets no toggle, which would take it out of the collection's hands.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExistingItems {
     skills: BTreeSet<ItemId>,
     rules: BTreeSet<ItemId>,
+    collections: Collections,
 }
 
 impl ExistingItems {
     pub fn new(skills: impl IntoIterator<Item = ItemId>, rules: impl IntoIterator<Item = ItemId>) -> Self {
-        Self { skills: skills.into_iter().collect(), rules: rules.into_iter().collect() }
+        Self { skills: skills.into_iter().collect(), rules: rules.into_iter().collect(), ..Self::default() }
+    }
+
+    /// The collections the items may follow.
+    pub fn with_collections(self, collections: Collections) -> Self {
+        Self { collections, ..self }
     }
 }
 
@@ -292,12 +312,12 @@ impl Assignment {
         self.harnesses.get(harness).unwrap_or(unset)
     }
 
-    pub fn skill_enabled(&self, harness: &str, id: &ItemId) -> bool {
-        self.harness(harness).skill_enabled(id)
+    pub fn skill_enabled(&self, harness: &str, id: Option<&ItemId>, collections: &Collections) -> bool {
+        self.harness(harness).skill_enabled(id, collections)
     }
 
-    pub fn rule_enabled(&self, harness: &str, id: &ItemId) -> bool {
-        self.harness(harness).rule_enabled(id)
+    pub fn rule_enabled(&self, harness: &str, id: Option<&ItemId>, collections: &Collections) -> bool {
+        self.harness(harness).rule_enabled(id, collections)
     }
 
     pub fn set_skill(&mut self, harness: &str, id: &ItemId, enabled: bool) {
@@ -313,7 +333,9 @@ impl Assignment {
     /// has without an entry if it has none ([`Self::new_harnesses_default`]).
     pub fn value(&self, harness: &str, kind: ToggleKind, item_id: Option<&ItemId>) -> Option<bool> {
         match kind {
-            ToggleKind::Skill | ToggleKind::Rule => self.harnesses.get(harness)?.value(kind, item_id),
+            ToggleKind::Skill | ToggleKind::Rule | ToggleKind::Collection => {
+                self.harnesses.get(harness)?.value(kind, item_id)
+            }
             ToggleKind::NewSkillsDefault | ToggleKind::NewRulesDefault => self.harness(harness).value(kind, None),
         }
     }
@@ -322,8 +344,8 @@ impl Assignment {
     /// `None` if it sets what is already there ([`Self::value`]). A
     /// harness without an entry gets one with what it had without it. A
     /// changed default first gives each of the `existing` items of its kind
-    /// without a toggle an explicit one with the current default, so the
-    /// new default only affects items that appear later.
+    /// that follows the default an explicit toggle with the current one, so
+    /// the new default only affects items that appear later.
     pub fn apply(&mut self, toggle: Toggle<'_>, existing: &ExistingItems) -> Result<Option<Applied>, InvalidToggle> {
         toggle.validate()?;
         let Toggle { harness, kind, item_id, value } = toggle;
@@ -334,25 +356,29 @@ impl Assignment {
         let mut materialized = Vec::new();
         let h = self.entry(harness);
         match (kind, item_id, value) {
-            (ToggleKind::Skill | ToggleKind::Rule, Some(id), value) => {
-                let toggles = if kind == ToggleKind::Skill { &mut h.skills } else { &mut h.rules };
+            (ToggleKind::Skill | ToggleKind::Rule | ToggleKind::Collection, Some(id), value) => {
+                let toggles = match kind {
+                    ToggleKind::Skill => &mut h.skills,
+                    ToggleKind::Rule => &mut h.rules,
+                    _ => &mut h.collections,
+                };
                 match value {
                     Some(enabled) => toggles.insert(id.clone(), enabled),
                     None => toggles.remove(id),
                 };
             }
             (ToggleKind::NewSkillsDefault | ToggleKind::NewRulesDefault, None, Some(enabled)) => {
-                let (item_kind, default, toggles, ids) = match kind {
-                    ToggleKind::NewSkillsDefault => {
-                        (ToggleKind::Skill, &mut h.new_skills_default, &mut h.skills, &existing.skills)
-                    }
-                    _ => (ToggleKind::Rule, &mut h.new_rules_default, &mut h.rules, &existing.rules),
+                let rules = kind == ToggleKind::NewRulesDefault;
+                let ids = if rules { &existing.rules } else { &existing.skills };
+                let follow = |id: &&ItemId| existing.collections.resolve(h, rules, Some(id)).by == Decided::Default;
+                let following: Vec<ItemId> = ids.iter().filter(follow).cloned().collect();
+                let (item_kind, default, toggles) = match kind {
+                    ToggleKind::NewSkillsDefault => (ToggleKind::Skill, &mut h.new_skills_default, &mut h.skills),
+                    _ => (ToggleKind::Rule, &mut h.new_rules_default, &mut h.rules),
                 };
-                for id in ids {
-                    if !toggles.contains_key(id) {
-                        toggles.insert(id.clone(), *default);
-                        materialized.push(Materialized { kind: item_kind, item_id: id.clone(), value: *default });
-                    }
+                for id in following {
+                    toggles.insert(id.clone(), *default);
+                    materialized.push(Materialized { kind: item_kind, item_id: id, value: *default });
                 }
                 *default = enabled;
             }
@@ -370,13 +396,13 @@ impl Assignment {
         added
     }
 
-    /// Sets both defaults and every explicit toggle of `harness`, so that
-    /// every item, known here or not, has that value there.
+    /// Sets both defaults, every explicit toggle and every collection's
+    /// setting of `harness`, so that every item, known here or not, has that value there.
     pub fn set_harness(&mut self, harness: &str, enabled: bool) {
         let a = self.entry(harness);
         a.new_skills_default = enabled;
         a.new_rules_default = enabled;
-        a.skills.values_mut().chain(a.rules.values_mut()).for_each(|v| *v = enabled);
+        a.skills.values_mut().chain(a.rules.values_mut()).chain(a.collections.values_mut()).for_each(|v| *v = enabled);
     }
 
     /// Moves `from`'s toggles and defaults to `to`, replacing any `to` had.

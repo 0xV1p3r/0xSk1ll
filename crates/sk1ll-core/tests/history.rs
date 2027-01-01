@@ -738,3 +738,56 @@ fn a_repo_in_a_subdirectory_works_the_same() {
     apply(&repo, &request("A", &deleted.last_commit), false).unwrap();
     assert!(read(&root.join("personal/pdf/SKILL.md")).ends_with("one\n"));
 }
+
+#[test]
+fn every_item_says_when_it_last_changed_and_where_that_comes_from() {
+    use ChangedSource::{Commit, Draft};
+    let s = Scratch::new();
+    let repo = s.committed();
+    let root = repo.root();
+    let commit_at = |at: i64| {
+        git(root, &["add", "-A"]);
+        let mut commit = sk1ll_testkit::git::command(root);
+        commit.env("GIT_COMMITTER_DATE", format!("@{at} +0000")).args(["commit", "--quiet", "-m", "x"]);
+        assert!(commit.status().unwrap().success());
+    };
+    let changes = || -> Vec<(String, ChangedSource, Option<i64>)> {
+        last_changes(&repo).unwrap().into_iter().map(|c| (c.item.to_string(), c.source, c.at)).collect()
+    };
+    let row = |item: &str, source, at| (item.to_string(), source, at);
+    skill(root, "personal/pdf", "pdf", Some("A"), "one");
+    skill(root, "personal/web", "web", None, "one");
+    write(&root.join("instructions/style.md"), "---\nid: S\n---\nBrief.\n");
+    commit_at(1_000_000);
+    // A rename, and a commit of something else.
+    git(root, &["mv", "personal/pdf", "personal/docs"]);
+    commit_at(2_000_000);
+    write(&root.join("README.md"), "x");
+    commit_at(3_000_000);
+    let committed = [
+        row("rule:style", Commit, Some(1_000_000)),
+        row("skill:docs", Commit, Some(2_000_000)),
+        row("skill:web", Commit, Some(1_000_000)),
+    ];
+    let named = |mut rows: Vec<(String, ChangedSource, Option<i64>)>| {
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    };
+    assert_eq!(named(changes()), committed);
+
+    // An Item ID no commit has is a Draft change; so is any edit, and it is
+    // as old as its newest file. A deletion has no time.
+    let draft = root.join("personal/web/notes.md");
+    write(&draft, "x");
+    let file = fs::File::options().write(true).open(&draft).unwrap();
+    file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_000_000)).unwrap();
+    fs::remove_file(root.join("instructions/style.md")).unwrap();
+    assert_eq!(
+        named(changes()),
+        [
+            row("rule:style", Draft, None),
+            row("skill:docs", Commit, Some(2_000_000)),
+            row("skill:web", Draft, Some(4_000_000)),
+        ]
+    );
+}

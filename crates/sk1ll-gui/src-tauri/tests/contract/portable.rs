@@ -43,12 +43,19 @@ pub fn golden() -> Value {
             synced: true,
             new_skills_default: Some(on),
             new_rules_default: None,
+            collections: vec![CollectionChange {
+                id: id("01J0RELEASE"),
+                name: Some("Release work".into()),
+                before: None,
+                after: Some(true),
+            }],
             on: vec![item("skill:deploy")],
             off: vec![item("rule:style")],
         }],
         missing: vec![
             MissingItem { kind: ToggleKind::Skill, id: id("01J0GONE"), name: Some("gone".into()) },
             MissingItem { kind: ToggleKind::Rule, id: id("01J0OTHER"), name: None },
+            MissingItem { kind: ToggleKind::Collection, id: id("01J0ELSEWHERE"), name: Some("Elsewhere".into()) },
         ],
     };
     let placement = |kind: &str| PlacementView {
@@ -95,6 +102,16 @@ pub fn golden() -> Value {
             }],
             assignment: Some(assignment),
             notifications: Some(on),
+            library: Some(LibraryRestore {
+                favorites: vec![RestoredMark {
+                    id: id("01J0DEPLOY"),
+                    item: Some(item("skill:deploy")),
+                    name: Some("deploy".into()),
+                }],
+                pins: vec![RestoredMark { id: id("01J0GONE"), item: None, name: None }],
+                searches: vec!["Drafts".into()],
+                replaced: vec!["Docs".into()],
+            }),
             app: Some(app()),
             placed: vec![placement("remove")],
             sync: vec![placement("create")],

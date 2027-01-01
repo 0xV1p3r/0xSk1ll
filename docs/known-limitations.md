@@ -86,6 +86,10 @@ show up as one. The settings before and after are right in each case. The
 time shown is when sk1ll recorded the change, so a hand edit made while no
 daemon ran has the time it was noticed.
 
+What a collection held at the time is not recorded. A comparison shows which
+items a collection's setting turned on or off by what it holds now. A change of
+what it holds is in the repo's history and not in this one.
+
 If the history can't be read, sk1ll keeps the file as
 `assignment-history.json.unreadable`, replacing an earlier one, and goes on
 with what it could read. Snapshots that could not be read are only in that
@@ -97,7 +101,7 @@ The machine lock is a set of OS file locks, one for each file an engine
 writes outside the repo, the harness directories and sk1ll's state
 directory: the state file, `machine.toml`, `assignment.json` and the files
 kept beside the state file (`assignment-revision.json`, `assignment-history.json`,
-`machine-identity.json`, `peers.json`, the notifications shown). Each lock is keyed on the file's real path (with every symlink
+`library.json`, `machine-identity.json`, `peers.json`, the notifications shown). Each lock is keyed on the file's real path (with every symlink
 resolved, the file's own included). The lock files are all kept in `locks/`
 in sk1ll's state directory (`SK1LL_STATE_DIR`, default
 `$XDG_STATE_HOME/sk1ll`), each named by a hash of the real path it stands
@@ -363,6 +367,60 @@ your version keeps the whole file, so the other Machine's tag changes have to be
 again. Committed changes go through `sk1ll resolve`, which merges lines that
 don't touch each other. A deleted item's tags stay in the file.
 
+## Collections edited on two Machines
+
+All collections are in `collections.toml`, so the same holds for them: edits
+made on two Machines clash there even when they were of different collections,
+and keeping your version keeps the whole file. A file that a merge left
+unreadable stops sync on every Machine that has a collection on or off.
+Machines without one go on.
+
+A merge can leave two collections with the same name. `sk1ll lint` lists them
+with their IDs, and commands want the ID then.
+
+## When an item last changed
+
+The Library and `sk1ll list` read the time of a Draft change from the files. A
+tool that sets or keeps modification times, such as `cp -p`, makes the change
+look older or newer. A change that only deletes files has no time. For a
+committed item it is the commit's time, by the clock of the Machine that made
+it.
+
+In a shallow clone, the oldest commit it has counts as the one that changed
+every item it holds. The first read after a commit goes through the whole
+history, like [Item history](#item-history).
+
+## Favorites, pins and saved searches
+
+They are this Machine's own and aren't backed up. Export the configuration to
+keep them. Marks of items that no longer exist stay in `library.json`, since the
+item may come back.
+
+A bulk change of tags or of a collection is one change to one file, so the
+limits of [tags edited on two Machines](#tags-edited-on-two-machines) hold for
+it too.
+
+## Relations
+
+Requirements and recommendations are all in `relations.toml`, so two Machines
+that both edit it clash there as they do for [tags](#tags-edited-on-two-machines).
+
+What an item mentions is read from the wording of its Markdown and text files.
+Only clear wording in English counts, so a mention can be missed, and now and
+then one is wrong. Files over 1 MiB, and what is beyond 32 MiB for the whole
+repo, are not read. Outside Unix, no mentions are found.
+
+Nothing stops a requirement from being unmet. The app and the commands warn
+before a change of theirs, but not before a Harness takes over another's
+Assignment (`--copy-from`), before an earlier Assignment is restored, or when a
+Pull, a hand edit or a linked Machine changes something. `sk1ll relations`
+shows what is unmet afterwards.
+
+A linked Machine's Assignment is checked against its last report. That doesn't
+say which Harnesses take no Rules, or which Harnesses a Rule is for there, so
+this Machine's copy of the Rule is used and every Harness is taken to accept
+both kinds. The requirements are those of this Machine's `relations.toml`.
+
 ## Import checks run from this Machine
 
 A check fetches each Import's source with your Git and SSH configuration. The source comes from `sk1ll.toml`, which a linked Machine
@@ -375,7 +433,8 @@ transports are allowed.
 Assignment keeps toggles for Item IDs no item has. They are inert, and nothing
 clears them, since the item may come back with a later commit or a Restore.
 Turning a whole Harness on or off (`sk1ll assign <harness> --all`) sets
-them too.
+them too. The same goes for the setting of a deleted collection, which
+`sk1ll collection list` shows and `sk1ll collection unset <id>` removes.
 
 ## Linked Machines
 

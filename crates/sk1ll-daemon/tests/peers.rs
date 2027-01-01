@@ -10,9 +10,10 @@ use std::time::Duration;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AddPeerRequest, AnswerPeerRequest, AssignmentOrigin, BackupChange, BackupState, CheckStep, CloneRequest,
-    CopyAssignmentRequest, DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage, LinkState, PeerCheck,
-    PeerProblem, PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest,
-    SetPeerDestinations, SetUpKeyRequest, Settlement, Source, TailnetState, TrustHostRequest,
+    CopyAssignmentRequest, CreateCollection, DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage,
+    LinkState, PeerCheck, PeerProblem, PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest,
+    PullResult, ResolveRequest, SetPeerDestinations, SetUpKeyRequest, Settlement, Source, TailnetState,
+    TrustHostRequest,
 };
 use sk1ll_proto::{AssignmentChanges, Expected, ItemRef, MachineStatus, ToggleChange, ToggleKind};
 use sk1ll_testkit::daemon::{DaemonMachine, HARNESS, skill_id};
@@ -1022,7 +1023,7 @@ async fn another_machines_assignment_changes_only_with_its_leave_and_against_its
     let heads = (desktop.head(), laptop.head());
     let off = toggle("x", false, seen_now.revision);
     let update = desktop.client.call::<ep::SetPeerAssignment>("beta", &off).await.unwrap();
-    assert!(!update.assignment.skill_enabled(HARNESS, &skill_id("x")));
+    assert!(!update.assignment.skill_enabled(HARNESS, Some(&skill_id("x")), &Default::default()));
     assert_eq!(laptop.harness_skill("x"), None);
     assert!(desktop.harness_skill("x").is_some(), "the other Machine's own is its own");
     assert_eq!((desktop.head(), laptop.head()), heads, "no commit");
@@ -1089,6 +1090,78 @@ async fn another_machines_assignment_changes_only_with_its_leave_and_against_its
     connected(&desktop, &laptop).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(laptop.client.assignment().await.unwrap().revision, copied.revision, "nothing was queued");
+}
+
+/// What a collection holds travels with the repo; where it is on is each
+/// Machine's own, and is changed on another only if it knows collections.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn collections_are_shared_and_set_only_on_a_machine_that_knows_them() {
+    let (a, mut b) = two().await;
+    b.client.call::<ep::LetPeerManage>("alpha", &LetPeerManage { allow: true }).await.unwrap();
+    let new = CreateCollection { name: "Docs".into(), description: None, items: vec![ItemRef::Skill("x".into())] };
+    let docs = a.client.call::<ep::CreateCollection>((), &new).await.unwrap();
+    let commit = a.commit_all().await.sha;
+    applied(&b, &commit).await;
+    let there = eventually(|| async {
+        let peer = peer(&a, "beta").await.filter(|p| p.manageable)?;
+        let known = peer.report.as_ref()?.collections.clone()?;
+        known.iter().any(|c| c.id == docs.id && c.name == "Docs").then_some(peer)
+    })
+    .await;
+    let off = |revision| {
+        let change = ToggleChange {
+            harness: HARNESS.into(),
+            kind: ToggleKind::Collection,
+            item_id: Some(docs.id.clone()),
+            name: None,
+            enabled: Some(false),
+        };
+        AssignmentChanges { changes: vec![change], expected: Some(Expected { revision }), ..Default::default() }
+    };
+    let revision = there.assignment.unwrap().revision;
+    let set = a.client.call::<ep::SetPeerAssignment>("beta", &off(revision)).await.unwrap();
+    assert_eq!(b.harness_skill("x"), None);
+    assert!(a.harness_skill("x").is_some(), "on here as before");
+
+    // A copy from there brings the setting.
+    eventually(|| async { (peer(&a, "beta").await?.assignment?.revision == set.revision).then_some(()) }).await;
+    let harness = |machine: Option<&str>| HarnessOf { machine: machine.map(Into::into), harness: HARNESS.into() };
+    let here = a.client.assignment().await.unwrap().revision;
+    let copy = |from, to, revision| CopyAssignmentRequest {
+        from: harness(from),
+        to: harness(to),
+        expected: Expected { revision },
+    };
+    let copied = a.client.call::<ep::CopyAssignment>((), &copy(Some("beta"), None, here)).await.unwrap();
+    assert_eq!(copied.assignment.harness(HARNESS).collections.get(&docs.id), Some(&false));
+    assert_eq!(a.harness_skill("x"), None);
+
+    // An older sk1ll's report has no collections: neither a change of one
+    // nor a copy with one is sent to it; anything else is.
+    a.cut("beta");
+    b.stop();
+    let mut raw = Raw::as_peer(&b, &a).await;
+    let mut state = raw.hear_type("state").await;
+    state["machine"] = serde_json::json!({ "id": "ignored", "name": "beta" });
+    state["may_manage"] = true.into();
+    state["report"].as_object_mut().unwrap().remove("collections").expect("this one reports them");
+    raw.say(state).await;
+    let old =
+        async || peer(&a, "beta").await.filter(|p| p.manageable && p.report.as_ref().unwrap().collections.is_none());
+    let revision = eventually(old).await.assignment.unwrap().revision;
+    for refused in [
+        a.client.call::<ep::SetPeerAssignment>("beta", &off(revision)).await,
+        a.client.call::<ep::CopyAssignment>((), &copy(None, Some("beta"), revision)).await,
+    ] {
+        let error = refused.unwrap_err();
+        assert!(error.status == Some(400) && error.message.contains("beta reports no collections"), "{error}");
+    }
+    let client = a.client.clone();
+    let write =
+        tokio::spawn(async move { client.call::<ep::SetPeerAssignment>("beta", &toggle("x", false, revision)).await });
+    assert_eq!(raw.hear_type("set").await["changes"]["changes"][0]["kind"], "skill", "the first one sent");
+    drop(raw);
+    write.await.unwrap().unwrap_err();
 }
 
 /// A connection that ends between the change and its answer: the user is

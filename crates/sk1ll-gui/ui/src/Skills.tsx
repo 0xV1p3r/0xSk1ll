@@ -1,7 +1,8 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, ChevronDown, Code, File, Folder, LoaderCircle, SquareTerminal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -12,16 +13,22 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip
 import { toast } from './toast';
 import { api, errorMessage } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
-import { ChangeBadge, Confirm, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending } from './shared';
+import { ChangeBadge, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, When } from './shared';
 import { plural, searchScore } from './model';
-import { FilterBar, MatchRow, harnessesOf, isFiltered, noFilters, typeLabels, useContentSearch, type LibraryFilters } from './LibrarySearch';
+import { changedText, fromSaved, harnessesOf, inOrder, isFiltered, markable, noFilters, passes, placements, toSaved, typeLabels, type LibraryFacts, type LibraryFilters, type LibrarySort } from './library';
+import { MarkButtons, movePin, type Marking } from './LibraryMarks';
+import { FilterBar, MatchRow, useContentSearch } from './LibrarySearch';
+import { BulkBar, useSelection } from './LibrarySelection';
+import { SavedSearches } from './SavedSearches';
 import { FindingsBadge, ItemFindings, RepoFindings, findingsLabel } from './Diagnostics';
 import { RowTags, TagEditor } from './Tags';
 import { Usage } from './Usage';
 import { DeletedItems, HistoryView } from './ItemHistory';
+import { Relations } from './Relations';
+import { ConfirmImpact } from './impact';
 import { SkillFile, canLeaveFile, type FileEditState, type FileLinks, type FileTarget } from './SkillFile';
 import { unifiedDiff } from './textDiff';
-import type { ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, PeersView, StatusView } from './types';
+import type { CollectionView, ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, ItemChanged, LibraryMarks, PeersView, SavedSearch, StatusView } from './types';
 
 const loadEditors = () => api.editors(true);
 const keyFor = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
@@ -52,7 +59,6 @@ function DraftBadge({ entry }: { entry: ContentEntry }) {
 // A request from another screen; every new object is applied, even when the Library is already open.
 // `open` is an item key (`entry.item ?? 'unmanaged:' + name`) whose dialog to open.
 export type SkillsHandoff = { search?: string; filter?: ContentType; create?: 'skill' | 'rule'; open?: string };
-export type LibrarySort = { column: 'name' | 'type'; descending: boolean };
 // What the Library returns to after another screen; the App holds it.
 export type LibrarySession = { search: string; filters: LibraryFilters; sort: LibrarySort; scroll: number };
 export const newLibrarySession: LibrarySession = { search: '', filters: noFilters, sort: { column: 'name', descending: false }, scroll: 0 };
@@ -62,8 +68,8 @@ const settleMs = 10000;
 // The open item. `entry` is what to show until the list has it (`arrived`): a read that began before the write can
 // come in after it. `type` is the type to wait for, since a fork keeps its key. A new `visit` starts the dialog afresh.
 type Selection = { key: string; visit: number; harness?: string; path?: string; line?: number | null; type?: ContentType; entry?: ContentEntry; arrived?: boolean };
-export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, peers, handoff = noHandoff, session, checklist = false, disconnected }: {
-  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; peers: Resource<PeersView>; entries: ContentEntry[]; revision: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
+export function Skills({ fileEditState, entries, revision, changed, reviewDraft, assignment, addImport, status, peers, marksRevision = 0, handoff = noHandoff, session, checklist = false, disconnected }: {
+  fileEditState?: RefObject<FileEditState>; handoff?: SkillsHandoff; session?: RefObject<LibrarySession>; status: StatusView; peers: Resource<PeersView>; entries: ContentEntry[]; revision: number; /** Moves on with each change of the favorites, pins and saved searches. */ marksRevision?: number; changed: () => void; reviewDraft: (item?: string) => void; assignment: (item: string, harness: string) => void; addImport: () => void;
   /** The getting-started checklist shows, with its own buttons for an empty Library. */
   checklist?: boolean;
   /** Why nothing can be saved right now. */
@@ -168,20 +174,68 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const matches = new Map(contents.results?.items.map(value => [value.item, value]));
   const tags = [...new Set(entries.flatMap(value => value.tags))].sort((a, b) => a.localeCompare(b));
   const harnesses = [...new Set([...status.report.harnesses.map(harness => harness.name), ...entries.flatMap(harnessesOf)])].sort((a, b) => a.localeCompare(b));
-  // A tag or Harness that is gone can't be chosen any more, so it stops filtering too.
-  const goneTag = !!filters.tag && !tags.includes(filters.tag), goneHarness = !!filters.harness && !harnesses.includes(filters.harness);
-  useEffect(() => { if (goneTag || goneHarness) changeFilters({ ...goneTag && { tag: '' }, ...goneHarness && { harness: '' } }); }, [goneTag, goneHarness, changeFilters]);
-  const visible = entries.filter(value => (filters.type === 'all' || value.type === filters.type)
-      && (!filters.tag || goneTag || value.tags.includes(filters.tag)) && (!filters.harness || goneHarness || harnessesOf(value).includes(filters.harness))
-      // Until the diagnostics are there, there is nothing to filter by.
-      && (!filters.diagnostics || !lint.data || findingsOf(value).length > 0)
-      && (searchScore(search, value.name, value.description, ...value.tags) > 0 || matches.has(keyFor(value))))
-    .sort((a, b) => ((sort.column === 'type' ? typeLabels[a.type].localeCompare(typeLabels[b.type]) : 0) || a.name.localeCompare(b.name)) * (sort.descending ? -1 : 1));
+  const library = useResource(api.library, `${revision} ${marksRevision}`), collections = useResource(api.collections, revision);
+  const view = library.data, groups = collections.data?.collections ?? noCollections;
+  // A tag, Harness or collection that is gone can't be chosen any more, so it stops filtering too.
+  const goneFilters = (wanted: LibraryFilters): Partial<LibraryFilters> => ({ ...wanted.tag && !tags.includes(wanted.tag) && { tag: '' }, ...wanted.harness && !harnesses.includes(wanted.harness) && { harness: '' },
+    ...wanted.collection && collections.data && !collections.data.problem && !groups.some(({ id }) => id === wanted.collection) && { collection: '' } });
+  const active = { ...filters, ...goneFilters(filters) }, gone = Object.keys(goneFilters(filters)).join(' ');
+  useEffect(() => { if (gone) changeFilters(Object.fromEntries(gone.split(' ').map(name => [name, '']))); }, [gone, changeFilters]);
+  const marks = view ?? noMarks, setLibrary = library.setData;
+  const setMarks = useCallback((next: LibraryMarks) => setLibrary(previous => previous && { ...previous, ...next }), [setLibrary]);
+  const changes = useMemo(() => view && new Map((view.changed_problem ? [] : view.changed).map(value => [value.item, value])), [view]);
+  const places = useMemo(() => placements(entries, status.report, view), [entries, status.report, view]);
+  const members = useMemo(() => new Set(groups.find(({ id }) => id === filters.collection)?.items.map(item => item.id)), [groups, filters.collection]);
+  const selection = useSelection(entries);
+  const marking: Marking = { marks, present: id => selection.byId.has(id), disabled: disconnected ?? (view ? undefined : 'The favorites and pins are not there yet'),
+    edit: request => void api.editLibrary(request).then(setMarks, error => toast({ title: 'Favorites and pins not changed', description: errorMessage(error), tone: 'destructive' })) };
+  // Until the diagnostics or the times are there, there is nothing to filter by.
+  const facts: LibraryFacts = { marks, placements: places, changed: changes, findings: lint.data && findingsOf, members, now: (library.updatedAt ?? 0) };
+  const searched = entries.filter(value => searchScore(search, value.name, value.description, ...value.tags) > 0 || matches.has(keyFor(value)));
+  const visible = inOrder(searched.filter(value => passes(value, active, facts)), sort, marks.pins, changes);
+  // Items a filter leaves out only because what it asks isn't known.
+  const unplacedUnknown = active.placement === 'unplaced' || active.placement === 'placed' ? searched.filter(value => passes(value, { ...active, placement: 'unknown' }, facts)).length : 0;
+  const undated = active.days && changes ? searched.filter(value => passes(value, { ...active, days: 0 }, facts) && (value.item ? changes.get(value.item)?.at : null) == null).length : 0;
+  const shownIds = visible.filter(markable).map(value => value.id), shownSelected = shownIds.filter(id => selection.selected.has(id));
+  const anchor = useRef<string>(undefined), shift = useRef(false);
+  // With Shift, everything from the item selected last up to this one goes the same way.
+  const select = (id: string, on: boolean) => {
+    const [from, to] = [shownIds.indexOf(anchor.current ?? id), shownIds.indexOf(id)];
+    selection.set(shift.current && from >= 0 ? shownIds.slice(Math.min(from, to), Math.max(from, to) + 1) : [id], on);
+    anchor.current = id; shift.current = false;
+  };
+  const rowKey = (event: KeyboardEvent<HTMLTableRowElement>, value: ContentEntry) => {
+    if (event.target !== event.currentTarget) return;
+    const id = markable(value) ? value.id : undefined, command = event.metaKey || event.ctrlKey;
+    const arrow = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
+    if (['Enter', ' '].includes(event.key)) open(keyFor(value));
+    else if (arrow && event.altKey) { if (!id) return; movePin(marking, id, arrow < 0); }
+    else if (arrow && !command) {
+      const rows = [...event.currentTarget.parentElement!.querySelectorAll<HTMLElement>('tr[tabindex]')], next = rows[rows.indexOf(event.currentTarget) + arrow];
+      const reached = visible[visible.indexOf(value) + arrow];
+      if (event.shiftKey) { selection.set([value, reached].flatMap(item => item && markable(item) ? [item.id] : []), true); if (reached && markable(reached)) anchor.current = reached.id; }
+      next?.focus();
+    } else if (event.key === 'x' && !command && !event.altKey) { if (id) select(id, !selection.selected.has(id)); }
+    else if (event.key.toLowerCase() === 'a' && command && !event.shiftKey) selection.set(shownIds, true);
+    else if (event.key === 'Escape' && selection.selected.size) selection.clear();
+    else return;
+    event.preventDefault();
+  };
+  const run = ({ name, search, filters: saved }: SavedSearch) => {
+    const wanted = fromSaved(saved), gone = goneFilters(wanted);
+    setSearch(search); setFilters({ ...wanted, ...gone });
+    const lost = ['tag' in gone && `the tag ${wanted.tag}`, 'harness' in gone && `the Harness ${wanted.harness}`, 'collection' in gone && 'its collection'].filter(Boolean).join(' and ');
+    if (lost) toast({ title: `${name} finds more than it did`, description: `There is no longer ${lost}, so the search goes on without.`, tone: 'warning' });
+  };
+  const current = { search: search.trim(), filters: toSaved(active) };
+  const collectionName = (id: string) => groups.find(group => group.id === id)?.name;
+  const linked = !!peers.data?.peers.length;
   const searchInput = useRef<HTMLInputElement>(null);
   // The button that was pressed goes away, so the focus moves to the search.
   const clear = (all: boolean) => { setFilters(noFilters); if (all) setSearch(''); searchInput.current?.focus(); };
   const filterTag = (tag: string) => changeFilters({ tag });
-  const sortBy = (column: 'name' | 'type') => setSort(previous => ({ column, descending: previous.column === column && !previous.descending }));
+  // The most recent change comes first at first.
+  const sortBy = (column: LibrarySort['column']) => setSort(previous => ({ column, descending: previous.column === column ? !previous.descending : column === 'changed' }));
   return <div className="flex min-w-0 flex-col gap-4">
     <RepoFindings findings={unlisted} />
     <Panel label="Library contents"><PanelToolbar>
@@ -195,33 +249,48 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         {!search && <kbd aria-hidden className="pointer-events-none absolute top-1/2 right-2 w-auto! -translate-y-1/2 rounded border px-1 font-mono text-[10px] text-muted-foreground peer-focus:hidden">/</kbd>}
         {contents.searching && <LoaderCircle aria-hidden className="pointer-events-none absolute top-1/2 right-7 size-3.5 w-3.5! -translate-y-1/2 animate-spin text-muted-foreground" />}
         <span role="status" className="sr-only">{contents.searching ? 'Searching file contents' : search.trim() ? `${plural(visible.length, 'item')} found` : ''}</span></Field>
-      <FilterBar filters={filters} change={changeFilters} tags={tags} harnesses={harnesses} withDiagnostics={entries.filter(value => findingsOf(value).length > 0).length} clear={() => clear(false)} />
-      <div className="ml-auto flex flex-wrap gap-2"><DeletedItems revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
+      <FilterBar filters={active} change={changeFilters} tags={tags} harnesses={harnesses} collections={groups} linked={linked} withDiagnostics={entries.filter(value => findingsOf(value).length > 0).length} clear={() => clear(false)} />
+      <div className="ml-auto flex flex-wrap gap-2"><SavedSearches searches={marks.searches} current={current.search || isFiltered(active) ? current : undefined} collection={collectionName} disabled={!view || !!disconnected} run={run} saved={setMarks} /><DeletedItems revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
       <DropdownMenu><DropdownMenuTrigger render={<Button />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu></div>
     </PanelToolbar>
     {contents.error && <LibraryNote retry={contents.retry}>Could not search file contents: {contents.error} Names, descriptions and tags are still searched.</LibraryNote>}
     {contents.results?.truncated && <LibraryNote>The search stopped at its limit, so some file contents may be missing. Search for something more specific.</LibraryNote>}
     {lint.error && !disconnected && <LibraryNote retry={lint.refresh}>Findings are {lint.data ? 'out of date' : 'unavailable'}: {lint.error}</LibraryNote>}
+    {library.error && !disconnected && <LibraryNote retry={library.refresh}>Favorites, pins, saved searches and the times of changes are {view ? 'out of date' : 'unavailable'}: {library.error}</LibraryNote>}
+    {view?.problem && <LibraryNote>{view.problem}</LibraryNote>}
+    {view?.changed_problem && (sort.column === 'changed' || active.days > 0) && <LibraryNote retry={library.refresh}>When the items last changed can't be read: {view.changed_problem}</LibraryNote>}
+    {active.collection && (collections.data?.problem ?? collections.error) && <LibraryNote retry={collections.refresh}>Collections can't be read, so no item can be found by one: {collections.data?.problem ?? collections.error}</LibraryNote>}
+    {active.placement && active.placement !== 'unassigned' && view?.sync_error && <LibraryNote>The last sync failed, so it is unknown where items are now: {view.sync_error}</LibraryNote>}
+    {unplacedUnknown > 0 && <LibraryNote action={{ label: unplacedUnknown === 1 ? 'Show it' : 'Show them', run: () => changeFilters({ placement: 'unknown' }) }}>{plural(unplacedUnknown, 'more item')} {unplacedUnknown === 1 ? 'has' : 'have'} an unknown placement and {unplacedUnknown === 1 ? "isn't" : "aren't"} listed here.</LibraryNote>}
+    {undated > 0 && <LibraryNote>{plural(undated, 'more item')} {undated === 1 ? "isn't" : "aren't"} listed here, because it isn't known when {undated === 1 ? 'it' : 'they'} last changed.</LibraryNote>}
     {visible.length ? <Table aria-label="Skills and Rules" stickyFirstColumn>
-      <TableHeader><TableRow>{(['name', 'type'] as const).map(column => <TableHead key={column}
+      <TableHeader><TableRow>{(['name', 'type', 'changed'] as const).map(column => <TableHead key={column} title={column === 'changed' ? 'From its files in the Draft if it has changes there, else from the last commit that changed it' : undefined}
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
-        <Button variant="ghost" size="sm" className="-ml-2.5 text-xs font-medium text-muted-foreground hover:text-foreground" onClick={() => sortBy(column)}>{column === 'name' ? 'Name' : 'Type'}
+        {column === 'name' && <Checkbox className="mr-3 inline-flex align-middle" aria-label="Select all items shown" disabled={!shownIds.length} checked={shownIds.length > 0 && shownSelected.length === shownIds.length} indeterminate={shownSelected.length > 0 && shownSelected.length < shownIds.length}
+          onCheckedChange={on => selection.set(shownIds, on)} />}
+        <Button variant="ghost" size="sm" className="-ml-2.5 text-xs font-medium text-muted-foreground hover:text-foreground" onClick={() => sortBy(column)}>{columnLabels[column]}
           {sort.column === column && (sort.descending ? <ArrowDown data-icon="inline-end" /> : <ArrowUp data-icon="inline-end" />)}</Button>
       </TableHead>)}<TableHead className="w-32" title="Changes that are not committed yet">Draft</TableHead><TableHead title="Harnesses on this Machine where this item is on. Its details say where it was placed.">On in</TableHead></TableRow></TableHeader>
       <TableBody>{visible.map(value => {
-        const key = keyFor(value), found = matches.get(key), issues = findingsOf(value);
-        return <Fragment key={key}><TableRow tabIndex={0} aria-label={rowLabel(value, issues)} className={`${found ? 'border-b-0 ' : ''}cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2`}
+        const key = keyFor(value), found = matches.get(key), issues = findingsOf(value), when = changedText(value.item ? changes?.get(value.item) : undefined);
+        const id = markable(value) ? value.id : undefined, chosen = !!id && selection.selected.has(id);
+        return <Fragment key={key}><TableRow tabIndex={0} aria-label={rowLabel(value, issues)} data-state={chosen ? 'selected' : undefined} aria-keyshortcuts="x Shift+ArrowDown Shift+ArrowUp" className={`${found ? 'border-b-0 ' : ''}group/item cursor-pointer focus-visible:outline-2 focus-visible:outline-ring focus-visible:-outline-offset-2`}
           onMouseDown={event => { pressed.current = { x: event.clientX, y: event.clientY }; }} onClick={event => {
             // Dragging over the text selects it; only a plain click opens the item.
             const selection = window.getSelection();
             const dragged = Math.hypot(event.clientX - pressed.current.x, event.clientY - pressed.current.y) > 3;
             if (dragged && !selection?.isCollapsed && selection?.containsNode(event.currentTarget, true)) return;
             open(key);
-          }} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); open(key); } }}>
-          <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium" title={value.name}>{value.name}</span>
+          }} onKeyDown={event => rowKey(event, value)}>
+          <TableCell className="h-14 min-w-56 max-w-md whitespace-normal [overflow-wrap:anywhere]"><div className="flex items-center gap-3">
+            {/* A near miss of the checkbox must not open the item. */}
+            <span className="-my-2 -ml-3.5 flex shrink-0 self-stretch py-2 pl-3.5" onMouseDown={event => { shift.current = event.shiftKey; if (event.shiftKey) event.preventDefault(); }} onClick={event => event.stopPropagation()}>
+              <Checkbox className="self-center" aria-label={`Select ${value.name}`} title={id ? undefined : value.type === 'unmanaged' ? 'Adopt this skill to tag it or add it to a collection' : undefined} disabled={!id} checked={chosen} onCheckedChange={on => { if (id) select(id, on); }} /></span>
+            <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium" title={value.name}>{value.name}</span>
               <FindingsBadge findings={issues} /><RowTags tags={value.tags} filter={filterTag} /></div>
-            {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</TableCell>
-          <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
+            {value.description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>
+            {id && <MarkButtons id={id} name={value.name} marking={marking} inRow />}</div></TableCell>
+          <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell className="text-muted-foreground" title={when.source}>{value.type === 'unmanaged' ? '—' : when.text}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
           <TableCell><div className="flex max-w-sm flex-wrap gap-1">
             {harnessesOf(value).map(name => <Badge key={name} variant="outline" className="cursor-pointer underline decoration-dotted underline-offset-2 hover:bg-muted focus-visible:outline-2 focus-visible:outline-ring" title={value.type === 'unmanaged' ? `View in ${name}` : 'Open in Assignment matrix'} render={<button type="button" aria-label={`${value.type === 'unmanaged' ? 'View' : 'Assignment for'} ${value.name} in ${name}`}
               onClick={event => { event.stopPropagation(); if (value.type === 'unmanaged') open(key, name); else if (value.item) assignment(value.item, name); }} />}>{name}</Badge>)}
@@ -230,12 +299,13 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
             {value.variants.some(variant => variant.resumable) && <Badge variant="info">Adoption interrupted</Badge>}
           </div></TableCell>
         </TableRow>
-          {found && <MatchRow name={value.name} found={found} search={search} columns={4} open={match => open(key, match.harness, match.path, match.line)} />}</Fragment>;
+          {found && <MatchRow name={value.name} found={found} search={search} columns={5} open={match => open(key, match.harness, match.path, match.line)} />}</Fragment>;
       })}</TableBody>
     </Table> : contents.searching && entries.length ? <p className="px-3.5 py-10 text-center text-sm text-muted-foreground">No names match. Searching file contents…</p>
-      : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={entries.length ? <Button variant="outline" onClick={() => clear(true)}>{!isFiltered(filters) ? 'Clear search' : search ? 'Clear search and filters' : 'Clear all filters'}</Button>
+      : <Nothing className="rounded-none border-0" title={entries.length ? 'No matching Skills or Rules' : 'Nothing in the Library yet'} action={entries.length ? <Button variant="outline" onClick={() => clear(true)}>{!isFiltered(active) ? 'Clear search' : search ? 'Clear search and filters' : 'Clear all filters'}</Button>
         : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Personal Skills, Imports, Rules, and Unmanaged skills will appear here.'
-        : isFiltered(filters) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
+        : isFiltered(active) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
+    <BulkBar selection={selection} shown={shownSelected} showAll={() => { setFilters(noFilters); setSearch(''); }} known={tags} collections={collections} linked={linked} disconnected={disconnected} changed={changed} />
     <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
       <DialogDescription>Available right away in Harnesses where new {creating === 'rule' ? 'Rules' : 'Skills'} are on.{!!peers.data?.peers.length && ' Linked Machines get it after you commit.'}</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
@@ -246,17 +316,19 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">
-        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} peers={peers} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
-          assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
+        {entry && <SkillDetail key={`${visit}:${entry.type === 'rule' ? 'rule' : 'skill'}:${entry.name}`} entry={entry} entries={entries} missing={missing} converting={setConverting} disconnected={disconnected} editors={editors} guard={guard} canLeave={canLeave} close={() => setSelected(undefined)} initialHarness={selected?.harness} initialPath={selected?.path} initialLine={selected?.line} findings={findingsOf(entry)} marking={marking} lastChange={entry.item ? changes?.get(entry.item) : undefined} tags={tags} filterTag={tag => leave(() => { setSelected(undefined); filterTag(tag); })} status={status} peers={peers} revision={revision} changed={changed} reviewDraft={item => leave(() => { setSelected(undefined); reviewDraft(item); })}
+          openItem={item => leave(() => open(item))} assignment={(item, harness) => leave(() => assignment(item, harness))} converted={next => setSelected(value => value && { key: keyFor(next), visit: value.visit, type: next.type, entry: next })} />}
       </DialogContent>
     </Dialog>
   </div>;
 }
 
-const noFindings: Finding[] = [];
-function LibraryNote({ children, retry }: { children: ReactNode; retry?: () => Promise<void> }) {
+const noFindings: Finding[] = [], noCollections: CollectionView[] = [];
+const noMarks: LibraryMarks = { favorites: [], pins: [], searches: [], problem: null };
+const columnLabels: Record<LibrarySort['column'], string> = { name: 'Name', type: 'Type', changed: 'Changed' };
+function LibraryNote({ children, retry, action = retry && { label: 'Retry', run: () => void retry() } }: { children: ReactNode; retry?: () => Promise<void>; action?: { label: string; run: () => void } }) {
   return <div role="status" className="flex flex-wrap items-center gap-x-3 border-b px-3.5 py-2 text-xs text-muted-foreground"><span className="min-w-0 [overflow-wrap:anywhere]">{children}</span>
-    {retry && <Button variant="link" className="h-auto p-0 text-xs" onClick={() => void retry()}>Retry</Button>}</div>;
+    {action && <Button variant="link" className="h-auto p-0 text-xs" onClick={action.run}>{action.label}</Button>}</div>;
 }
 
 type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
@@ -293,6 +365,7 @@ function DiffersBadge({ count }: { count: number }) {
     <TooltipContent>Your Harnesses hold {count} different versions of this skill. Open it and choose Compare variants to see what differs.</TooltipContent></Tooltip>;
 }
 
+const itemViews = { files: 'Files', history: 'History', relations: 'Relations' };
 const variantLabel = (variant: ContentVariant) => variant.locations.map(location => location.harness).join(', ');
 
 async function loadVariant(item: string, hash: string, harness: string) {
@@ -328,8 +401,8 @@ function VariantCompare({ item, base, variants, revision }: { item: string; base
   </div>;
 }
 
-function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, peers, assignment, guard, canLeave }: {
-  findings: Finding[]; tags: string[]; filterTag: (tag: string) => void; initialPath?: string; initialLine?: number | null;
+function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPath = '', initialLine, entry, entries, missing, converting, disconnected, editors, close, initialHarness, revision, changed, reviewDraft, converted, status, peers, assignment, openItem, guard, canLeave }: {
+  findings: Finding[]; marking: Marking; /** When it last changed, if that is known by now. */ lastChange?: ItemChanged; tags: string[]; filterTag: (tag: string) => void; openItem: (item: string) => void; initialPath?: string; initialLine?: number | null;
   missing: boolean; converting: (pending: boolean) => void; disconnected?: string; editors: Resource<EditorsView>;
   guard: BrowserEditor['guard']; canLeave: () => boolean; entries: ContentEntry[]; close: () => void; assignment: (item: string, harness: string) => void; status: StatusView; peers: Resource<PeersView>; entry: ContentEntry; initialHarness?: string; revision: number; changed: () => void; reviewDraft: (item?: string) => void; converted: (entry: ContentEntry) => void;
 }) {
@@ -349,7 +422,8 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
   const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
   const [comparing, setComparing] = useState(false);
-  const [inHistory, setInHistory] = useState(false);
+  // What shows in place of the item's files.
+  const [view, setView] = useState<keyof typeof itemViews>('files');
   const [selectedPath, setPath] = useState(initialPath);
   const [target, setTarget] = useState<FileTarget | undefined>(initialLine ? { line: initialLine } : undefined);
   const setSelectedPath = (path: string, line?: number | null) => { setPath(path); setTarget(line ? { line } : undefined); };
@@ -357,7 +431,7 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
   const openFile = (path: string, line: number | null) => {
     // Staying in the open file keeps its edits.
     if (path !== (selectedPath || (entry.type === 'rule' ? `${entry.name}.md` : 'SKILL.md')) && !canLeave()) return;
-    setComparing(false); setInHistory(false); setSelectedPath(path, line);
+    setComparing(false); setView('files'); setSelectedPath(path, line);
     requestAnimationFrame(() => {
       // The editor has put its cursor on the line.
       if (!files.current?.contains(document.activeElement)) files.current?.focus({ preventScroll: true });
@@ -445,12 +519,14 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning" title="The Library already has a Skill with this name">Name taken</Badge>}
           {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Harnesses on this Machine where this item is on">On in: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>Open Assignment</Button></>}</div>
+        {markable(entry) && !missing && <div role="group" aria-label="Marks on this Machine" className="-ml-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"><MarkButtons id={entry.id} name={entry.name} marking={marking} />
+          <span className="text-muted-foreground" title={changedText(lastChange).source}>{lastChange?.at != null ? <>Changed <When seconds={lastChange.at} />, {lastChange.source === 'draft' ? 'in the Draft' : 'committed'}</> : 'Last change unknown'}</span></div>}
         {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} linked={!!peers.data?.peers.length} disconnected={disconnected} changed={changed} filter={filterTag} />}
       </DialogHeader>
       {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
           <Button variant="outline" onClick={() => { setRenameTo(entry.name); setRenameTouched(false); rename.reset(); setRenaming(true); }}>Rename…</Button>
-          <Confirm label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `This removes it from this Machine's Harnesses now, and your uncommitted edits can't be recovered. To get the last committed version back, discard the changes to ${renamedFrom} in Draft.`
+          <ConfirmImpact change={{ do: 'delete_item', item }} label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `This removes it from this Machine's Harnesses now, and your uncommitted edits can't be recovered. To get the last committed version back, discard the changes to ${renamedFrom} in Draft.`
             : !restorable ? "This removes it from this Machine's Harnesses now. It was never committed, so it can't be recovered." : entry.draft ? "This removes it from this Machine's Harnesses now, and your uncommitted edits can't be recovered. To get the last committed version back, discard the deletion in Draft."
             : `This removes it from this Machine's Harnesses now.${peers.data?.peers.length ? ' Linked Machines keep it until you commit.' : ''} Until you commit, you can get it back by discarding the deletion in Draft.`} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
             toast({ title: `${entry.name} deleted`, ...restorable && { description: `Commit to keep the deletion, or discard ${renamedFrom ? `the changes to ${renamedFrom}` : 'it'} in Draft to get the last committed version back.`, action: { label: 'Review in Draft', run: () => reviewDraft(renamedFrom ? `${kind}:${renamedFrom}` : item) } } });
@@ -497,10 +573,11 @@ function SkillDetail({ findings, tags, filterTag, initialPath = '', initialLine,
         <Button size="default" variant={comparing ? 'secondary' : 'ghost'} aria-pressed={comparing} onClick={() => setComparing(true)}>Compare variants</Button>
       </div>}
       {entry.item && entry.type !== 'unmanaged' && <div className="flex flex-wrap items-center gap-1" role="group" aria-label="View">
-        <Button size="default" variant={inHistory ? 'ghost' : 'secondary'} aria-pressed={!inHistory} onClick={() => setInHistory(false)}>Files</Button>
-        <Button size="default" variant={inHistory ? 'secondary' : 'ghost'} aria-pressed={inHistory} onClick={() => { if (canLeave()) setInHistory(true); }}>History</Button>
+        {(Object.keys(itemViews) as (keyof typeof itemViews)[]).map(value => (value !== 'relations' || entry.draft !== 'deleted') && <Button key={value} size="default" variant={view === value ? 'secondary' : 'ghost'} aria-pressed={view === value}
+          onClick={() => { if (value === 'files' || view !== 'files' || canLeave()) setView(value); }}>{itemViews[value]}</Button>)}
       </div>}
-      {inHistory && entry.item ? <HistoryView key={entry.id ?? entry.item} item={entry.id ?? entry.item} revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
+      {view === 'relations' && entry.item && entry.draft !== 'deleted' ? <Relations entry={entry} item={entry.item} entries={entries} revision={revision} editable={!missing} disconnected={disconnected} changed={changed} open={openItem} openFile={openFile} />
+        : view === 'history' && entry.item ? <HistoryView key={entry.id ?? entry.item} item={entry.id ?? entry.item} revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
         : comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
         : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
     </div>

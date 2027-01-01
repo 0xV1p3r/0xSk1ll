@@ -22,8 +22,9 @@
 use std::path::{Path, PathBuf};
 
 use sk1ll_core::assignment::{ExistingItems, Toggle};
+use sk1ll_core::collections::Inventory;
 use sk1ll_core::harness_rename::{RenameIntent, RenameRequest};
-use sk1ll_core::{Assignment, MachineConfig, Repo};
+use sk1ll_core::{Assignment, Collections, ItemRef, MachineConfig, Repo, ToggleKind};
 use sk1ll_proto::{AssignmentChanges, AssignmentSnapshot, AssignmentUpdate};
 
 use crate::Config;
@@ -33,6 +34,7 @@ use crate::local_api::AssignmentOrigin;
 use crate::state;
 
 pub(crate) mod history;
+pub(crate) mod library;
 
 use history::{History, Log, Step};
 
@@ -356,9 +358,13 @@ impl AssignmentStore {
 
 fn known_harness(d: &Daemon, harness: &str) -> Result<()> {
     if !MachineConfig::load(&d.cfg.machine_config)?.harnesses().contains_key(harness) {
-        return Err(Error::BadRequest(format!("unknown Harness `{harness}`")));
+        return Err(unknown_harness(harness));
     }
     Ok(())
+}
+
+pub(crate) fn unknown_harness(harness: &str) -> Error {
+    Error::BadRequest(format!("unknown Harness `{harness}`"))
 }
 
 /// A write made from a stale view is refused.
@@ -388,19 +394,51 @@ fn apply_changes(assignment: &mut Assignment, changes: &AssignmentChanges, d: &D
     if !repo.pull_pending()? && repo.assign_missing_ids()? > 0 {
         repo = Repo::open(root)?;
     }
-    let skills: Vec<_> = repo.skills()?.into_iter().map(|s| s.id).collect();
-    let rules: Vec<_> = repo.rules()?.into_iter().map(|r| r.id).collect();
-    let unassigned = skills.iter().chain(&rules).any(Option::is_none);
-    let (skills, rules): (Vec<_>, Vec<_>) =
-        (skills.into_iter().flatten().collect(), rules.into_iter().flatten().collect());
-    let existing = ExistingItems::new(skills, rules);
-    let invalid = || Error::BadRequest("item toggles need an Item ID; defaults need enabled and take no item".into());
+    let collections = match needs_collections(assignment, changes) {
+        true => Collections::load(root)?,
+        false => Collections::default(),
+    };
+    let harnesses = MachineConfig::load(&d.cfg.machine_config)?.harnesses();
+    apply_in_memory(assignment, changes, &repo.item_ids()?, collections, |h| harnesses.contains_key(h))
+}
+
+/// Whether making `changes` needs `collections.toml`. An unreadable one
+/// refuses a write only where it matters: turning a collection on or off, and
+/// a default that items may follow instead of a collection. A setting can
+/// always be cleared.
+pub(crate) fn needs_collections(assignment: &Assignment, changes: &AssignmentChanges) -> bool {
+    let uses = |h: &sk1ll_core::HarnessAssignment| !h.collections.is_empty();
+    let used = assignment.harnesses.values().chain(changes.replace.values()).any(uses);
+    changes.changes.iter().any(|c| match c.kind {
+        ToggleKind::Collection => c.enabled.is_some(),
+        kind => !kind.has_item() && used,
+    })
+}
+
+/// What a write makes of `assignment`, and a preview of one: nothing is
+/// read or written here.
+pub(crate) fn apply_in_memory(
+    assignment: &mut Assignment,
+    changes: &AssignmentChanges,
+    items: &Inventory,
+    collections: Collections,
+    known: impl Fn(&str) -> bool,
+) -> Result<()> {
+    let ids = |rule: bool| {
+        let of_kind = items.iter().filter(move |(item, _)| matches!(item, ItemRef::Rule(_)) == rule);
+        of_kind.filter_map(|(_, id)| id.clone())
+    };
+    let unassigned = items.iter().any(|(_, id)| id.is_none());
+    let existing = ExistingItems::new(ids(false), ids(true)).with_collections(collections);
+    let known_harness = |harness: &str| known(harness).then_some(()).ok_or_else(|| unknown_harness(harness));
+    let invalid =
+        || Error::BadRequest("item and collection toggles need an ID; defaults need enabled and take no item".into());
     for (harness, replacement) in &changes.replace {
-        known_harness(d, harness)?;
+        known_harness(harness)?;
         assignment.harnesses.insert(harness.clone(), replacement.clone());
     }
     for change in &changes.changes {
-        known_harness(d, &change.harness)?;
+        known_harness(&change.harness)?;
         let toggle = Toggle {
             harness: &change.harness,
             kind: change.kind,

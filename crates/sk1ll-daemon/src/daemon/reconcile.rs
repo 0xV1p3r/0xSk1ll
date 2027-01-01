@@ -657,8 +657,17 @@ fn repo_inventory(root: &Path, harnesses: Vec<sk1ll_proto::ReportedHarness>) -> 
         }
     }
     let inventory_error = errors.first().map(|error| crate::auth::redact(error));
+    let collections = sk1ll_core::Collections::load(root).ok().map(|all| {
+        let reported = |c: &sk1ll_core::Collection| sk1ll_proto::ReportedCollection {
+            id: c.id.clone(),
+            name: c.name.clone(),
+            items: c.items.iter().cloned().collect(),
+        };
+        all.iter().map(reported).collect()
+    });
     MachineReport {
         items,
+        collections,
         inventory_complete: inventory_error.is_none(),
         inventory_error,
         harnesses,

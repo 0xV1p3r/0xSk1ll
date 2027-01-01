@@ -639,7 +639,7 @@ fn previews_leave_a_pending_rename_and_the_harnesses_byte_identical() {
     assert!(RenameIntent::load(&state, &config).unwrap().is_none());
     let assignment = sk1ll_core::Assignment::load(&fixture.assignment()).unwrap();
     assert!(!assignment.harnesses.contains_key("a"));
-    assert!(!assignment.skill_enabled("new-a", &"disabled-id".parse().unwrap()));
+    assert!(!assignment.skill_enabled("new-a", Some(&"disabled-id".parse().unwrap()), &Default::default()));
     // `new-a` keeps `a`'s skills directory.
     assert!(root.join("a/pdf/SKILL.md").is_file() && !root.join("b/pdf").exists());
 }

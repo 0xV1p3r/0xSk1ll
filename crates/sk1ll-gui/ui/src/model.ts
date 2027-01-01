@@ -25,7 +25,7 @@ export function pullToast(result: PullResult) {
 /** A push that had nothing to send succeeded too. */
 export const pushToast = (result: PushResult) => ({ title: result.pushed ? 'Push complete' : 'Nothing to push' });
 // Shared vocabulary so every screen names the same things the same way.
-export const terms = { explicit: 'Set here', inherited: 'Uses default', search: 'Search Skills and Rules' } as const;
+export const terms = { explicit: 'Set here', followed: 'Follows a collection', inherited: 'Uses default', search: 'Search Skills and Rules' } as const;
 // The most severe status a report has, as the Daemon's `headline`.
 export function headline(report: MachineReport): MachineStatus {
   return report.blocked || report.pull_pending ? 'blocked' : report.diverged ? 'diverged' : report.conflicts.length ? 'conflict' : report.behind ? 'behind'
@@ -44,19 +44,29 @@ export function splitItem(item: ItemRef): { kind: string; name: string } {
 }
 // Item IDs as people read them: `skill:pdf` → `pdf`. Commands keep the full ID.
 export const itemNames = (items: ItemRef[]) => items.map(item => splitItem(item).name).join(', ');
-export function cellState(assignment: Assignment, harness: string, item: ItemRef, id: ItemId | null | undefined) {
+export type DecidedBy = 'toggle' | 'collection' | 'default';
+/** What of a collection decides whether its members are on. */
+export type Membership = { id: ItemId; name: string; members: ReadonlySet<ItemId> };
+/** Whether an item is on in a Harness and why, as the Daemon's `Collections::resolve`: its own toggle, else the collections it is in that are set there (on if any is), else the default.
+ *  `collections`: that Machine's. `setBy`: those that are set there, on first, also when its own toggle overrules them. */
+export function cellState(assignment: Assignment, harness: string, item: ItemRef, id: ItemId | null | undefined, collections: readonly Membership[] = []) {
   const h = harnessOf(assignment, harness);
   const { kind } = splitItem(item);
   const items = kind === 'skill' ? h.skills : h.rules;
+  const set = h.collections ?? {};
+  const setBy = id == null ? [] : collections.filter(c => Object.hasOwn(set, c.id) && c.members.has(id))
+    .map(c => ({ id: c.id, name: c.name, on: set[c.id] })).sort((a, b) => Number(b.on) - Number(a.on));
   const explicit = id != null && Object.hasOwn(items, id);
-  return { explicit, enabled: explicit ? items[id!] : kind === 'skill' ? h.new_skills_default : h.new_rules_default };
+  const by: DecidedBy = explicit ? 'toggle' : setBy.length ? 'collection' : 'default';
+  const enabled = explicit ? items[id!] : setBy.length ? setBy[0].on : kind === 'skill' ? h.new_skills_default : h.new_rules_default;
+  return { explicit, enabled, by, setBy };
 }
 export function applyToggle(assignment: Assignment, change: ToggleChange): Assignment {
   const next = structuredClone(assignment);
   const h = next.harnesses[change.harness] ??= uniformHarness(next.new_harnesses_default);
   // Default changes are rendered only after the Daemon materializes existing items.
-  if ((change.kind === 'skill' || change.kind === 'rule') && change.item_id !== undefined) {
-    const map = change.kind === 'skill' ? h.skills : h.rules;
+  if ((change.kind === 'skill' || change.kind === 'rule' || change.kind === 'collection') && change.item_id !== undefined) {
+    const map = change.kind === 'skill' ? h.skills : change.kind === 'rule' ? h.rules : h.collections ??= {};
     if (change.enabled === null) delete map[change.item_id];
     else Object.defineProperty(map, change.item_id, { value: change.enabled, writable: true, enumerable: true, configurable: true });
   }
