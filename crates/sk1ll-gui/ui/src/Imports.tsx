@@ -8,6 +8,8 @@ import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { toast } from './toast';
 import { api, errorMessage, errorStatus } from './api';
+import { reached } from './live';
+import { asBatch } from './typed';
 import { AddImport } from './AddImport';
 import { useResource, type Resource } from './hooks';
 import { ConfirmImpact } from './impact';
@@ -72,7 +74,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
   return <>
     <Panel label="Imports"><PanelToolbar><SectionTitle>Imports</SectionTitle>{data && <p className="text-xs text-muted-foreground">Last checked <When seconds={data.checked_at} /></p>}
       <Action size="default" label="Check now" failure="Import check failed" disabled={batchPending} action={async () => setData(await api.checkImports())} />
-      {(data?.updates.length ?? 0) >= 2 && <Action size="default" label="Update all" failure="Import update failed" disabled={batchPending} action={updateAll} />}
+      {(data?.updates.length ?? 0) >= 2 && <Action size="default" label="Update all" failure="Import update failed" disabled={batchPending} action={() => asBatch(updateAll)} />}
       <div className="ml-auto"><AddImport initiallyOpen={openAdd} changed={changed} reviewDraft={reviewDraft} /></div></PanelToolbar>
     {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${forApp(result.error)}` : 'Updated.'}</span></li>)}</ul>}
     <InDraft {...updated} reviewDraft={reviewDraft} />
@@ -96,7 +98,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
           {update && <UpstreamChanges key={`${update.locked}:${update.upstream}`} update={update} />}
           {refusal && <p role="alert" className="mt-1 text-sm text-destructive">This Import has local edits. Fork it to keep them and stop getting updates, or replace them with the upstream version.</p>}</TableCell>
           <TableCell className="align-top"><div className="flex justify-end gap-2">{update && !refusal && <Action size="default" disabled={batchPending} label="Update" failure={`${entry.name} not updated`} ariaLabel={`Update ${entry.name}`} action={async () => {
-              try { await updateReviewed(entry.name, update.upstream); done(); toast({ title: `${entry.name} updated`, description: 'It is live in your Harnesses. Review it in Draft, then commit.' }); }
+              try { await updateReviewed(entry.name, update.upstream); done(); toast({ title: `${entry.name} updated`, ...await reached(`skill:${entry.name}`, 'Review it in Draft, then commit.') }); }
               catch (e) {
                 if (!here.current || !localEdits(errorMessage(e))) throw e;
                 setRefused(previous => ({ ...previous, [entry.name]: update.locked }));

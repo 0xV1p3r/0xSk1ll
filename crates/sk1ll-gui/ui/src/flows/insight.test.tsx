@@ -89,7 +89,7 @@ it('goes to the line of a match or finding, rendered, raw and while editing', as
     await go(11);
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect([input.selectionStart, input.selectionEnd]).toEqual([text.indexOf('- two'), text.indexOf('- two')]);
-    await user.click(detail.getByRole('button', { name: 'Cancel' }));
+    await user.click(detail.getByRole('button', { name: 'Close editor' }));
     // A comment isn't rendered, so the raw text shows it.
     await user.click(detail.getByRole('button', { name: 'Rendered' }));
     daemon.override('skill_file', args => ({ path: (args.query as { path: string }).path, text: text.replace('second needle', '\n<!-- hidden -->\n'), fingerprint: 'g', binary: false, too_large: false, size: 1 }));

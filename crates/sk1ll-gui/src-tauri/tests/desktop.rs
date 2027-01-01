@@ -214,8 +214,6 @@ async fn desktop_commands_preserve_daemon_payloads_and_return_errors_without_ret
         ["overwrite", {"target":target}, "POST /conflicts/overwrite", target, 204, null],
         ["adopt_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/adopt", null, 200, "/tmp/skills/personal/pdf"],
         ["discard_displaced", {"id":"a/b"}, "POST /conflicts/displaced/a%2Fb/discard", null, 204, null],
-        ["discard_recovered", {"request":{"ids":["a","b"]}}, "POST /conflicts/displaced/discard", {"ids":["a","b"]}, 200,
-            {"left":[{"id":"b","error":"belongs to another repo"}]}],
         ["resolve_import", {"request":resolve}, "POST /imports/resolve", resolve, 200,
             {"source":"github:example/skills","git_ref":"main","commit":"abcdef","candidates":[]}],
         ["add_import", {"request":import}, "POST /imports/add", import, 409, {"error":"Import name already exists"}],

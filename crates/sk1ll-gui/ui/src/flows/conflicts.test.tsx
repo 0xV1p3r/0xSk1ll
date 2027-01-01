@@ -120,23 +120,24 @@ it('marks recovered content by what it needs and offers to bring it back only wh
   await waitFor(() => expect(daemon.sent('discard_displaced')).toEqual([{ id: 'd-2' }]));
 });
 
-it('deletes all the recovered content that was listed, and nothing that arrived since', async () => {
-  const { daemon, user } = launch('linked', { hash: '#/conflicts', setup: daemon => {
-    daemon.recovered.push({ ...daemon.recovered[0], id: 'd-2', name: 'mine', reason: null, changed: true, state: 'changed' });
-  } });
+it('deletes only what the filters show, and only once the last copies are agreed to', async () => {
+  const { daemon, user } = launch('recovery', { hash: '#/conflicts' });
   await heading('Conflicts');
-  await user.click(await screen.findByRole('button', { name: 'Delete all recovered copies' }));
-  const confirm = await dialog('Delete 2 copies?');
-  expect(confirm.getByText('1 of them may be the only copy of a change.')).toBeTruthy();
-  daemon.recovered.push({ ...daemon.recovered[0], id: 'd-3', name: 'later' });
-  await notify('status');
-  await screen.findByText('later');
-  await user.click(confirm.getByRole('button', { name: 'Delete all copies' }));
-  await waitFor(() => expect(screen.queryByText('mine')).toBeNull());
-  expect(daemon.sent('discard_recovered')).toEqual([{ request: { ids: ['d-1', 'd-2'] } }]);
-  expect(screen.getByText('later')).toBeTruthy();
-  // With one entry left, its own Delete is enough.
-  expect(screen.queryByRole('button', { name: 'Delete all recovered copies' })).toBeNull();
+  const only = await screen.findByRole('checkbox', { name: 'Only undecided' });
+  // There is no way around the selection, which has the filters and the consent.
+  expect(screen.queryByRole('button', { name: /^Delete all/ })).toBeNull();
+  await user.click(only);
+  await waitFor(() => expect(daemon.sent('recovery').at(-1)).toMatchObject({ query: { needs_user: true } }));
+  await user.click(await screen.findByRole('checkbox', { name: 'Select all' }));
+  await user.click(screen.getByRole('button', { name: 'Delete…' }));
+  const confirm = await dialog(/^Delete \d+ cop/);
+  const agree = await confirm.findByRole('checkbox', { name: /may be the only/ });
+  expect(isDisabled(confirm.getByRole('button', { name: /^Delete \d/ }))).toBe(true);
+  await user.click(agree);
+  const shown = confirm.getAllByRole('listitem').length, before = daemon.recovered.length;
+  await user.click(confirm.getByRole('button', { name: /^Delete \d/ }));
+  await waitFor(() => expect(daemon.recovered).toHaveLength(before - shown));
+  expect(daemon.recovered.length).toBeGreaterThan(0);
 });
 
 it('labels an edit the user replaced apart from content that needs them, and can still bring it back', async () => {

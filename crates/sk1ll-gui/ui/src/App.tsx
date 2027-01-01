@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
-import { ArrowDownToLine, BookOpen, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
+import { ArrowDownToLine, BookOpen, CircleAlert, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { Alert, AlertTitle } from '@/components/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Separator } from '@/components/ui/separator';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import {
@@ -35,13 +35,15 @@ import { VersionNotices } from './VersionNotices';
 import { Activity } from './Activity';
 import { AppUpdateNotice } from './AppUpdate';
 import { checkAtStartup, checkForUpdate } from './updateStore';
+import { forApp } from './wording';
 import { version as appVersion } from '../package.json';
 import { ConnectionLayer, ConnectionPage, GettingStarted, HarnessReview, SetupWizard, Wordmark, showGettingStarted } from './Setup';
 import { ErrorNotice, Loading, Pending } from './shared';
 import { savingAssignments } from './assignments';
 import { guardWindowClose } from './windowClose';
+import { canLeaveTyped, openDialogs, openWork, trackTyping } from './typed';
 import { onSidebarRestored, storedSidebar, storeSidebar } from './appPreferences';
-import type { CommandError, DaemonConnection, PeersView, StatusView } from './types';
+import type { CommandError, DaemonConnection, Divergence, PeersView, StatusView } from './types';
 
 // In sidebar order. `keywords` are other words that find the screen in the palette.
 const screens = {
@@ -58,23 +60,21 @@ const screens = {
 type Screen = keyof typeof screens;
 const screenHash = (screen: Screen) => `#/${screen.toLowerCase().replaceAll(' ', '-')}`;
 export const screenFromHash = (hash: string): Screen => (Object.keys(screens) as Screen[]).find(screen => screenHash(screen) === hash) ?? 'Library';
-// Toasts have the dialog role too, so look for the dialog component.
-const openDialogs = () => [...document.querySelectorAll<HTMLElement>('[data-slot="dialog-content"]')];
 // Nothing may move the App underneath a working dialog or the connection layer.
 const blocked = () => dialogBusy() || !!document.querySelector('dialog[open]');
-// Dialogs whose text the user edited. Leaving their screen would close them.
-const typed = new WeakSet<Element>();
-const canLeaveTyped = () => !openDialogs().some(dialog => typed.has(dialog)) || window.confirm('Discard what you typed?');
+/** An update waits for the user: an item changed on both sides, or it stopped half-way. */
+const updateBlocked = ({ report }: StatusView) => report.blocked || report.clashes.length > 0 || !!report.pull_pending;
 const wideWindow = () => window.innerWidth >= 1000;
 export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, importUpdates = 0, importErrors = 0 }: { screen: Screen; setScreen: (screen: Screen) => void; status: StatusView; peers?: PeersView; unmanagedCount: number; importUpdates?: number; importErrors?: number }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const drafts = status.report.drafts.length, conflicts = status.report.conflicts.length;
+  const stuck = updateBlocked(status);
   const requests = peers?.requests.length ?? 0, attention = peers?.peers.filter(peerNeedsAttention).length ?? 0;
   const badges: Partial<Record<Screen, { count: number; label: string; warning?: boolean }>> = {
     Machines: { count: requests + attention, warning: attention > 0,
       label: [requests && `${plural(requests, 'Machine')} asking to be linked`, attention && `${plural(attention, 'linked Machine')} to look at`].filter(Boolean).join(', ') },
     Library: { count: unmanagedCount, label: `${plural(unmanagedCount, 'Unmanaged skill')} to adopt` },
-    Draft: { count: drafts, label: plural(drafts, 'Draft item') },
+    Draft: { count: drafts || Number(stuck), warning: stuck, label: [drafts > 0 && plural(drafts, 'Draft item'), stuck && 'update blocked'].filter(Boolean).join(', ') },
     Conflicts: { count: conflicts, label: `${plural(conflicts, 'Conflict')} to resolve`, warning: true },
     Imports: { count: importUpdates + importErrors, warning: importErrors > 0,
       label: [importUpdates && plural(importUpdates, 'Import update'), importErrors && plural(importErrors, 'failed check')].filter(Boolean).join(', ') },
@@ -133,7 +133,8 @@ export function App() {
   const [machineTarget, setMachineTarget] = useState<{ id: string }>();
   const [connect, setConnect] = useState(0);
   // The history under review, by where it is from.
-  const [resolving, setResolving] = useState<string>();
+  const [resolving, setResolving] = useState<Divergence>();
+  const review = (source: Divergence['source']) => setResolving(status?.divergences?.find(value => value.source === source));
   const [apiMismatch, setApiMismatch] = useState('');
   const closeChecklist = useCallback(() => setChecklistReopened(false), []);
   const [reachable, setReachable] = useState<boolean>();
@@ -180,7 +181,12 @@ export function App() {
   const fileEditState = useRef<FileEditState>('clean');
   // Once per run, unless turned off in Settings; builds that can't update themselves skip it.
   useEffect(() => { checkAtStartup(); }, []);
-  useEffect(() => guardWindowClose(() => fileEditState.current === 'clean' && savingAssignments() ? 'saving' : fileEditState.current), []);
+  useEffect(() => guardWindowClose(() => {
+    if (fileEditState.current !== 'clean') return fileEditState.current;
+    const work = openWork();
+    // A commit message is kept between visits to Draft, but not past the window.
+    return work === 'saving' || savingAssignments() ? 'saving' : work === 'clean' && draftSession.current.message ? 'dirty' : work;
+  }), []);
   const navigate = useCallback((next: Screen, machine?: string) => {
     // Staying on a screen keeps an open file, so there is nothing to ask.
     if (dialogBusy() || (next !== screen && !canLeaveFile(fileEditState.current))) return false;
@@ -227,10 +233,9 @@ export function App() {
         if (input) { event.preventDefault(); input.focus(); }
       }
     };
-    // The palette's query and a tag half typed are nothing to lose, and the file editor has its own guard.
-    const input = ({ target }: Event) => { const dialog = target instanceof Element && !target.matches('[role="combobox"], [type="search"], #skill-file-content, #new-tag') && target.closest('[data-slot="dialog-content"]'); if (dialog) typed.add(dialog); };
-    window.addEventListener('resize', resize); window.addEventListener('keydown', keydown); window.addEventListener('input', input);
-    return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); window.removeEventListener('input', input); };
+    const stopTracking = trackTyping();
+    window.addEventListener('resize', resize); window.addEventListener('keydown', keydown);
+    return () => { window.removeEventListener('resize', resize); window.removeEventListener('keydown', keydown); stopTracking(); };
   }, []);
   useEffect(() => {
     // Move keyboard and screen-reader focus to the new screen after navigation.
@@ -360,7 +365,7 @@ export function App() {
   const linked = peers.data?.peers.filter(peer => peer.link === 'connected' || peer.link === 'offline') ?? [];
   const connection = cutOff ? 'Daemon disconnected' : linked.length ? `${linked.filter(peer => peer.link === 'connected').length} of ${plural(linked.length, 'Machine')} connected` : 'Daemon connected';
   const conflict = status.report.conflicts[0];
-  const divergence = status.divergences?.find(value => value.source === resolving);
+  const diverged = status.divergences?.find(value => value.source === resolving?.source);
   return <ToastProvider><TooltipProvider><SidebarProvider open={sidebarOpen} onOpenChange={changeSidebar}>
     <a href="#main" onClick={event => { event.preventDefault(); document.getElementById('main')?.focus(); }} className="sr-only z-50 rounded-md bg-background px-3 py-2 text-sm shadow focus:not-sr-only focus:fixed focus:top-2 focus:left-2">Skip to content</a>
     <AppSidebar peers={peers.data} screen={screen} setScreen={navigate} status={status} importUpdates={imports.data?.updates.length ?? 0} importErrors={imports.data?.errors.length ?? 0} unmanagedCount={skills.data?.filter(entry => entry.type === 'unmanaged').length ?? 0} />
@@ -391,7 +396,13 @@ export function App() {
         <ErrorNotice error={error} />
         {status.divergences?.map(value => { const name = sourceName(value.source, peers.data); return <Alert key={value.source} variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
           <GitFork /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">This Machine and {name} have diverged: each has commits the other doesn't</AlertTitle>
-          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review and merge: ${name}`} onClick={() => setResolving(value.source)}>Review and merge</Button></Alert>; })}
+          <Button size="sm" variant="outline" className="ml-auto" aria-label={`Review and merge: ${name}`} onClick={() => setResolving(value)}>Review and merge</Button></Alert>; })}
+        {status.last_error && <Alert variant="destructive" role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
+          <CircleAlert /><div className="min-w-0 flex-1 basis-72"><AlertTitle>The last Harness update failed</AlertTitle><AlertDescription className="[overflow-wrap:anywhere]">{forApp(status.last_error)}</AlertDescription></div>
+          <Button size="sm" variant="outline" className="ml-auto" disabled={!canSync} onClick={() => setSyncOpen(true)}>Update Harnesses…</Button></Alert>}
+        {updateBlocked(status) && screen !== 'Draft' && <Alert variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
+          <TriangleAlert /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">{status.report.clashes.length ? `Update blocked: ${plural(status.report.clashes.length, 'item')} changed on both sides` : 'Update blocked: it stopped half-way'}</AlertTitle>
+          <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Draft')}>Review in Draft</Button></Alert>}
         {!!peers.data?.requests.length && screen !== 'Machines' && <Alert role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">
           <Monitor /><AlertTitle className="min-w-0 flex-1 [overflow-wrap:anywhere]">{peers.data.requests.map(request => request.machine.name).join(', ')} {peers.data.requests.length === 1 ? 'asks' : 'ask'} to be linked</AlertTitle>
           <Button size="sm" variant="outline" className="ml-auto" onClick={() => navigate('Machines')}>Review request</Button></Alert>}
@@ -413,15 +424,15 @@ export function App() {
           : <><ErrorNotice error={skills.error} />{!skills.error && <Loading />}</>)}
         {screen === 'Assignment' && <Matrix revision={revision + revisions.machines} status={status} target={matrixTarget} />}
         {screen === 'Machines' && <Machines peers={peers} status={status} changed={changed} target={machineTarget} connect={connect} />}
-        {screen === 'Draft' && <Draft peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
+        {screen === 'Draft' && <Draft resolve={review} peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}
         {screen === 'Conflicts' && <Conflicts revision={revision} changed={changed} reviewDraft={reviewDraft} />}
         {screen === 'Imports' && <Imports openAdd={openAdd} imports={imports} changed={changed} reviewDraft={reviewDraft} />}
         {screen === 'Activity' && <Activity revision={revision + revisions.imports + revisions.machines} entries={skills.data} open={item => inLibrary({ open: item })} />}
-        {screen === 'Settings' && <Settings resolveBackup={() => setResolving('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
+        {screen === 'Settings' && <Settings resolveBackup={() => review('backup')} revision={revision} status={status} socket={socket} changed={changed} canLeave={canLeaveForUpdate} />}
       </main>
     </SidebarInset>
     {syncOpen && <SyncDialog onClose={() => setSyncOpen(false)} changed={changed} />}
-    {divergence && <ResolveDialog key={divergence.source} divergence={divergence} name={sourceName(divergence.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
+    {resolving && <ResolveDialog key={resolving.source} divergence={diverged ?? resolving} gone={!diverged} name={sourceName(resolving.source, peers.data)} onClose={() => setResolving(undefined)} changed={changed} reviewDraft={reviewDraft} />}
     {cutOff && !preserveEditor && <ConnectionLayer socket={socket} error={apiMismatch || error} apiMismatch={!!apiMismatch} />}
     <CommandPalette open={paletteOpen} onOpenChange={setPaletteOpen} fallbackFocus={heading} commands={[
       ...(Object.keys(screens) as Screen[]).map(name => ({ id: `cmd-screen-${name}`, label: `Go to: ${name}`, keywords: screens[name].keywords, select: () => void jump(name) })),

@@ -23,6 +23,8 @@ export function placements(entries: readonly ContentEntry[], report: MachineRepo
 }
 
 /** An item marks and bulk changes work on: of the repo, with an ID, and not deleted in the Draft. */
+/** What the App knows an entry of the Library by. */
+export const keyOf = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
 export const markable = (entry: ContentEntry): entry is ContentEntry & { id: ItemId; item: string } =>
   entry.type !== 'unmanaged' && entry.id !== null && entry.item !== null && entry.draft !== 'deleted';
 

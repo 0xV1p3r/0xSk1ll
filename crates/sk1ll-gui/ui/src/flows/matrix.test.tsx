@@ -57,8 +57,10 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   await heading('Assignment');
   await screen.findByRole('checkbox', { name: 'rule:security in workstation / codex, set here' });
   await user.click(screen.getByRole('button', { name: 'Actions for rule:security' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn on in all visible Harnesses' }));
-  expect(await screen.findByText('Enabled security in 2 Harnesses on 2 Machines')).toBeTruthy();
+  // Several of its columns can be scrolled out of view, so the menu and the toast name them.
+  expect(await screen.findByText(/^In workstation \/ .*laptop \/ /)).toBeTruthy();
+  await user.click(await screen.findByRole('menuitem', { name: 'Turn on' }));
+  expect(await screen.findByText('Enabled security in workstation / claude; laptop / claude')).toBeTruthy();
   expect(screen.getByText("Skipped ci-runner, which can't be changed from here now.")).toBeTruthy();
   expect(await screen.findByText('No confirmation from build-box')).toBeTruthy();
   expect(screen.getByText("build-box isn't connected.")).toBeTruthy();
@@ -90,7 +92,7 @@ it('bulk-changes rows and filtered columns once per Machine, and Undo restores w
   await waitFor(() => expect(screen.queryByText('code-review')).toBeNull());
   const before = daemon.sent('set_assignment').length;
   await user.click(screen.getByRole('button', { name: 'Actions for workstation / claude' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn on all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn on the \d+ items? shown$/ }));
   expect(await screen.findByText('Enabled 1 item in workstation / claude')).toBeTruthy();
   expect(daemon.sent('set_assignment').slice(before)).toEqual([{ changes: {
     changes: [{ harness: 'claude', kind: 'skill', item_id: 'id-deploy', name: 'deploy', enabled: true }], expected: { revision: 44 } } }]);
@@ -246,7 +248,7 @@ it('undoes a bulk change from another screen, unless the Assignment really chang
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   const disable = async () => {
     await user.click(await screen.findByRole('button', { name: 'Actions for workstation / codex' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+    await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   };
   await screen.findByRole('checkbox', { name: 'rule:security in workstation / codex, set here' });
   const before = structuredClone(daemon.assignments.here.harnesses.codex);
@@ -297,7 +299,7 @@ it('keeps queued toggles when the screen is left and opened again, and holds the
 it('says so when a refused Undo rolls back a toggle made meanwhile', async () => {
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   await user.click(await screen.findByRole('button', { name: 'Actions for workstation / codex' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   await screen.findByText('Disabled 5 items in workstation / codex');
   await waitFor(() => expect(savingAssignments()).toBe(false));
   let refuse: (() => void) | undefined;
@@ -363,14 +365,14 @@ it('lets a toggle overrule a collection and go back to it, and a changed default
 
   // A bulk change sets the members too, and its Undo lets them follow again.
   await user.click(screen.getByRole('button', { name: `Actions for ${column}` }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Turn off all visible items' }));
+  await user.click(await screen.findByRole('menuitem', { name: /^Turn off the \d+ items? shown$/ }));
   await screen.findByText(`Disabled 5 items in ${column}`);
   await user.click(toastButton('Undo'));
   await screen.findByText('Undid 5 changes');
   expect(checked(await box('follows a collection'))).toBe(true);
   await user.click(screen.getByRole('button', { name: 'Actions for skill:deploy' }));
-  await user.click(await screen.findByRole('menuitem', { name: 'Use its collections or the default everywhere' }));
-  expect(await screen.findByText('Reset deploy to its collections or the default in 1 Harness')).toBeTruthy();
+  await user.click(await screen.findByRole('menuitem', { name: 'Use its collections or the default' }));
+  expect(await screen.findByText(`Reset deploy to its collections or the default in ${column}`)).toBeTruthy();
   expect(checked(await screen.findByRole('checkbox', { name: `skill:deploy in ${column}, follows a collection` }))).toBe(true);
 });
 

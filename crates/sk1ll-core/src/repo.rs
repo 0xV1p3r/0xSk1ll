@@ -143,8 +143,15 @@ impl Repo {
     }
 
     /// Deletes a personal Skill or Rule; the deletion is a Draft change.
+    /// Files the last commit doesn't have as they are move into recovery
+    /// first. Ignored ones are deleted with the item.
     pub fn delete_item(&self, kind: &str, name: &str) -> Result<()> {
         let path = self.personal_item(kind, name)?;
+        self.set_uncommitted_aside(path.strip_prefix(&self.root).expect("an item is in the repo"))?;
+        // A Skill of new files only leaves an empty directory; a new Rule nothing.
+        if path.symlink_metadata().is_err() {
+            return Ok(());
+        }
         if kind == "skill" { fs::remove_dir_all(&path).at(&path) } else { fs::remove_file(&path).at(&path) }
     }
 

@@ -197,7 +197,7 @@ fn new_rename_and_delete_personal_items() {
     assert!(error.contains("terminal confirmation or `--yes`"), "{error}");
     assert!(repo.repo.root().join("personal/code-review").is_dir());
     let prompt = decline_on_a_terminal(command(&repo, &["delete", "code-review"]));
-    assert!(prompt.contains("never been committed") && prompt.contains("files will be lost"), "{prompt}");
+    assert!(prompt.contains("never been committed") && prompt.contains("files move to the recovery area"), "{prompt}");
     let deleted = run(&repo, &["delete", "code-review", "--yes"]).unwrap();
     assert!(deleted.contains("never been committed") && !deleted.contains("sk1ll restore"), "{deleted}");
     assert!(!repo.repo.root().join("personal/code-review").exists());
@@ -207,7 +207,7 @@ fn new_rename_and_delete_personal_items() {
     let committed = repo.repo.read("instructions/review.md");
     repo.repo.write("instructions/review.md", &format!("{committed}\nMy draft edits.\n"));
     let prompt = decline_on_a_terminal(command(&repo, &["delete", "rule:review"]));
-    assert!(prompt.contains("Only the committed version can be restored"), "{prompt}");
+    assert!(prompt.contains("uncommitted changes move to the recovery area"), "{prompt}");
     let deleted = run(&repo, &["delete", "rule:review", "--yes"]).unwrap();
     assert!(deleted.contains("recover the committed version with `sk1ll restore rule:review`"), "{deleted}");
     run(&repo, &["restore", "rule:review", "--yes"]).unwrap();
@@ -221,7 +221,7 @@ fn new_rename_and_delete_personal_items() {
     let listed = run(&repo, &["recover", "list"]).unwrap();
     assert!(listed.contains(&id) && listed.contains("kept when you restored it"), "{listed}");
     let status = run(&repo, &["status"]).unwrap();
-    assert!(status.contains("1 edit you overwrote or restored kept") && !status.contains("changed entry"), "{status}");
+    assert!(status.contains("4 edits you overwrote or restored kept") && !status.contains("changed entry"), "{status}");
     run(&repo, &["recover", "adopt", &id]).unwrap();
     assert_eq!(repo.repo.read("instructions/review.md"), edited);
     // All of recovery goes in one step, once confirmed.

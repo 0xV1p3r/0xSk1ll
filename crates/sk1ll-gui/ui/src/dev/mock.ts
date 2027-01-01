@@ -617,6 +617,9 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         const pending = draft.findIndex(d => d.item === item);
         // Deleting a never-committed item leaves nothing in the Draft.
         const added = pending >= 0 && draft[pending].change === 'added';
+        // What wasn't committed is kept.
+        if (pending >= 0 && !to) recovered.push({ kind: 'displaced', id: `deleted-${recovered.length + 1}`, harness: 'draft', name: path(r.name), item, items: [item], dest: `/home/dev/skills/${path(r.name)}`,
+          path: `/home/dev/skills/.git/sk1ll/displaced/${r.name}`, displaced_at: Math.floor(Date.now() / 1000), reason: null, adoptable: true, changed: true, overwritten: true, state: 'overwritten' });
         if (pending >= 0) draft.splice(pending, 1);
         if (!added) draft.push({ item, change: 'deleted', paths: [path(r.name)], fingerprint: `deleted-${r.name}` });
         local.drafts = local.drafts.filter(d => d !== item); if (!added) local.drafts.push(item);
@@ -912,11 +915,6 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
         if (index < 0) return Promise.reject({ message: 'Recovered content no longer exists' });
         const [entry] = recovered.splice(index, 1);
         return delay(cmd === 'adopt_displaced' ? `skill:${entry.name}` : undefined, 500);
-      }
-      case 'discard_recovered': {
-        const { ids } = a.request as T.DiscardRecoveredRequest;
-        for (let i = recovered.length - 1; i >= 0; i--) if (ids.includes(recovered[i].id!)) recovered.splice(i, 1);
-        return delay({ left: [] } satisfies T.DiscardRecoveredResult, 500);
       }
       case 'library': case 'edit_library': case 'save_search': case 'delete_search': {
         const answer = libraryAnswer(cmd, a, library, content);

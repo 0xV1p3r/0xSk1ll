@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { NativeSelect } from '@/components/ui/native-select';
 import { Input } from '@/components/ui/input';
-import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuCheckboxItem, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
+import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuGroup, DropdownMenuItem, DropdownMenuCheckboxItem, DropdownMenuLabel, DropdownMenuSeparator } from '@/components/ui/dropdown-menu';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -63,10 +63,10 @@ const headEdge = 'sticky z-20 bg-muted shadow-[inset_1px_0_0_var(--color-border)
 const stateWords: Record<DecidedBy, string> = { toggle: 'set here', collection: 'follows a collection', default: 'uses default' };
 type MatrixProps = { revision: number; status: StatusView; target?: { item: string; harness: string } };
 // Stays focusable while a Machine saves (`locked`), so the focus comes back to it after its action.
-function Actions({ label, actions, disabled = false, locked }: { label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean }) {
+function Actions({ label, actions, where, disabled = false, locked }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean }) {
   return <DropdownMenu onOpenChange={(open, details) => { if (open && locked) details.cancel(); }}>
     <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" aria-label={label} disabled={disabled} aria-disabled={disabled || locked || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
-    <DropdownMenuContent><DropdownMenuGroup>{actions.map(action =>
+    <DropdownMenuContent className={where && 'max-w-80'}><DropdownMenuGroup>{where && <DropdownMenuLabel className="font-normal whitespace-normal">In {where}</DropdownMenuLabel>}{actions.map(action =>
       <DropdownMenuItem key={action.label} onClick={action.run}>{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent>
   </DropdownMenu>;
 }
@@ -123,6 +123,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
   const columns = groups.flatMap(({ machine, harnesses, collapsed }) => collapsed ? [] : harnesses.map(harness => ({ machine: machine.key, harness })));
   const readOnly = (machine: string) => member(machine).readOnly;
   // A collapsed Machine keeps one summary column so it can be expanded.
+  const shownItems = plural(items.length, 'item');
   const segments = <T,>(column: (c: (typeof columns)[number]) => T, summary: (g: (typeof groups)[number]) => T) =>
     groups.flatMap(g => g.collapsed ? [summary(g)] : g.harnesses.map(harness => column({ machine: g.machine.key, harness })));
   const expectedFor = (machine: string) => ({ revision: own(data.assignments, machine)!.revision });
@@ -167,7 +168,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
   };
   const undo = (accepted: Accepted[], title: (changes: number) => string) => undoWrites(write, accepted, title);
   // Writes once per Machine, then announces what each accepted. One that refuses or is gone says so itself and doesn't hold up the others.
-  const bulk = async (selected: ItemView[], selectedColumns: typeof columns, enabled: boolean | null, title: (changes: number, machines: number) => string) => {
+  const bulk = async (selected: ItemView[], selectedColumns: typeof columns, enabled: boolean | null, title: (changes: number, cells: typeof columns) => string) => {
     const writes = groups.filter(({ machine }) => !machine.readOnly).flatMap(({ machine }) => {
       // The revision check makes the shown values safe to use for skipping no-ops and recording Undo.
       const shown = own(data.assignments, machine.key)!;
@@ -189,7 +190,7 @@ export function Matrix({ revision, status, target }: MatrixProps) {
       return snapshot ? { machine: machine.key, name: machine.name, changes: previous.length, previous: { changes: previous }, snapshot } : null;
     }))).filter(result => result !== null);
     if (!accepted.length) return;
-    toastUndo(accepted.map(result => result.machine), { title: title(accepted.reduce((sum, result) => sum + result.changes, 0), accepted.length), description: unchanged,
+    toastUndo(accepted.map(result => result.machine), { title: title(accepted.reduce((sum, result) => sum + result.changes, 0), selectedColumns.filter(c => accepted.some(result => result.machine === c.machine && result.previous.changes.some(change => change.harness === c.harness)))), description: unchanged,
       undo: () => void undo(accepted, n => `Undid ${plural(n, 'change')}`) });
   };
   const setDefault = async ({ machine, harness }: (typeof columns)[number], kind: 'skill' | 'rule', enabled: boolean) => {
@@ -216,8 +217,14 @@ export function Matrix({ revision, status, target }: MatrixProps) {
   };
   const columnBulk = (c: (typeof columns)[number], enabled: boolean) => void bulk(items, [c], enabled, n => `${verb(enabled)} ${plural(n, 'item')} in ${nameOf(c.machine)} / ${c.harness}`);
   const followsIn = (item: ItemView) => columns.some(c => stateOf(item, c.machine, c.harness).setBy.length > 0);
+  // Harnesses by Machine, so a change never reaches one that wasn't named: several columns are usually out of view.
+  const places = (cells: typeof columns) => [...new Set(cells.map(c => c.machine))].map(machine => {
+    const names = cells.filter(c => c.machine === machine).map(c => c.harness), all = groups.find(g => g.machine.key === machine)!.harnesses;
+    return `${nameOf(machine)} / ${names.length > 3 && names.length === all.length ? `all ${all.length} Harnesses` : names.join(', ')}`;
+  }).join('; ');
+  const rowColumns = (item: ItemView) => columns.filter(c => available(item, c.machine) && !readOnly(c.machine));
   const rowBulk = (item: ItemView, enabled: boolean | null) => void bulk([item], columns, enabled,
-    (n, machines) => `${verb(enabled)} ${splitItem(item.item).name}${enabled === null ? followsIn(item) ? ' to its collections or the default' : ' to the default' : ''} in ${harnessCount(n)}${machines > 1 ? ` on ${machines} Machines` : ''}`);
+    (_, cells) => `${verb(enabled)} ${splitItem(item.item).name}${enabled === null ? followsIn(item) ? ' to its collections or the default' : ' to the default' : ''} in ${places(cells)}`);
   const setsCollections = (machine: string) => Object.values(assignment(machine).harnesses).some(h => Object.keys(h.collections ?? {}).length > 0);
   const anySet = selected.some(machine => setsCollections(machine.key));
   const saving = [...pending.keys()].flatMap(machine => data.members.filter(m => m.key === machine).map(m => m.name));
@@ -276,8 +283,8 @@ export function Matrix({ revision, status, target }: MatrixProps) {
         </div></TableHead>)}
       </TableRow><TableRow className="bg-muted hover:bg-muted">
         {segments(c => <TableHead key={`${c.machine}/${c.harness}`} scope="col" aria-label={columnLabel(c)} className={cn(headEdge, 'top-9 h-8 min-w-28 first:pl-2 text-xs font-normal text-muted-foreground')}><div className="flex items-center justify-between gap-1"><span className="inline-flex items-center gap-1">{c.harness}<HarnessKindBadge harness={{ name: c.harness, kind: kindOf(c.machine, c.harness) }} /></span><Actions label={`Actions for ${nameOf(c.machine)} / ${c.harness}`} actions={[
-          { label: 'Turn on all visible items', run: () => columnBulk(c, true) },
-          { label: 'Turn off all visible items', run: () => columnBulk(c, false) },
+          { label: `Turn on the ${shownItems} shown`, run: () => columnBulk(c, true) },
+          { label: `Turn off the ${shownItems} shown`, run: () => columnBulk(c, false) },
           { label: 'Copy Assignment from…', run: () => setCopyTarget(c) },
         ]} locked={pending.has(c.machine)} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
         g => <TableHead key={`${g.machine.key}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{harnessCount(g.harnesses.length)}</TableHead>)}
@@ -300,14 +307,14 @@ export function Matrix({ revision, status, target }: MatrixProps) {
           <TableHead scope="row" aria-label={`${splitItem(item.item).name}, ${splitItem(item.item).kind === 'skill' ? 'Skill' : 'Rule'}`} className="sticky left-0 z-10 h-14 min-w-60 max-w-80 bg-background py-2 pr-9 font-normal whitespace-normal">
             <div className="flex flex-wrap items-center gap-2"><span className="text-sm font-medium" title={item.id ?? undefined}>{splitItem(item.item).name}</span><KindBadge kind={splitItem(item.item).kind} />
               <span className="absolute top-1/2 right-2 -translate-y-1/2"><Actions label={`Actions for ${item.item}`} actions={[
-                { label: 'Turn on in all visible Harnesses', run: () => rowBulk(item, true) },
-                { label: 'Turn off in all visible Harnesses', run: () => rowBulk(item, false) },
-                { label: followsIn(item) ? 'Use its collections or the default everywhere' : 'Use the default everywhere', run: () => rowBulk(item, null) },
-              ]} locked={columns.some(c => pending.has(c.machine))} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
+                { label: 'Turn on', run: () => rowBulk(item, true) },
+                { label: 'Turn off', run: () => rowBulk(item, false) },
+                { label: followsIn(item) ? 'Use its collections or the default' : 'Use the default', run: () => rowBulk(item, null) },
+              ]} where={places(rowColumns(item))} locked={columns.some(c => pending.has(c.machine))} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
               {item.draft === 'deleted' ? <Badge variant="info">Deleted in Draft</Badge> : itemStateLabel(item) && <Badge variant="info">{itemStateLabel(item)}</Badge>}
               {/* Takes its space beside the kind alone, so a toggle that mixes the row doesn't widen the column. After a state badge it would wrap and leave a gap. */}
               {new Set(columns.map(c => stateOf(item, c.machine, c.harness).enabled)).size > 1
-                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">On in some visible Harnesses and off in others.</TooltipContent></Tooltip>
+                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">On in some of the Harnesses shown and off in others.</TooltipContent></Tooltip>
                 : columns.length > 1 && item.draft !== 'deleted' && !itemStateLabel(item) && <Badge aria-hidden variant="secondary" className="invisible">Mixed</Badge>}</div>
             {item.description && <p className="mt-1 text-xs text-muted-foreground">{item.description}</p>}
           </TableHead>

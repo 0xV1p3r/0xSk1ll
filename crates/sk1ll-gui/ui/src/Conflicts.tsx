@@ -9,7 +9,6 @@ import { toast } from './toast';
 import { api } from './api';
 import { useMutation, useResource, type Resource } from './hooks';
 import { itemLabels } from './draftReview';
-import { plural } from './model';
 import { Recovery, useRecovery } from './Recovery';
 import { reverseUnified } from './textDiff';
 import { Details, DiffView, ErrorNotice, Loading, Nothing, Notice, Pending, SectionTitle, When } from './shared';
@@ -117,7 +116,7 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
       {canAdopt && <Decision label={displaced ? 'Bring back into Draft' : 'Keep Harness version'} variant="default" triggerVariant="outline" ariaLabel={displaced ? `Bring back ${entry.name} from ${entry.harness}` : `Keep Harness version of ${entry.name} in ${entry.harness}`}
         disabled={displaced && !entry.id} failure={displaced ? 'Not brought back' : 'Harness version not kept'} diff={{ data: diff.data, view }} onOpenChange={setDeciding}
         title={displaced ? `Bring ${entry.name} back into the Draft?` : `Keep the version of ${entry.name} from ${entry.harness}?`}
-        description={<>{displaced ? 'The copy' : `The ${entry.harness} version`} at <code className="font-mono break-all">{displaced ? entry.path ?? entry.dest : entry.dest}</code> replaces
+        description={<>{displaced ? 'The copy' : `The ${entry.harness} version`} at <code className="font-mono break-all">{displaced ? entry.path ?? entry.dest : entry.dest}</code> replaces{' '}
           {entry.items.length ? itemLabels(entry.items) : entry.name} in this Machine's Draft, and goes into every Harness where it is on. If the item has uncommitted changes, they are kept as a copy in Recovered content.</>}
         action={async () => {
           const path = displaced ? await api.adoptDisplaced(entry.id!) : undefined;
@@ -137,24 +136,9 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
     </CardFooter>
   </Card>;
 }
-// Discards what was listed when its dialog opened: an entry that arrives meanwhile stays.
-function DiscardAll({ entries, changed }: { entries: ConflictView[]; changed: () => void }) {
-  const [listed, setListed] = useState(entries);
-  const undecided = listed.filter(entry => stateOf(entry) === 'changed').length;
-  return <Decision label="Delete all copies" ariaLabel="Delete all recovered copies" variant="destructive" triggerVariant="destructive-outline" failure="Copies not deleted" disabled={false}
-    title={`Delete ${plural(listed.length, 'copy', 'copies')}?`} onOpenChange={open => { if (open) setListed(entries); }}
-    description={<>This can't be undone. It deletes everything listed under Recovered content; the Draft and your Harnesses stay as they are.{undecided > 0
-      && <> <strong>{undecided === 1 ? '1 of them may be the only copy of a change' : `${undecided} of them may be the only copies of a change`}.</strong></>}</>}
-    action={async () => {
-      const { left } = await api.discardRecovered({ ids: listed.flatMap(entry => entry.id ?? []) });
-      return () => left.length
-        ? toast({ title: `${plural(left.length, 'copy', 'copies')} not deleted`, description: [...new Set(left.map(entry => entry.error))].join('\n'), tone: 'warning' })
-        : toast({ title: 'Copies deleted' });
-    }} done={changed} />;
-}
-function Section({ title, description, action, children }: { title: string; description: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="flex flex-col gap-3"><div className="flex items-start justify-between gap-4"><div><SectionTitle>{title}</SectionTitle>
-    <p className="text-sm text-muted-foreground">{description}</p></div>{action && <div className="shrink-0">{action}</div>}</div>{children}</section>;
+function Section({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+  return <section className="flex flex-col gap-3"><div><SectionTitle>{title}</SectionTitle>
+    <p className="text-sm text-muted-foreground">{description}</p></div>{children}</section>;
 }
 export function InDraft({ name, item, reviewDraft }: { name?: string; item?: string; reviewDraft: (item?: string) => void }) {
   return name ? <Notice title={`${name} is in the Draft`}>Review it, then commit.
@@ -164,7 +148,6 @@ export function Conflicts({ revision, changed, reviewDraft }: { revision: number
   const [adopted, setAdopted] = useState<Adopted>();
   const conflicts = useResource(api.conflicts, revision);
   const recovery = useRecovery(revision);
-  const displaced = recovery.data?.groups.flatMap(group => group.entries);
   const ready = (!conflicts.loading || !!conflicts.data) && (!recovery.loading || !!recovery.data);
   const total = (conflicts.data?.length ?? 0) + (recovery.data?.total ?? 0);
   return <>
@@ -175,7 +158,7 @@ export function Conflicts({ revision, changed, reviewDraft }: { revision: number
     {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="These were changed outside sk1ll, so it left them alone. Choose which version to keep.">
       {conflicts.data.map(entry => <Conflict key={`${entry.harness}/${entry.name}/${entry.dest}`} entry={entry} revision={revision} expanded={total <= 3} displaced={false} changed={changed} adopted={setAdopted} />)}
     </Section>}
-    {ready && <Recovery all={recovery} revision={revision} changed={changed} expanded={total <= 3} action={displaced && displaced.length > 1 && <DiscardAll entries={displaced} changed={changed} />}
+    {ready && <Recovery all={recovery} revision={revision} changed={changed} expanded={total <= 3}
       renderEntry={entry => <Conflict entry={entry} revision={revision} expanded={total <= 3} displaced changed={changed} adopted={setAdopted} />} />}
   </>;
 }

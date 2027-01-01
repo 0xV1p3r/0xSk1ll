@@ -2,6 +2,7 @@
 // notification refreshes.
 import { expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { emit } from '@tauri-apps/api/event';
 import { dialog, heading, launch, main, nav, notify } from './harness';
 
 it('closes the theme menu on selection and keeps the selected theme', async () => {
@@ -305,4 +306,50 @@ it('finishes a slow status read and queues one more during a stream of events', 
   }
   expect(daemon.sent('status')).toHaveLength(2);
   expect(screen.getByRole('heading', { name: 'Library', level: 1 })).toBeTruthy();
+});
+
+it('shows a failed Harness update and a blocked update on every screen, each with its way out', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/activity' });
+  await heading('Activity');
+  Object.assign(daemon.status, { last_error: 'claude: permission denied' });
+  Object.assign(daemon.status.report, { blocked: true, clashes: ['rule:style'] });
+  await notify('status');
+  expect(await main().findByText('claude: permission denied')).toBeTruthy();
+  await user.click(main().getByRole('button', { name: 'Update Harnesses…' }));
+  await user.click((await dialog('Update Harnesses')).getByRole('button', { name: 'Close' }));
+  expect(main().getByText('Update blocked: 1 item changed on both sides')).toBeTruthy();
+  expect(nav().getByLabelText(/update blocked$/)).toBeTruthy();
+  await user.click(main().getByRole('button', { name: 'Review in Draft' }));
+  await heading('Draft');
+  // Draft has the choices itself.
+  expect(main().queryByRole('button', { name: 'Review in Draft' })).toBeNull();
+});
+
+it('holds a closing window for typed text, a commit message and running work', async () => {
+  const inApp = globalThis as { isTauri?: boolean };
+  inApp.isTauri = true;
+  try {
+    const { daemon, user, view } = launch('linked', { hash: '#/draft' });
+    const state = async () => {
+      const before = daemon.sent('close_state').length;
+      await act(() => emit('window-close-requested'));
+      await waitFor(() => expect(daemon.sent('close_state').length).toBeGreaterThan(before));
+      return daemon.sent('close_state').at(-1)!.state;
+    };
+    await heading('Draft');
+    expect(await state()).toBe('clean');
+    await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+    const commit = await dialog('Commit changes');
+    await user.type(commit.getByRole('textbox', { name: 'Message' }), 'Mine');
+    expect(await state()).toBe('dirty');
+    await user.click(commit.getByRole('button', { name: 'Cancel' }));
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commit changes' })).toBeNull());
+    expect(await state()).toBe('dirty');
+    await user.click(screen.getByRole('button', { name: 'Commit (2)' }));
+    daemon.override('commit', () => new Promise(() => {}));
+    await user.click((await dialog('Commit changes')).getByRole('button', { name: 'Commit' }));
+    expect(await state()).toBe('saving');
+    view.unmount();
+    await act(async () => {});
+  } finally { delete inApp.isTauri; }
 });

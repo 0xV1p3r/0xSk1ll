@@ -58,7 +58,6 @@ export const api = {
   overwrite: (target: T.ConflictTarget) => invoke<void>('overwrite', { target }),
   adoptDisplaced: (id: string) => invoke<string>('adopt_displaced', { id }),
   discardDisplaced: (id: string) => invoke<void>('discard_displaced', { id }),
-  discardRecovered: (request: T.DiscardRecoveredRequest) => invoke<T.DiscardRecoveredResult>('discard_recovered', { request }),
   dismissKeepNotes: () => invoke<number>('dismiss_keep_notes'),
   harnesses: () => invoke<T.HarnessView[]>('harnesses'),
   setupHarnesses: () => invoke<T.HarnessChoice[]>('setup_harnesses'),

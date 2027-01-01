@@ -102,7 +102,6 @@ command!(adopt(target: ConflictTarget) => Adopt((), &target));
 command!(overwrite(target: ConflictTarget) => Overwrite((), &target));
 command!(adopt_displaced(id: String) => AdoptDisplaced(&id, &()));
 command!(discard_displaced(id: String) => DiscardDisplaced(&id, &()));
-command!(discard_recovered(request: DiscardRecoveredRequest) => DiscardRecovered((), &request));
 command!(dismiss_keep_notes() => DismissKeepNotes((), &()));
 command!(harnesses() => Harnesses((), &()));
 command!(setup_harnesses() => SetupHarnesses((), &()));

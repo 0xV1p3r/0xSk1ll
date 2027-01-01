@@ -1,5 +1,5 @@
 // Linked Machines: linking one, what each last reported, its permission, the Git backup, and histories that went apart.
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
 import { checked, dialog, heading, isDisabled, launch, main, nav, notify } from './harness';
 
@@ -276,12 +276,43 @@ it('merges a history that diverged: every file both sides changed is decided fir
   await user.click(commit());
   expect(await review.findByText('New commits arrived')).toBeTruthy();
   expect(isDisabled(commit())).toBe(true);
+  // What was written for the older version is still there to use.
+  expect((review.getByLabelText('Your earlier merge') as HTMLTextAreaElement).value).toBe('Both.');
+  await user.click(review.getByRole('button', { name: 'Use my earlier merge' }));
+  expect((review.getByLabelText('Merged text') as HTMLTextAreaElement).value).toBe('Both.');
   await user.click(review.getByRole('button', { name: 'Laptop' }));
   await user.click(commit());
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge changes from laptop' })).toBeNull());
   expect(daemon.sent('resolve_divergence').map(sent => (sent.request as { settled: unknown }).settled)).toEqual([
     { 'personal/code-review/SKILL.md': { take: 'content', text: 'Both.' } }, { 'personal/code-review/SKILL.md': { take: 'theirs' } }]);
   await waitFor(() => expect(screen.queryByRole('button', { name: 'Review and merge: laptop' })).toBeNull());
+});
+
+it('keeps merge text until the user gives it up, and says at once when commits arrive or nothing is left to merge', async () => {
+  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+  const { daemon, user } = launch('diverged');
+  await user.click(await screen.findByRole('button', { name: 'Review and merge: laptop' }));
+  const review = await dialog('Merge changes from laptop');
+  await user.click(await review.findByRole('button', { name: 'Edit' }));
+  await user.clear(review.getByLabelText('Merged text')); await user.type(review.getByLabelText('Merged text'), 'Both.');
+  await user.keyboard('{Escape}');
+  await user.click(review.getByRole('button', { name: 'Cancel' }));
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect((review.getByLabelText('Merged text') as HTMLTextAreaElement).value).toBe('Both.');
+  // Before anyone clicks Merge.
+  Object.assign(daemon.merge, { theirs: 'ffee' }); daemon.merge.overlaps[0].theirs = 'Newer.\n';
+  daemon.status.divergences![0].commit = 'ffee';
+  await notify('status');
+  expect(await review.findByText('New commits arrived')).toBeTruthy();
+  expect((review.getByLabelText('Your earlier merge') as HTMLTextAreaElement).value).toBe('Both.');
+  // Another Machine merged the two.
+  daemon.status.divergences = [];
+  await notify('status');
+  expect(await review.findByText('Nothing left to merge')).toBeTruthy();
+  expect((review.getByLabelText('Your earlier merge') as HTMLTextAreaElement).value).toBe('Both.');
+  confirm.mockReturnValue(true);
+  await user.click(review.getAllByRole('button', { name: 'Close' }).at(-1)!);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Merge changes from laptop' })).toBeNull());
 });
 
 it('sets up a Git backup, says what it is known to have, and stops it', async () => {

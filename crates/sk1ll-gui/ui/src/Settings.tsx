@@ -80,6 +80,6 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
       )} /></div></PanelToolbar><div className="p-3.5"><Details rows={diagnostics.filter(([label]) => label !== 'Repository').map(([label, value]) => [label,
         label === 'Socket' ? <code className="font-mono text-xs break-all">{value}</code>
           : value,
-      ])} />{status.last_error && <div className="mt-3"><ErrorNotice error={status.last_error} /></div>}</div></Panel>
+      ])} /></div></Panel>
   </div>;
 }

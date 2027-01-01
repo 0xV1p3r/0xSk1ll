@@ -172,7 +172,7 @@
 .diff > div > :first-child:is([data-kind="hunk"], [data-kind="file"]) { border-top: 0; }
 .diff [data-kind="file"] + [data-kind="hunk"] { border-top: 0; }
 
-.diff mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
+mark { border-radius: 0.1875rem; padding: 0 0.1875rem; color: var(--warning-foreground); background: color-mix(in oklch, var(--warning) 22%, transparent); }
 
 .skill-markdown { overflow-wrap: anywhere; line-height: 1.7; }
 [data-target-line] { background: color-mix(in srgb, var(--warning) 20%, transparent); border-radius: var(--radius-sm); }

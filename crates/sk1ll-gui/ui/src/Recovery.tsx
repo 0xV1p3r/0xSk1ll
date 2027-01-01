@@ -209,8 +209,8 @@ function Group({ group, selected, select, expanded, renderEntry }: {
 /** Everything in Recovery, for the screen that shows it. */
 export const useRecovery = (revision: number) => useResource(useCallback(() => api.recovery(EVERYTHING), []), revision);
 
-export function Recovery({ all, revision, changed, expanded, action, renderEntry }: {
-  all: ReturnType<typeof useRecovery>; revision: number; changed: () => void; expanded: boolean; action?: ReactNode; renderEntry: RenderEntry;
+export function Recovery({ all, revision, changed, expanded, renderEntry }: {
+  all: ReturnType<typeof useRecovery>; revision: number; changed: () => void; expanded: boolean; renderEntry: RenderEntry;
 }) {
   const [filters, setFilters] = useState(NO_FILTERS);
   const [chosen, setChosen] = useState<Set<string>>(new Set());
@@ -233,9 +233,9 @@ export function Recovery({ all, revision, changed, expanded, action, renderEntry
   const select = (ids: string[], on: boolean) => setChosen(previous => { const next = new Set(previous); for (const id of ids) if (on) next.add(id); else next.delete(id); return next; });
   const ids = [...selected], body = { done: () => { setChosen(new Set()); changed(); } };
   return <section className="flex flex-col gap-3">
-    <div className="flex items-start justify-between gap-4"><div><SectionTitle>Recovered content</SectionTitle>
+    <div><SectionTitle>Recovered content</SectionTitle>
       <p className="text-sm text-muted-foreground">Copies sk1ll kept when it replaced a file or you discarded changes. Bring one back into the Draft, or delete it for good.</p>
-      <p className="mt-1 text-xs text-muted-foreground">{copies(total)}{usage && ` on disk: ${usageText(usage)}`}</p></div>{action && <div className="shrink-0">{action}</div>}</div>
+      <p className="mt-1 text-xs text-muted-foreground">{copies(total)}{usage && ` on disk: ${usageText(usage)}`}</p></div>
     {(total > 3 || filtering) && <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Filter recovered content">
       <NativeSelect aria-label="Date" value={filters.when} onChange={event => set({ when: event.target.value as Filters['when'] })}>{Object.entries(WHEN).map(([value, label]) => <NativeSelectOption key={value} value={value}>{label}</NativeSelectOption>)}</NativeSelect>
       <NativeSelect aria-label="Item" className="max-w-56" value={filters.item} onChange={event => set({ item: event.target.value })}><NativeSelectOption value="">All items</NativeSelectOption>

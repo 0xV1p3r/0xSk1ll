@@ -94,15 +94,25 @@ const hiddenCharacter = /[\u{ad}\u{61c}\u{180e}\u{200b}-\u{200f}\u{202a}-\u{202e
 // The joiner inside an emoji is ordinary.
 const joinsEmoji = (text: string, at: number) => text[at] === '\u200d'
   && /[\p{Extended_Pictographic}\p{Emoji_Modifier}\ufe0f]$/u.test(text.slice(0, at)) && /^\p{Extended_Pictographic}/u.test(text.slice(at + 1));
+const codeOf = (character: string) => `U+${character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}`;
 const hiddenIn = (text: string) => [...text.matchAll(hiddenCharacter)].filter(match => !joinsEmoji(text, match.index));
-function visible(text: string): ReactNode {
+export function visible(text: string): ReactNode {
   const parts: ReactNode[] = [];
   let end = 0;
   for (const { 0: character, index } of hiddenIn(text)) {
-    parts.push(text.slice(end, index), <mark key={index}>U+{character.codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0')}</mark>);
+    parts.push(text.slice(end, index), <mark key={index}>{codeOf(character)}</mark>);
     end = index + character.length;
   }
   return parts.length ? [...parts, text.slice(end)] : text;
+}
+const lineOf = (text: string, at: number) => text.slice(0, at).split('\n').length;
+/** Says which hidden characters `text` has and where, for a view that can't mark them (an editor) or hides them. */
+export function HiddenCharacters({ text }: { text: string }) {
+  const found = hiddenIn(text), lines = new Map<string, number[]>();
+  if (!found.length) return null;
+  for (const match of found) { const code = codeOf(match[0]), line = lineOf(text, match.index), at = lines.get(code) ?? []; if (!at.includes(line)) lines.set(code, [...at, line]); }
+  return <p role="status" className="text-xs text-warning-foreground">{found.length === 1 ? 'A hidden character' : `${found.length} hidden characters`} can make this read differently than it looks: {[...lines].map(([code, at]) =>
+    `${code} on ${at.length === 1 ? 'line' : 'lines'} ${at.slice(0, 5).join(', ')}${at.length > 5 ? ' and more' : ''}`).join('; ')}.</p>;
 }
 // Unified diff lines with an old/new line-number gutter. Numbers are CSS-drawn so copying keeps the `+`/`-` text intact.
 export function DiffLines({ diff }: { diff: string }) {

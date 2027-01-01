@@ -66,6 +66,24 @@ break compatibility.
   selection. Each change is previewed first. `sk1ll recover export` copies
   entries into a new directory and leaves them in recovery.
 
+### Changed
+
+- Deleting a Skill or Rule moves what you hadn't committed of it to recovery, in
+  the app and with `sk1ll delete`. Until now those edits were gone.
+- Ctrl/Cmd+S in the app's editor saves and keeps it open. **Save** still closes it.
+- **Delete all copies** under Conflicts is gone. It ignored the filters. Use
+  **Select all**, then **Delete…**.
+
+### Fixed
+
+- The app keeps text you wrote for a merge when new commits arrive, and asks
+  before it closes the review.
+- Every screen shows a failed Harness update and a blocked update. Notices after a
+  save, an Import update and a commit say what was reached, also when an item is off,
+  in Conflict, or a linked Machine has diverged.
+- Closing the window asks about merge text, an unsent commit message and running work.
+- The Commit dialog takes the items selected when you open it.
+
 ## [1.0.0] - 2026-12-28
 
 ### Upgrading

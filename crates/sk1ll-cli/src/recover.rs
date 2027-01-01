@@ -151,7 +151,7 @@ const REASONS: [(&str, Reason, &str); 7] = [
     ("forced-sync", Reason::ForcedSync, "overwritten by a forced sync"),
     ("adopt", Reason::Adopt, "replaced by an adopt"),
     ("pull", Reason::Pull, "replaced by a pull"),
-    ("restore", Reason::Restore, "discarded by a restore"),
+    ("restore", Reason::Restore, "discarded from the draft"),
     ("item-restore", Reason::ItemRestore, "replaced by an earlier revision"),
     ("unknown", Reason::Unknown, "set aside; no reason recorded"),
 ];

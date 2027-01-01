@@ -163,7 +163,7 @@ it('creates, renames and deletes personal items in the Draft, refusing names alr
   await screen.findByText('Deleted');
   await user.click(detail.getByRole('button', { name: 'Delete…' }));
   const confirm = await dialog('Delete Skill ship?');
-  expect(confirm.getByText(/can't be recovered\. To get the last committed version back, discard the changes to deploy in Draft\./)).toBeTruthy();
+  expect(confirm.getByText(/is kept under Conflicts → Recovered content\. To get the last committed version back, discard the changes to deploy in Draft\./)).toBeTruthy();
   await user.click(confirm.getByRole('button', { name: 'Delete' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'ship' })).toBeNull());
   expect(daemon.sent('delete_item')).toEqual([{ request: { kind: 'skill', name: 'ship' } }]);
@@ -174,8 +174,8 @@ it('says what deleting an item loses, by its Draft state', async () => {
   const { user } = launch('linked', { hash: '#/library' });
   await heading('Library');
   for (const [row, title, text] of [
-    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This removes it from this Machine's Harnesses now. It was never committed, so it can't be recovered."],
-    [/^View Rule style, Modified/, 'Delete Rule style?', /Harnesses now, and your uncommitted edits can't be recovered\. To get the last committed version back, discard the deletion/],
+    [/^View Personal release-notes, Added/, 'Delete Skill release-notes?', "This removes it from this Machine's Harnesses now. It was never committed, so its files are kept under Conflicts → Recovered content."],
+    [/^View Rule style, Modified/, 'Delete Rule style?', /Harnesses now\. What you changed since the last commit is kept under Conflicts → Recovered content\. To get the last committed version back, discard the deletion/],
     [/^View Rule security/, 'Delete Rule security?', /Harnesses now\. Linked Machines keep it until you commit\. Until you commit, you can get it back/],
   ] as const) {
     await user.click(await screen.findByRole('row', { name: row }));

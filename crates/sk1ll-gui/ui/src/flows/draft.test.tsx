@@ -1,6 +1,6 @@
 // Reviewing this Machine's Draft: Commit, Discard changes, Push, and getting past a Blocked pull by keeping one version.
 import { expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { dialog, heading, isDisabled, launch, nav, notify } from './harness';
 
 it('commits the reviewed selection and refuses to commit once the Draft changed under the dialog', async () => {
@@ -359,4 +359,39 @@ it('lists a quoted path and keeps the Draft usable when a nested repository has 
   expect(screen.getByLabelText(`Unified diff for ${item}`).textContent).toContain('+Draft file');
   expect(screen.getByText('Could not read the diff')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'Commit (4)' })).toBeTruthy();
+});
+
+it('opens Commit at once with what is selected, and fills in the message unless one is written first', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/draft' });
+  let answer: (value: unknown) => void = () => {};
+  daemon.override('commit_message', () => new Promise(resolve => { answer = resolve; }));
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  let commit = await dialog('Commit changes');
+  const message = () => commit.getByRole('textbox', { name: 'Message' }) as HTMLTextAreaElement;
+  expect(message().placeholder).toBe('Suggesting a message…');
+  // A selection changed in time is the one that is committed, and a late answer for the old one is dropped.
+  await user.click(commit.getByRole('button', { name: 'Cancel' }));
+  const late = answer;
+  await user.click(screen.getByRole('checkbox', { name: 'Select rule:style' }));
+  await user.click(screen.getByRole('button', { name: 'Commit (1)' }));
+  commit = await dialog('Commit changes');
+  await act(async () => { late({ items: [], message: 'for both' }); });
+  expect(message().value).toBe('');
+  await user.type(message(), 'Mine');
+  await act(async () => { answer({ items: [], message: 'suggested' }); });
+  expect(message().value).toBe('Mine');
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  await waitFor(() => expect(daemon.sent('commit').at(-1)).toMatchObject({ request: { items: ['skill:release-notes'], message: 'Mine' } }));
+});
+
+it('doesn\'t promise a commit to a Machine that diverged', async () => {
+  const { user } = launch('diverged', { hash: '#/draft' });
+  await user.click(await screen.findByRole('button', { name: /^Commit \(/ }));
+  const commit = await dialog('Commit changes');
+  expect(commit.getByText(/laptop gets it after you merge\./)).toBeTruthy();
+  await waitFor(() => expect(isDisabled(commit.getByRole('button', { name: 'Commit' }))).toBe(false));
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  expect(await screen.findByText(/Saved on this Machine\. laptop gets it after you merge\./)).toBeTruthy();
+  await user.click(screen.getByRole('button', { name: 'Review and merge' }));
+  await dialog('Merge changes from laptop');
 });

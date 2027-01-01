@@ -16,6 +16,7 @@ import { useMutation, useResource, type Resource } from './hooks';
 import { ChangeBadge, DiffView, ErrorNotice, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, When } from './shared';
 import { plural, searchScore } from './model';
 import { changedText, fromSaved, harnessesOf, inOrder, isFiltered, markable, noFilters, passes, placements, toSaved, typeLabels, type LibraryFacts, type LibraryFilters, type LibrarySort } from './library';
+import { keyOf as keyFor } from './library';
 import { MarkButtons, movePin, type Marking } from './LibraryMarks';
 import { FilterBar, MatchRow, useContentSearch } from './LibrarySearch';
 import { BulkBar, useSelection } from './LibrarySelection';
@@ -31,7 +32,6 @@ import { unifiedDiff } from './textDiff';
 import type { CollectionView, ContentEntry, ContentQuery, ContentType, ContentVariant, Editor, EditorsView, Finding, ItemChanged, LibraryMarks, PeersView, SavedSearch, StatusView } from './types';
 
 const loadEditors = () => api.editors(true);
-const keyFor = (entry: ContentEntry) => entry.item ?? `unmanaged:${entry.name}`;
 // Bundled brand icons for the known editors; anything else gets a generic icon for its kind.
 const editorIcons = import.meta.glob<string>('./assets/editors/*.svg', { eager: true, import: 'default', query: '?url' });
 // Monochrome marks are masked so they take the text colour in both themes.
@@ -323,6 +323,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   </div>;
 }
 
+const keptCopy = 'What you changed since the last commit is kept under Conflicts → Recovered content.';
 const noFindings: Finding[] = [], noCollections: CollectionView[] = [];
 const noMarks: LibraryMarks = { favorites: [], pins: [], searches: [], problem: null };
 const columnLabels: Record<LibrarySort['column'], string> = { name: 'Name', type: 'Type', changed: 'Changed' };
@@ -331,14 +332,15 @@ function LibraryNote({ children, retry, action = retry && { label: 'Retry', run:
     {action && <Button variant="link" className="h-auto p-0 text-xs" onClick={action.run}>{action.label}</Button>}</div>;
 }
 
-type BrowserEditor = { writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
-function SkillFilePreview({ query, path, target, revision, editor, links }: { query: () => ContentQuery; path: string; target?: FileTarget; revision: number; editor?: BrowserEditor & { setEditing: (editing: boolean) => void }; links: FileLinks }) {
+type BrowserEditor = { footer: HTMLElement | null; setEditing: (editing: boolean) => void; writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
+function SkillFilePreview({ query, path, target, revision, editor, links }: { query: () => ContentQuery; path: string; target?: FileTarget; revision: number; editor?: BrowserEditor; links: FileLinks }) {
   const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
   return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} target={target} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
 }
 
 function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, editor, canLeave }: { selectedPath: string; /** In the file at `selectedPath`. */ target?: FileTarget; setSelectedPath: (path: string) => void; query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(false), report = editor?.setEditing;
+  const edits = useCallback((value: boolean) => { setEditing(value); report?.(value); }, [report]);
   const tree = useResource(useCallback(() => api.skillTree(query()), [query]), revision, undefined, !editing);
   const path = tree.data?.some(file => file.path === selectedPath && file.kind !== 'directory') ? selectedPath
     : tree.data?.find(file => file.path === 'SKILL.md')?.path ?? tree.data?.find(file => file.kind !== 'directory')?.path;
@@ -355,7 +357,7 @@ function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, 
             : <Button key={value.path} variant={path === value.path ? 'secondary' : 'ghost'} size="default" className="justify-start" aria-current={path === value.path ? 'page' : undefined}
               style={{ paddingLeft: 8 + (value.path.split('/').length - 1) * 12 }} title={value.path} onClick={() => select(value.path)}><File data-icon="inline-start" /><span className="truncate">{value.path.split('/').pop()}</span></Button>)}
         </nav>}
-        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing }} query={query} path={path} target={path === selectedPath ? target : undefined} revision={revision} />}</div>
+        <div className="flex min-w-0 flex-1 flex-col">{path && <SkillFilePreview key={path} links={{ has: target => tree.data!.some(file => file.path === target && file.kind !== 'directory'), open: select }} editor={editor && { ...editor, setEditing: edits }} query={query} path={path} target={path === selectedPath ? target : undefined} revision={revision} />}</div>
       </div>
   </>;
 }
@@ -421,6 +423,8 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
   useEffect(() => { void refreshEditors(); }, [refreshEditors, revision]);
   const mutation = useMutation(undefined, `Could not ${entry.type === 'import' ? 'fork' : entry.type === 'unmanaged' ? 'adopt' : 'open'} ${entry.name}`);
   const [fileSaved, setFileSaved] = useState(false);
+  // The editor gets the room of what only describes the item.
+  const [editing, setEditing] = useState(false), [footer, setFooter] = useState<HTMLDivElement | null>(null);
   const [comparing, setComparing] = useState(false);
   // What shows in place of the item's files.
   const [view, setView] = useState<keyof typeof itemViews>('files');
@@ -515,21 +519,21 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
   return <>
     <div className="flex shrink-0 flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-border px-5 py-4 pr-12">
       <DialogHeader className="min-w-0 flex-1 basis-80 gap-1.5"><DialogTitle className="text-lg [overflow-wrap:anywhere]">{entry.name}</DialogTitle>
-        <DialogDescription>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
+        <DialogDescription className={editing ? 'sr-only' : undefined}>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
         <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning" title="The Library already has a Skill with this name">Name taken</Badge>}
           {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Harnesses on this Machine where this item is on">On in: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0] ?? 'all')}>Open Assignment</Button></>}</div>
-        {markable(entry) && !missing && <div role="group" aria-label="Marks on this Machine" className="-ml-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"><MarkButtons id={entry.id} name={entry.name} marking={marking} />
+        {markable(entry) && !missing && !editing && <div role="group" aria-label="Marks on this Machine" className="-ml-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"><MarkButtons id={entry.id} name={entry.name} marking={marking} />
           <span className="text-muted-foreground" title={changedText(lastChange).source}>{lastChange?.at != null ? <>Changed <When seconds={lastChange.at} />, {lastChange.source === 'draft' ? 'in the Draft' : 'committed'}</> : 'Last change unknown'}</span></div>}
-        {entry.item && entry.type !== 'unmanaged' && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} linked={!!peers.data?.peers.length} disconnected={disconnected} changed={changed} filter={filterTag} />}
+        {entry.item && entry.type !== 'unmanaged' && !editing && <TagEditor entry={entry} item={entry.item} known={tags} editable={!missing && entry.draft !== 'deleted'} linked={!!peers.data?.peers.length} disconnected={disconnected} changed={changed} filter={filterTag} />}
       </DialogHeader>
       {!missing && <div className="flex flex-col items-end gap-1.5"><div className="flex flex-wrap justify-end gap-2">
         {(entry.type === 'personal' || entry.type === 'rule') && entry.draft !== 'deleted' && <>
           <Button variant="outline" onClick={() => { setRenameTo(entry.name); setRenameTouched(false); rename.reset(); setRenaming(true); }}>Rename…</Button>
-          <ConfirmImpact change={{ do: 'delete_item', item }} label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `This removes it from this Machine's Harnesses now, and your uncommitted edits can't be recovered. To get the last committed version back, discard the changes to ${renamedFrom} in Draft.`
-            : !restorable ? "This removes it from this Machine's Harnesses now. It was never committed, so it can't be recovered." : entry.draft ? "This removes it from this Machine's Harnesses now, and your uncommitted edits can't be recovered. To get the last committed version back, discard the deletion in Draft."
+          <ConfirmImpact change={{ do: 'delete_item', item }} label="Delete…" confirmLabel="Delete" failure={`Could not delete ${entry.name}`} size="default" title={`Delete ${kindLabel(kind)} ${entry.name}?`} description={renamedFrom ? `This removes it from this Machine's Harnesses now. ${keptCopy} To get the last committed version back, discard the changes to ${renamedFrom} in Draft.`
+            : !restorable ? `This removes it from this Machine's Harnesses now. It was never committed, so its files are kept under Conflicts → Recovered content.` : entry.draft ? `This removes it from this Machine's Harnesses now. ${keptCopy} To get the last committed version back, discard the deletion in Draft.`
             : `This removes it from this Machine's Harnesses now.${peers.data?.peers.length ? ' Linked Machines keep it until you commit.' : ''} Until you commit, you can get it back by discarding the deletion in Draft.`} action={async () => { if (!canLeave()) throw new Error('Save or cancel your edits before deleting this item.'); await api.deleteItem({ kind, name: entry.name }); }} onDone={() => {
-            toast({ title: `${entry.name} deleted`, ...restorable && { description: `Commit to keep the deletion, or discard ${renamedFrom ? `the changes to ${renamedFrom}` : 'it'} in Draft to get the last committed version back.`, action: { label: 'Review in Draft', run: () => reviewDraft(renamedFrom ? `${kind}:${renamedFrom}` : item) } } });
+            toast({ title: `${entry.name} deleted`, ...!restorable && { description: 'Its files are kept under Conflicts → Recovered content.' }, ...restorable && { description: `Commit to keep the deletion, or discard ${renamedFrom ? `the changes to ${renamedFrom}` : 'it'} in Draft to get the last committed version back.`, action: { label: 'Review in Draft', run: () => reviewDraft(renamedFrom ? `${kind}:${renamedFrom}` : item) } } });
             close(); changed();
           }} />
         </>}
@@ -557,8 +561,8 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
     {/* Outside the scrolled content, so a failure shows wherever the text is scrolled to. */}
     {mutation.error && !confirmation && <div className="shrink-0 px-5 pt-4"><ErrorNotice error={mutation.error} /></div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
-      <ItemFindings entry={entry} findings={findings} open={openFile} />
-      {entry.item && entry.type !== 'unmanaged' && <Usage entry={entry} item={entry.item} missing={missing} status={status} peers={peers} revision={revision} />}
+      <ItemFindings entry={entry} findings={findings} open={openFile} editing={editing} />
+      {entry.item && entry.type !== 'unmanaged' && !editing && <Usage entry={entry} item={entry.item} missing={missing} status={status} peers={peers} revision={revision} />}
       <ErrorNotice error={editors.error} />
       {entry.draft === 'deleted' && <Notice title="Deleted, not committed yet">These are the files as last committed. You can read them, but not edit them.</Notice>}
       {entry.clashes_with_repo && <Notice title="Name taken">The Library already has a Skill with this name, so this one can't be adopted. Rename its folder in the Harness to adopt it.</Notice>}
@@ -579,8 +583,10 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
       {view === 'relations' && entry.item && entry.draft !== 'deleted' ? <Relations entry={entry} item={entry.item} entries={entries} revision={revision} editable={!missing} disconnected={disconnected} changed={changed} open={openItem} openFile={openFile} />
         : view === 'history' && entry.item ? <HistoryView key={entry.id ?? entry.item} item={entry.id ?? entry.item} revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
         : comparing && hash && harness ? <VariantCompare item={item} base={{ hash, harness }} variants={entry.variants} revision={revision} />
-        : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
+        : <div ref={files} tabIndex={-1} role="group" aria-label="Item files" className="flex min-w-0 flex-1 flex-col gap-4 outline-none"><SkillBrowser selectedPath={selectedPath} target={target} setSelectedPath={setSelectedPath} canLeave={canLeave} editor={(entry.type === 'personal' || entry.type === 'rule') ? { writable: entry.draft !== 'deleted', missing: missing || entry.draft === 'deleted', disconnected, changed: () => { setFileSaved(true); changed(); }, guard, setEditing, footer } : undefined} key={`${item}:${hash}:${harness}`} query={query} revision={revision} /></div>}
     </div>
+    {/* Outside the scrolled content, so it never covers the text. */}
+    <div ref={setFooter} className="shrink-0 border-t bg-popover px-5 py-3 empty:hidden" />
     <Dialog open={renaming} onOpenChange={open => { if (!rename.pending) setRenaming(open); }}><DialogContent busy={rename.pending}><DialogHeader><DialogTitle>Rename {entry.name}</DialogTitle><DialogDescription>The new name takes effect in this Machine's Harnesses now.{!!peers.data?.peers.length && ' Linked Machines get it after you commit.'} It stays on or off where it is now.</DialogDescription></DialogHeader>
       <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!renameError && !rename.pending && canLeave()) submitRename(); }}>
         <FieldGroup><Field data-invalid={renameTouched && !!renameError}><FieldLabel htmlFor="rename-name">Name</FieldLabel><Input id="rename-name" value={renameTo} readOnly={rename.pending} onChange={event => { setRenameTo(event.target.value); setRenameTouched(true); }} aria-invalid={renameTouched && !!renameError} aria-describedby="rename-error" />{renameTouched && renameError && <FieldError id="rename-error">{renameError}</FieldError>}</Field></FieldGroup>

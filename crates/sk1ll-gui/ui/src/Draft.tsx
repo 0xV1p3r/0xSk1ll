@@ -15,7 +15,7 @@ import { sourceName } from './machines';
 import { plural, pullToast, pushToast, splitItem } from './model';
 import { Action, ChangeBadge, DiffView, ErrorNotice, KindBadge, Loading, Nothing, Notice, Panel, PanelToolbar, Pending, diffCounts } from './shared';
 import { captureReview, confirmReview, itemLabel, itemLabels, loadDraft, reconcileReview, reviewedItems, type DraftReview } from './draftReview';
-import type { DraftEntry, CommitResponse, PeersView, PullKeepResult, PullResult, StatusView } from './types';
+import type { DraftEntry, CommitResponse, PeersView, PullKeepResult, PullResult, Source, StatusView } from './types';
 import { forApp } from './wording';
 
 function Diff({ item, diff, className }: { item: string; diff: string; className?: string }) {
@@ -78,8 +78,12 @@ export type DraftTarget = { item: string };
 // The last commit; `pushed` or `pushError` if it was pushed along with it.
 type Result = CommitResponse & { pushed?: boolean; pushError?: string };
 // `target` is a request from another screen to show that item's diff; every new object is applied.
-export function Draft({ revision, status, peers, changed, target, session }: { revision: number; status: StatusView; peers?: PeersView; changed: () => void; target?: DraftTarget; session?: RefObject<DraftSession> }) {
+export function Draft({ revision, status, peers, changed, target, session, resolve }: { /** Opens the review of a history that diverged. */ resolve?: (source: Source) => void; revision: number; status: StatusView; peers?: PeersView; changed: () => void; target?: DraftTarget; session?: RefObject<DraftSession> }) {
   const { backup, stopped } = status, linked = !!peers?.peers.length;
+  // A Machine that diverged applies nothing until the two are merged.
+  const apart = status.divergences?.filter(value => value.source !== 'backup') ?? [], apartNames = apart.map(value => sourceName(value.source, peers));
+  const reaches = apart.length ? `${apartNames.join(' and ')} ${apart.length === 1 ? 'gets' : 'get'} it after you merge.${(peers?.peers.length ?? 0) > apart.length ? ' Other linked Machines apply it as soon as they are connected.' : ''}`
+    : linked ? 'Linked Machines apply it as soon as they are connected.' : '';
   // An update that came from a linked Machine is finished without the backup.
   const fromPeer = !!stopped && stopped.source !== 'backup';
   const canPull = !!backup || fromPeer;
@@ -113,7 +117,19 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
   const committing = useMutation(changed, 'Commit failed');
   const restoring = useMutation(changed, 'Changes not discarded');
   const keeping = useMutation(changed, 'Your version was not kept');
-  const prefill = useMutation(undefined, 'Commit message failed');
+  // The suggested message fills an open dialog, unless the user writes one first.
+  const [suggestion, setSuggestion] = useState({ pending: false, error: '' });
+  const asked = useRef(0);
+  const suggest = (items: string[]) => {
+    const id = ++asked.current;
+    setSuggestion({ pending: true, error: '' });
+    api.commitMessage(items).then(value => {
+      if (id !== asked.current) return;
+      setSuggestion({ pending: false, error: '' });
+      if (!editedFor(items)) setCommit(previous => previous && { ...previous, message: value.message });
+    }, error => { if (id === asked.current) setSuggestion({ pending: false, error: errorMessage(error) }); });
+  };
+  const stopSuggesting = () => { asked.current++; setSuggestion({ pending: false, error: '' }); };
   const push = useMutation(changed, 'Push failed');
   const saving = committing.pending || restoring.pending;
   const pushNow = () => void push.run(api.push, value => { setResult(undefined); toast(pushToast(value)); });
@@ -198,10 +214,10 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     if (!data) return;
     setResult(undefined); committing.reset(); push.reset();
     const review = captureReview(data, items), edited = editedFor(review.items);
-    if (edited) { prefill.reset(); setCommit({ review, message: edited.text }); }
-    else void prefill.run(() => api.commitMessage(review.items), value => setCommit({ review, message: value.message }));
+    setCommit({ review, message: edited?.text ?? '' });
+    if (edited) stopSuggesting(); else suggest(review.items);
   };
-  const closeCommit = () => { prefill.reset(); setCommit(undefined); };
+  const closeCommit = () => { stopSuggesting(); setCommit(undefined); };
   const editMessage = (message: string) => {
     if (!commit) return;
     memory.current.message = message.trim() ? { items: commit.review.items, text: message } : undefined;
@@ -213,9 +229,9 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     setCommit(value => value && { ...value, review });
     // The suggested message names the items.
     if (!editedFor(review.items) && review.items.length && review.items.length !== commitReview.items.length)
-      void prefill.run(() => api.commitMessage(review.items), value => { if (!editedFor(review.items)) setCommit(previous => previous && { ...previous, message: value.message }); });
+      suggest(review.items);
   };
-  const canCommit = !!commit?.message.trim() && !!commitReview?.items.length && !commitReview.changes.length && !reviewDisabled && !prefill.pending;
+  const canCommit = !!commit?.message.trim() && !!commitReview?.items.length && !commitReview.changes.length && !reviewDisabled && (!suggestion.pending || !!editedFor(commitReview.items));
   const submitCommit = () => {
     if (!canCommit || !commit || !commitReview) return;
     void committing.run(async (): Promise<Result | undefined> => {
@@ -268,17 +284,15 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
       Your version of {itemLabels(kept.kept)} is in the Draft, on top of the update. It replaces the other change to {kept.kept.length > 1 ? 'these items' : 'this item'}. Review the diff below, then commit.</Notice>}
     <Panel label="Draft">{(!!backup || data?.length !== 0) && <PanelToolbar>
       {backup && <>{(!unpushed.length || refused) && <Button variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>}{!blocked && pullAction('default')}</>}
-      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || prefill.pending || reviewDisabled} onClick={openCommit}>
-        <Pending pending={prefill.pending && !commit}>Commit {items.length > 0 ? `(${items.length})` : ''}</Pending></Button>
+      {data?.length !== 0 && <><Button ref={commitTrigger} disabled={!items.length || reviewDisabled} onClick={openCommit}>Commit {items.length > 0 ? `(${items.length})` : ''}</Button>
       <Button variant="destructive-outline" disabled={!items.length || reviewDisabled}
         onClick={event => openRestore(event.currentTarget, items)}>Discard changes {items.length > 0 ? `(${items.length})` : ''}</Button></>}
       {!!data?.length && <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button>}
     </PanelToolbar>}
     {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" /></Inset>}
-    {prefill.error && !commit && <Inset><ErrorNotice error={prefill.error} title="Could not suggest a commit message" /></Inset>}
     {push.error && <Inset><ErrorNotice error={push.error} title="Push failed" /></Inset>}
-    {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={dismissResult}>
-      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{linked && ' Linked Machines apply it as soon as they are connected.'}</Notice></Inset>}
+    {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={<div className="flex gap-2">{resolve && apart.map((value, i) => <Button key={value.source} size="sm" variant="outline" onClick={() => resolve(value.source)}>Review and merge{apart.length > 1 ? ` ${apartNames[i]}` : ''}</Button>)}{dismissResult}</div>}>
+      <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{reaches && ` ${reaches}`}</Notice></Inset>}
     {unpushed.length > 0 && <Inset><Alert role="status" variant={waiting ? 'warning' : 'default'} className={`px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto] ${waiting ? '' : 'border-info/30 bg-brand-soft'}`}>
       {waiting ? <TriangleAlert /> : <ArrowUpFromLine />}<AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
       <AlertDescription className="col-start-2 min-w-0">{reason && <p className="text-foreground/85 [overflow-wrap:anywhere]">{reason}</p>}
@@ -302,13 +316,13 @@ export function Draft({ revision, status, peers, changed, target, session }: { r
     <Dialog open={!!commit} onOpenChange={open => { if (!open && !committing.pending) closeCommit(); }}>
       <DialogContent className="sm:max-w-2xl" finalFocus={() => { if (!completion.current) return commitTrigger.current; completion.current.focus(); return false; }} busy={committing.pending}
         onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>Commit changes</DialogTitle>
-        <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
+        <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${apart.length ? ` ${reaches}` : linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
         {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled || loading} accept={acceptCommit} />}
         <ErrorNotice error={error} title="Could not read the Draft" />
-        <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message"
+        <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message" placeholder={suggestion.pending ? 'Suggesting a message…' : undefined} aria-busy={suggestion.pending || undefined}
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
         {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
-        <ErrorNotice error={prefill.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
+        <ErrorNotice error={suggestion.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
           <span className="mr-auto hidden self-center text-xs text-muted-foreground sm:inline"><kbd className="rounded border px-1 font-mono text-[10px]">Ctrl Enter</kbd> to commit</span>
           <Button variant="outline" disabled={committing.pending} onClick={closeCommit}>Cancel</Button>
           <Button disabled={!canCommit} aria-keyshortcuts="Control+Enter Meta+Enter" onClick={submitCommit}><Pending pending={committing.pending}>Commit</Pending></Button>
