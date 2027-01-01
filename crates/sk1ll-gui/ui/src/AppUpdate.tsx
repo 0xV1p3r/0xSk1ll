@@ -1,4 +1,4 @@
-import { ArrowDownToLine, ChevronDown } from 'lucide-react';
+import { ArrowDownToLine, ChevronRight } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -17,7 +17,7 @@ function UpdateButton({ canLeave, label = 'Update and restart' }: { canLeave: ()
 function Notes({ notes }: { notes: string | null }) {
   if (!notes?.trim()) return null;
   return <Collapsible>
-    <CollapsibleTrigger render={<Button variant="link" size="sm" className="h-auto p-0" />}>Release notes<ChevronDown data-icon="inline-end" /></CollapsibleTrigger>
+    <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/notes -ml-2.5" />}><ChevronRight className="transition-transform group-data-panel-open/notes:rotate-90" />Release notes</CollapsibleTrigger>
     <CollapsibleContent><pre className="mt-2 max-h-64 overflow-auto rounded-md border bg-muted px-3 py-2 font-sans text-xs whitespace-pre-wrap">{notes.trim()}</pre></CollapsibleContent>
   </Collapsible>;
 }

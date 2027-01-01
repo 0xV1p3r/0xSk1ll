@@ -90,7 +90,7 @@ export function ResolveDialog({ divergence, gone, name, onClose, changed, review
       : { title: `Merged with ${name}` });
     onClose();
   };
-  return <Dialog {...exit} onOpenChange={next => { if (!next) leave(close); }}><DialogContent busy={merge.pending} className="sm:max-w-4xl">
+  return <Dialog {...exit} onOpenChange={next => { if (!next) leave(close); }}><DialogContent busy={merge.pending} className="sm:max-w-[min(56rem,calc(100%-4rem))]">
     <DialogHeader><DialogTitle>Merge changes from {name}</DialogTitle>
       <DialogDescription>This Machine and {name} have diverged: each has commits the other doesn't. Merging makes one commit with the changes of both, which linked Machines then apply. Until then, nothing changes on either side.</DialogDescription></DialogHeader>
     <ErrorNotice title="Could not read both sides" error={preview.error} read={preview} />{preview.loading && !data && <Loading />}

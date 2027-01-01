@@ -211,7 +211,8 @@ fn body(items: &Items) -> String {
 async fn deliver(title: &str, body: &str) -> anyhow::Result<()> {
     let mut command = tokio::process::Command::new("notify-send");
     let body = body.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    command.args(["--app-name=0xSk1ll", "--", title, &body]);
+    // The name the .deb installs the app's icon under; without it the desktop shows its own.
+    command.args(["--app-name=0xSk1ll", "--icon=sk1ll-gui", "--", title, &body]);
     let output = tokio::time::timeout(Duration::from_secs(5), command.kill_on_drop(true).output()).await??;
     anyhow::ensure!(output.status.success(), "desktop notification command exited with {}", output.status);
     Ok(())

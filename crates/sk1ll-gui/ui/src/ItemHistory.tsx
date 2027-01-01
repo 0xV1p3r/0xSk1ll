@@ -1,6 +1,6 @@
 // An item's commits, comparing two of them or one with the Draft, and bringing one back into the Draft (ADR 0017).
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { ArrowLeft, GitMerge, History } from 'lucide-react';
+import { ArchiveRestore, ArrowLeft, GitMerge, History } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -200,7 +200,7 @@ export function DeletedItems({ request, revision, disconnected, changed, reviewD
   const [open, setOpen] = useState(false);
   useEffect(() => { if (request) setOpen(true); }, [request]);
   return <Dialog open={open} onOpenChange={setOpen}>
-    <Button variant="outline" onClick={() => setOpen(true)}><History data-icon="inline-start" />Deleted items</Button>
+    <Button variant="outline" onClick={() => setOpen(true)}><ArchiveRestore data-icon="inline-start" />Deleted items</Button>
     <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col sm:max-w-[min(64rem,calc(100%-4rem))]">
       {open && <DeletedList revision={revision} disconnected={disconnected} changed={changed} close={() => setOpen(false)} reviewDraft={item => { setOpen(false); reviewDraft(item); }} />}
     </DialogContent>
@@ -227,7 +227,7 @@ function DeletedList({ revision, close, ...props }: Omit<ViewProps, 'item' | 're
   return <>
     <DialogHeader><DialogTitle>Deleted items</DialogTitle><DialogDescription>Skills, Imports and Rules that a commit still has. Open one to bring it back into the Draft.</DialogDescription></DialogHeader>
     <ErrorNotice title="Could not read the history" error={items.error} read={items} />
-    {!items.data ? !items.error && <Loading /> : !items.data.length ? <Nothing icon={History} title="Nothing was deleted">Items you delete after committing them show up here.</Nothing> : <>
+    {!items.data ? !items.error && <Loading /> : !items.data.length ? <Nothing icon={ArchiveRestore} title="Nothing was deleted">Items you delete after committing them show up here.</Nothing> : <>
       <Field><FieldLabel className="sr-only" htmlFor="deleted-search">Search deleted items by name</FieldLabel><Input id="deleted-search" type="search" placeholder="Search names" value={search} onChange={event => setSearch(event.target.value)} /></Field>
       {found.length ? <ul ref={list} aria-label="Deleted items" className="flex flex-col divide-y rounded-md border">{found.map(value => <li key={value.key}>
         <button type="button" data-key={value.key} onClick={() => setOpened(value)} className="flex w-full min-w-0 flex-wrap items-baseline justify-between gap-x-4 gap-y-1 px-3 py-2.5 text-left outline-none hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">

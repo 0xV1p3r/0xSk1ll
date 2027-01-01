@@ -27,7 +27,7 @@ function ItemName({ item, present = true, open }: { item: ItemRef; present?: boo
   return <span className="inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
     {present ? <Button variant="link" className="h-auto max-w-full p-0 text-sm whitespace-normal [overflow-wrap:anywhere]" aria-label={`Open ${kind === 'rule' ? 'Rule' : 'Skill'} ${name}`} onClick={() => open(item)}>{name}</Button>
       : <span className="font-medium [overflow-wrap:anywhere]">{name}</span>}
-    {kind === 'rule' && <Badge variant="secondary">Rule</Badge>}
+    {kind === 'rule' && <span className="text-xs font-normal text-muted-foreground">Rule</span>}
     {!present && <Badge variant="warning">Not in the repo</Badge>}</span>;
 }
 // Where a text names another item. Lines of this item open in its files.
@@ -136,8 +136,8 @@ function AddRelation({ item, entries, taken, choices, close }: { item: ItemRef; 
     <Field><FieldLabel htmlFor="relation-search">Skill or Rule</FieldLabel><div className="flex gap-2"><Input ref={input} id="relation-search" type="search" autoFocus autoComplete="off" className="min-w-0 flex-1" placeholder="Search, or type the name of one you don't have" value={search} onChange={event => setSearch(event.target.value)} />
       <Button variant="outline" onClick={close}>Done</Button></div></Field>
     {matches.length > 0 && <ul aria-label="Items to relate to" className="flex max-h-72 flex-col divide-y overflow-y-auto rounded-lg border bg-popover">{matches.slice(0, shownMatches).map(value => <li key={value.item} className={row}>
-      <div className="min-w-0 flex-1 basis-56"><span className="font-medium [overflow-wrap:anywhere]">{value.name}</span>{value.item.startsWith('rule:') && <Badge variant="secondary" className="ml-2">Rule</Badge>}
-        {value.description && <p className="truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>{choices(value.item, undefined, after)}</li>)}</ul>}
+      <div className="min-w-0 flex-1 basis-56"><span className="font-medium [overflow-wrap:anywhere]">{value.name}</span>{value.item.startsWith('rule:') && <span className="ml-2 text-xs text-muted-foreground">Rule</span>}
+        {value.description && <p dir="auto" className="truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>{choices(value.item, undefined, after)}</li>)}</ul>}
     {matches.length > shownMatches && <p className="text-xs text-muted-foreground">{matches.length - shownMatches} more. Type to narrow them down.</p>}
     {!matches.length && !free && <p role="status" className="text-sm text-muted-foreground">{!name ? 'There is nothing left to relate to. Type a name to add one the repo lacks.' : taken.includes(target) ? 'It has this relation already.' : target === item ? "An item can't relate to itself." : 'Use letters, numbers, dots, underscores or hyphens; start with a letter or number.'}</p>}
     {free && <div role="group" aria-label={`${name} isn't in the repo`} className="flex flex-col gap-3 rounded-lg border bg-popover p-3">

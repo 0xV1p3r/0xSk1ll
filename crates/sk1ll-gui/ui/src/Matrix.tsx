@@ -93,6 +93,7 @@ function Actions({ label, actions, where, disabled = false, locked, dim }: { /**
 type RowActions = { set: (item: ItemView, machine: string, harness: string, enabled: boolean | null) => void; bulk: (item: ItemView, enabled: boolean | null) => void; /** Whether a Machine the table shows still saves. */ saving: () => boolean };
 /** `shows`: everything `render` reads, as text. A toggle then draws one row again, not hundreds. */
 type RowView = { key: string; shows: string; render: (act: RowActions) => ReactNode };
+const mixedHint = 'On in some of the Harnesses shown and off in others.';
 const Row = memo(function Row({ render, act }: RowView & { act: RowActions }) { return render(act); }, (before, after) => before.shows === after.shows);
 function Rows({ rows, actions }: { rows: (Omit<RowView, 'key'> & { id: string })[]; actions: RowActions }) {
   const latest = useRef(actions);
@@ -189,7 +190,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
         : `${terms.inherited} of this Harness. Toggle to set it here.`;
     const note = state.by === 'collection' ? current : followed ? overruled(state.setBy) : differs ? 'Differs from the Harness default.' : undefined;
     const focused = isAimed(item) && harness === aimed && machine === here;
-    return <TableCell key={`${machine}/${harness}`} data-highlighted={focused && highlighted || undefined} className={cn('border-l', focused && highlighted && 'bg-info/15 ring-2 ring-info ring-inset')}><div className="flex min-h-8 items-center justify-center gap-1">
+    return <TableCell key={`${machine}/${harness}`} data-highlighted={focused && highlighted || undefined} className={cn('border-l', focused && highlighted && 'bg-info/15 ring-2 ring-info ring-inset')}><div className="-ml-2 flex min-h-8 items-center gap-1">
       <Tooltip disableHoverablePopup><TooltipTrigger render={<label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center rounded-sm has-aria-disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         tabIndex={disabled ? 0 : undefined} role={disabled ? 'group' : undefined}
         aria-label={disabled ? `${item.item} in ${where}, ${localOnly ? 'unavailable' : 'read-only'}` : undefined} aria-description={disabled ? reason : undefined} />}>
@@ -346,7 +347,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
             onClick={() => setCollapsed(old => collapsed ? old.filter(id => id !== machine.key) : [...old, machine.key])}>
             <ChevronRight className={cn('transition-transform', !collapsed && 'rotate-90')} /></Button>
           {machine.name}{machine.local && <Badge variant="brand">This Machine</Badge>}
-          {machine.readOnly && <Tooltip><TooltipTrigger render={<span tabIndex={0} className="inline-flex items-center gap-1.5 rounded-sm text-xs font-normal text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" />}>
+          {machine.readOnly && <Tooltip><TooltipTrigger render={<span tabIndex={0} aria-description={machine.readOnly} className="inline-flex items-center gap-1.5 rounded-sm text-xs font-normal text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring" />}>
             {machine.connected ? <><Lock aria-hidden className="size-3" />Read-only</> : <><span aria-hidden className="size-2 rounded-full border-[1.5px] border-muted-foreground" />Offline · {ago(machine.lastContact).toLowerCase()}</>}
           </TooltipTrigger><TooltipContent className="max-w-64">{machine.readOnly}</TooltipContent></Tooltip>}
         </div></TableHead>)}
@@ -364,7 +365,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
             <span className="text-sm">Default for new {kind === 'skill' ? 'Skills' : 'Rules'}</span>
             <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={`About the default for new ${kind}s`} />}><Info /></TooltipTrigger>
               <TooltipContent className="max-w-64">{defaultHint}</TooltipContent></Tooltip></div></TableHead>
-          {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><div className="flex min-h-8 items-center justify-center gap-1"><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center">
+          {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><div className="flex min-h-8 items-center gap-1"><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center">
             <Switch.Root className={cn('inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75', readOnly(c.machine) ? 'cursor-not-allowed opacity-65' : slow && pending.has(c.machine) && 'cursor-not-allowed opacity-50')}
               checked={defaultOf(c, kind === 'skill' ? 'new_skills_default' : 'new_rules_default')}
               readOnly={pending.has(c.machine) || !!readOnly(c.machine)} aria-disabled={pending.has(c.machine) || !!readOnly(c.machine) || undefined} aria-label={`Default for new ${kind}s in ${nameOf(c.machine)} / ${c.harness}`} aria-describedby="default-hint"
@@ -383,13 +384,13 @@ export function Matrix({ revision, status, entries, target, openHistory, session
               {item.draft === 'deleted' ? <Badge variant="info">Deleted in Draft</Badge> : itemStateLabel(item) && <Badge variant="info">{itemStateLabel(item)}</Badge>}
               {/* Takes its space beside the kind alone, so a toggle that mixes the row doesn't widen the column. After a state badge it would wrap and leave a gap. */}
               {new Set(columns.map(c => stateOf(item, c.machine, c.harness).enabled)).size > 1
-                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">On in some of the Harnesses shown and off in others.</TooltipContent></Tooltip>
+                ? <Tooltip disableHoverablePopup><TooltipTrigger render={<Badge variant="secondary" tabIndex={0} aria-description={mixedHint} />}>Mixed</TooltipTrigger><TooltipContent className="pointer-events-none">{mixedHint}</TooltipContent></Tooltip>
                 : columns.length > 1 && item.draft !== 'deleted' && !itemStateLabel(item) && <Badge aria-hidden variant="secondary" className="invisible">Mixed</Badge>}</div>
-            {item.description && <p className="mt-1 line-clamp-2 text-xs text-muted-foreground" title={item.description}>{item.description}</p>}
+            {item.description && <p dir="auto" className="mt-1 line-clamp-2 text-xs text-muted-foreground" title={item.description}>{item.description}</p>}
           </TableHead>
           {segments(c => cell(item, c.machine, c.harness, act), g => {
             const on = g.harnesses.filter(harness => stateOf(item, g.machine.key, harness).enabled).length;
-            return <TableCell key={`${g.machine.key}/collapsed`} className="border-l text-center text-xs text-muted-foreground tabular-nums">
+            return <TableCell key={`${g.machine.key}/collapsed`} className="border-l text-xs text-muted-foreground tabular-nums">
               <span aria-hidden>{on}/{g.harnesses.length}</span><span className="sr-only">On in {on} of {harnessCount(g.harnesses.length)}</span></TableCell>;
           })}
         </TableRow> }))} />

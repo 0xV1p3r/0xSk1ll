@@ -91,10 +91,10 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
   const overwritable = entry.overwritable !== false, canAdopt = entry.adoptable && (displaced || overwritable || kind === 'rule');
   const view = <ConflictDiff diff={diff} displaced={displaced} />;
   const attention = !displaced || state === 'changed';
-  return <Card size="default" className="relative border pt-0 ring-0">
+  return <Card size="default" className="relative border pt-0 ring-0 [--card-spacing:--spacing(3.5)]">
     {attention && <span aria-hidden className="absolute inset-y-0 left-0 w-1 bg-warning" />}
     <CardHeader className="border-b border-border bg-muted/40 py-3">
-      <CardTitle className="flex flex-wrap items-center gap-2"><h3 className="min-w-0 font-medium [overflow-wrap:anywhere]">{entry.name}</h3>
+      <CardTitle className="text-sm flex flex-wrap items-center gap-2"><h3 className="min-w-0 font-medium [overflow-wrap:anywhere]">{entry.name}</h3>
         <Badge variant="outline">{entry.harness}</Badge>
         {displaced && <Badge variant={STATE_BADGE[state]}>{STATE_LABEL[state]}</Badge>}</CardTitle>
       <CardDescription className="font-mono text-xs break-all">{entry.dest}</CardDescription>
@@ -107,7 +107,7 @@ function Conflict({ entry, displaced, revision, changed, adopted, expanded }: {
         ...entry.path ? [['Kept at', <code className="font-mono break-all">{entry.path}</code>] as [string, ReactNode]] : [],
         ...entry.displaced_at !== undefined ? [['Kept since', <When seconds={entry.displaced_at} />] as [string, ReactNode]] : [],
       ]} />}
-      <Collapsible open={open} onOpenChange={setOpen}><CollapsibleTrigger render={<Button variant="ghost" className="group/diff" aria-label={`${open ? 'Hide' : 'Show'} diff for ${entry.name} in ${entry.harness}`} />}><ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />{open ? 'Hide diff' : 'Show diff'}</CollapsibleTrigger><CollapsibleContent>{open && view}</CollapsibleContent></Collapsible>
+      <Collapsible open={open} onOpenChange={setOpen}><CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/diff -ml-2.5" aria-label={`${open ? 'Hide' : 'Show'} diff for ${entry.name} in ${entry.harness}`} />}><ChevronRight className="transition-transform group-data-panel-open/diff:rotate-90" />{open ? 'Hide diff' : 'Show diff'}</CollapsibleTrigger><CollapsibleContent>{open && view}</CollapsibleContent></Collapsible>
       {!canAdopt && (displaced || overwritable) && <p className="text-xs text-muted-foreground">{displaced
         ? 'sk1ll can\'t tell which item this came from, so it can\'t bring it back. Copy what you need from the path above by hand.'
         : 'This Harness combines Rules in one file, so its version can\'t be kept from here. Copy the edits you want into the Rules in the Library first.'}</p>}

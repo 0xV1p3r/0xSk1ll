@@ -81,6 +81,9 @@
   --drafting-foreground: #b6a3ff;
 }
 
+/* A dialog is lighter than the page, and its tinted parts with it: the page's would be darker than their surface. */
+.dark [data-slot=dialog-content] { --muted: #1d2530; }
+
 @theme inline {
   --font-sans: "Geist Variable", sans-serif;
   --font-mono: "Geist Mono Variable", monospace;
@@ -154,6 +157,9 @@
 
 /* On the root element while the theme changes, so controls don't fade over from the old one. */
 .theme-switching, .theme-switching *, .theme-switching *::before, .theme-switching *::after { transition: none !important; }
+
+/* Each block runs in the direction of its own text. */
+.skill-markdown :is(p, li, h1, h2, h3, h4, h5, h6, td, th, blockquote) { unicode-bidi: plaintext; text-align: start; }
 
 /* Unified diff rows: a line-number gutter, a sign column, then the text. Colours tint the row; the text stays readable. */
 .diff > div > div { padding-right: 0.75rem; white-space: pre; }

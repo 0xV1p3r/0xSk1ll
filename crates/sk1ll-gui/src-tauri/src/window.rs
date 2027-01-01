@@ -98,8 +98,12 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<WebviewWindow<R>> {
         height: config.min_height.unwrap_or_default() as u32,
     };
     let mut placement = Placement::load(&placement_path(app)?).unwrap_or(default);
-    placement.size = placement.size.fit(min, monitor_area(app));
+    let area = monitor_area(app);
+    // On a small, highly scaled screen the footers of dialogs would otherwise be below its edge.
+    let min = Size { height: area.map_or(min.height, |area| min.height.min(area.height)), ..min };
+    placement.size = placement.size.fit(min, area);
     let window = WebviewWindowBuilder::from_config(app, config)?
+        .min_inner_size(min.width.into(), min.height.into())
         .inner_size(placement.size.width.into(), placement.size.height.into())
         .maximized(placement.maximized)
         .build()?;

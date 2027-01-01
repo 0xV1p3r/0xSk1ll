@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { ArrowDownToLine, BookOpen, CircleAlert, FilePen, FolderSync, GitFork, History, Layers, LayoutGrid, LoaderCircle, Monitor, RefreshCw, Search, Settings as SettingsIcon, TriangleAlert } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -85,7 +85,7 @@ export function AppSidebar({ screen, setScreen, status, peers, unmanagedCount, i
     const Icon = screens[name].icon;
     const badge = badges[name];
     return <SidebarMenuItem key={name}>
-      <SidebarMenuButton isActive={screen === name} tooltip={name} aria-current={screen === name ? 'page' : undefined}
+      <SidebarMenuButton isActive={screen === name} tooltip={badge?.count ? `${name}: ${badge.label}` : name} aria-description={badge?.count ? badge.label : undefined} aria-current={screen === name ? 'page' : undefined}
         onClick={() => { if (isMobile) setOpenMobile(false); setScreen(name); }}><Icon /><span>{name}</span></SidebarMenuButton>
       {!!badge?.count && <span aria-hidden className={cn('pointer-events-none absolute top-0.5 right-0 hidden size-2 rounded-full ring-2 ring-sidebar group-data-[collapsible=icon]:block', badge.warning ? 'bg-warning' : 'bg-brand-ink')} />}
       {!!badge?.count && <SidebarMenuBadge className={cn(badge.warning ? 'bg-warning/13 text-warning-foreground' : 'bg-brand-soft text-brand-ink')} aria-label={badge.label}>{badge.count}</SidebarMenuBadge>}
@@ -244,6 +244,8 @@ export function App() {
       wide = next;
     };
     const keydown = (event: KeyboardEvent) => {
+      // A held Enter would open a confirmation, then press the button it focuses, and so on.
+      if (event.key === 'Enter' && event.repeat && event.target instanceof Element && event.target.closest('button')) event.preventDefault();
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); if (!event.repeat && !blocked()) setPaletteOpen(value => !value); }
       const plain = !event.metaKey && !event.ctrlKey && !event.altKey && !(event.target instanceof HTMLElement && event.target.closest('input, textarea, select, [contenteditable="true"]')) && !openDialogs().length;
       if (event.key === '?' && plain && !blocked()) { event.preventDefault(); setShortcutsOpen(true); }
@@ -258,8 +260,10 @@ export function App() {
   }, []);
   useEffect(() => {
     // Move keyboard and screen-reader focus to the new screen after navigation.
-    if (navigated.current) { navigated.current = false; heading.current?.focus(); }
+    if (navigated.current) { navigated.current = false; heading.current?.focus({ preventScroll: true }); }
   }, [screen]);
+  // Each screen starts at its top; the Library and Activity then go back to where the user was.
+  useLayoutEffect(() => { if (navigated.current) document.documentElement.scrollTop = 0; }, [screen]);
   useEffect(() => {
     // An action often removes or disables the control that ran it. Without this, focus falls to the body and the keyboard starts over.
     let last: Element | null = null;
@@ -390,8 +394,8 @@ export function App() {
     <SidebarInset className="min-w-0">
       <header className="@container/header sticky top-0 z-10 flex h-12 shrink-0 items-center gap-2 border-b bg-background px-4 md:gap-3 md:px-[18px]">
         <SidebarTrigger className="-ml-1 size-8" />
-        <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />
-        <span className="hidden min-w-0 truncate text-xs text-muted-foreground md:block">{status.machine_id}</span>
+        {!sidebarOpen && <Separator orientation="vertical" className="data-vertical:h-4 data-vertical:self-auto" />}
+        <span className={cn('hidden min-w-0 truncate text-xs text-muted-foreground', !sidebarOpen && 'md:block')}>{status.machine_id}</span>
         <Button variant="search" className="ml-auto h-8 min-w-0 shrink gap-2 @min-[51.5rem]/header:w-full @min-[51.5rem]/header:max-w-72" aria-keyshortcuts="Control+K" onClick={() => setPaletteOpen(true)}>
           <Search data-icon="inline-start" /><span className="truncate @max-[51.5rem]/header:sr-only">Jump to machine, skill, action…</span><kbd aria-hidden className="ml-auto rounded border px-1 font-mono text-[10px]">Ctrl K</kbd>
         </Button>

@@ -140,7 +140,7 @@ function DeleteBody({ ids, close, busy, done }: Body) {
       <FieldLabel htmlFor="delete-only-copies">{only === 1 ? 'Delete the 1 copy that may be the only one of a change' : `Delete the ${only} copies that may be the only ones of a change`}</FieldLabel></Field>}
     <ErrorNotice error={mutation.error} title="Copies not deleted" />
     <DialogFooter><Button variant="outline" disabled={mutation.pending} onClick={close}>Cancel</Button>
-      {mutation.error ? <Button variant="outline" onClick={() => { mutation.reset(); setAgain(again + 1); }}>Review again</Button>
+      {mutation.error ? <Button variant="outline" onClick={() => { mutation.reset(); setAgreed(false); setAgain(again + 1); }}>Review again</Button>
         : <Button variant="destructive" disabled={!listed.length || loading || mutation.pending || (only > 0 && !agreed)} onClick={run}><Pending pending={mutation.pending}>Delete {copies(plan ? listed.length : ids.length)}</Pending></Button>}</DialogFooter></>;
 }
 
@@ -195,7 +195,7 @@ function Group({ group, selected, select, expanded, renderEntry }: {
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
       <Checkbox aria-label={`Select ${what}`} checked={count === ids.length} indeterminate={count > 0 && count < ids.length} onCheckedChange={on => select(ids, on)} />
       {several ? <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/copies -ml-2.5 h-auto min-w-0 shrink py-1 text-left text-sm font-medium whitespace-normal text-foreground" />}>
-        <ChevronRight className="transition-transform group-data-panel-open/copies:rotate-90" />{title}</CollapsibleTrigger> : <span className="font-medium">{title}</span>}
+        <ChevronRight className="transition-transform group-data-panel-open/copies:rotate-90" />{title}</CollapsibleTrigger> : <span className="pl-[1.125rem] font-medium">{title}</span>}
       <span className="text-xs text-muted-foreground"><When seconds={group.at} /></span>
       {several && <Badge variant="secondary">{copies(ids.length)}</Badge>}
       {several && waiting > 0 && <Badge variant="warning">{waiting === 1 ? '1 needs a decision' : `${waiting} need a decision`}</Badge>}

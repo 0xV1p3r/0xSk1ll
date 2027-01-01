@@ -48,7 +48,8 @@ it('labels each Harness\'s origin, tucks away Harnesses not on this Machine, and
   await screen.findByRole('table', { name: 'Harnesses on this Machine' });
   expect(['claude', 'codex', 'kiro', 'agents'].map(name => row(name).getAllByText(/Detected|Built in|Custom/)[0].textContent))
     .toEqual(['Detected', 'Built in, changed by you', 'Built in, off by default', 'Custom']);
-  expect(row('kiro').getByText('Off until you turn it on.')).toBeTruthy();
+  // Its checkbox turns it on, so the button is Edit as in every row.
+  expect(row('kiro').getByRole('button', { name: 'Edit kiro' })).toBeTruthy();
   expect(screen.queryByRole('cell', { name: 'gemini' })).toBeNull();
   const more = screen.getByRole('button', { name: 'Show 1 more Harness' });
   expect(more.getAttribute('aria-expanded')).toBe('false');
@@ -68,7 +69,7 @@ it('labels each Harness\'s origin, tucks away Harnesses not on this Machine, and
   await dialog('Reset codex to its built-in settings?');
   await user.keyboard('{Escape}');
 
-  await user.click(screen.getByRole('button', { name: 'Turn on kiro' }));
+  await user.click(screen.getByRole('checkbox', { name: 'Turn on kiro' }));
   expect(await screen.findByRole('dialog', { name: 'Turn on kiro?' })).toBeTruthy();
   expect(daemon.sent('preview_harness').at(-1)).toEqual({ request: { change: { op: 'enable', name: 'kiro' } } });
   await user.keyboard('{Escape}');

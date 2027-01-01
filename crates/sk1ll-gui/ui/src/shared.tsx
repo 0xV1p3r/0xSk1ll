@@ -28,8 +28,9 @@ export function ChangeBadge({ change }: { change: keyof typeof changeTone }) {
   return <Badge variant={changeTone[change]}>{changeLabels[change]}</Badge>;
 }
 const kindLabels: Record<string, string> = { rule: 'Rule', collection: 'Collection', manifest: 'sk1ll.toml', other: 'File' };
+// Plain text: a grey pill is a tag the user gave.
 export function KindBadge({ kind }: { kind: string }) {
-  return <Badge variant="secondary" className="font-sans">{kindLabels[kind] ?? 'Skill'}</Badge>;
+  return <span className="shrink-0 font-sans text-xs font-normal text-muted-foreground">{kindLabels[kind] ?? 'Skill'}</span>;
 }
 // Inert copy of an Assignment checkbox, for legends.
 export function CheckboxSwatch({ by, enabled }: { by: DecidedBy; enabled: boolean }) {
@@ -149,22 +150,29 @@ export function Nothing({ title = 'Nothing here', children, className, action, i
   return <Empty className={cn('border border-dashed', className)}><EmptyHeader><EmptyMedia variant="icon"><Icon /></EmptyMedia>
     <EmptyTitle>{title}</EmptyTitle><EmptyDescription>{children}</EmptyDescription></EmptyHeader>{action && <EmptyContent>{action}</EmptyContent>}</Empty>;
 }
+// Holds its place at once but shows only when a read takes a while, so a quick one doesn't flash. In JavaScript, because
+// reduced motion zeroes `animation-delay`.
 export function Loading({ rows = 3 }: { rows?: number }) {
+  const [late, setLate] = useState(false);
+  useEffect(() => { const timer = setTimeout(() => setLate(true), 150); return () => clearTimeout(timer); }, []);
   return <div className="flex flex-col gap-2" role="status" aria-label="Loading">
-    {Array.from({ length: rows }, (_, i) => <Skeleton key={i} className="h-10 w-full" />)}</div>;
+    {Array.from({ length: rows }, (_, i) => <Skeleton key={i} className={cn('h-10 w-full', !late && 'invisible')} />)}</div>;
 }
 const leadingIcon = (node: ReactNode) => isValidElement<{ 'data-icon'?: string }>(node) && node.props['data-icon'] === 'inline-start';
-// The spinner takes the place of the button's leading icon, so the button keeps its width. A label without one gains the spinner.
+// The spinner takes the place of the button's leading icon or, without one, covers the label, so the button keeps its width.
 export function Pending({ pending, children }: { pending: boolean; children: ReactNode }) {
   if (!pending) return <>{children}</>;
-  return <><LoaderCircle data-icon="inline-start" className="animate-spin" />{Children.toArray(children).filter(child => !leadingIcon(child))}</>;
+  const parts = Children.toArray(children);
+  if (parts.some(leadingIcon)) return <><LoaderCircle data-icon="inline-start" className="animate-spin" />{parts.filter(child => !leadingIcon(child))}</>;
+  return <span className="relative inline-flex items-center gap-[inherit]"><span className="inline-flex items-center gap-[inherit] opacity-0">{children}</span>
+    <LoaderCircle aria-hidden className="absolute inset-0 m-auto animate-spin" /></span>;
 }
 // One choice out of a few, as joined buttons with optional counts. `value` null presses none of them.
 export function Segmented<V extends string>({ label, value, onChange, options, className }: {
   label: string; value: V | null; onChange: (value: V) => void; options: readonly { value: V; label: string; count?: number; ariaLabel?: string }[]; className?: string;
 }) {
   return <ToggleGroup aria-label={label} value={value === null ? [] : [value]} onValueChange={next => { if (next.length) onChange(next[0] as V); }} className={cn('flex rounded-lg border bg-background p-0.5', className)}>
-    {options.map(option => <Toggle key={option.value} value={option.value} aria-label={option.ariaLabel} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-muted aria-pressed:text-foreground"><span>{option.label}</span>{option.count !== undefined && <span className="text-[11px] text-muted-foreground tabular-nums">{option.count}</span>}</Toggle>)}
+    {options.map(option => <Toggle key={option.value} value={option.value} aria-label={option.ariaLabel} className="flex items-center gap-1.5 rounded-md px-2 py-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-control aria-pressed:font-medium aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-control-edge aria-pressed:focus-visible:ring-2 aria-pressed:focus-visible:ring-ring">{/* Room for the heavier label, so choosing one moves nothing. */}<span data-label={option.label} className="after:invisible after:block after:h-0 after:overflow-hidden after:font-medium after:content-[attr(data-label)]">{option.label}</span>{option.count !== undefined && <span className="text-[11px] text-muted-foreground tabular-nums">{option.count}</span>}</Toggle>)}
   </ToggleGroup>;
 }
 // A small titled block of key/value rows.

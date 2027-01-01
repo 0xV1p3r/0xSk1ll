@@ -77,13 +77,13 @@ export function HarnessPanel({ revision, editorId, changed, previewInstructions 
         <p className="text-xs text-muted-foreground">{h.harness.instructions && formatLabels[h.harness.instructions_format]}</p></TableCell>
       <TableCell className={wideOnly}>{modeLabels[h.harness.mode]}</TableCell>
       <TableCell><Badge variant="secondary">{harnessOrigin(h)}</Badge>
-        {h.available && <p className="max-w-36 whitespace-normal text-xs text-muted-foreground @min-[800px]/harnesses:max-w-none">{h.enabled ? 'Gets Rules only. It can also get Skills.' : 'Off until you turn it on.'}</p>}</TableCell>
+        {h.available && h.enabled && <p className="max-w-36 whitespace-normal text-xs text-muted-foreground @min-[800px]/harnesses:max-w-none">Gets Rules only. It can also get Skills.</p>}</TableCell>
       <TableCell><div className="flex items-center justify-end gap-1">
-        {h.available ? <Button variant="outline" size="sm" aria-label={h.enabled ? `Also place Skills in ${h.name}` : `Turn on ${h.name}`} onClick={() => setChange({ op: 'enable', name: h.name })}>{h.enabled ? 'Add Skills' : 'Turn on'}</Button>
+        {h.available && h.enabled ? <Button variant="outline" size="sm" aria-label={`Also place Skills in ${h.name}`} onClick={() => setChange({ op: 'enable', name: h.name })}>Add Skills</Button>
           : <Button variant="outline" size="sm" aria-label={`Edit ${h.name}`} onClick={() => edit(h)}>Edit</Button>}
         <DropdownMenu><DropdownMenuTrigger render={<Button size="icon-sm" variant="ghost" aria-label={`Actions for ${h.name}`} />}><MoreHorizontal /></DropdownMenuTrigger>
           <DropdownMenuContent align="end"><DropdownMenuGroup>
-            {h.available && <DropdownMenuItem onClick={() => edit(h)}>Edit</DropdownMenuItem>}
+            {h.available && h.enabled && <DropdownMenuItem onClick={() => edit(h)}>Edit</DropdownMenuItem>}
             {h.enabled && h.harness.instructions && <DropdownMenuItem onClick={() => previewInstructions(h.name)}>Preview instructions</DropdownMenuItem>}
             {h.preset && <DropdownMenuItem onClick={() => setInstanceOf({ preset: h })}>Add another config folder</DropdownMenuItem>}
           </DropdownMenuGroup>{h.configured && <><DropdownMenuSeparator /><DropdownMenuGroup>

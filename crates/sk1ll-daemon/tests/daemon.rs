@@ -2054,7 +2054,7 @@ async fn desktop_notifications_deliver_conflicts_and_remember_retries_across_res
     assert_eq!(std::fs::metadata(&history).unwrap().permissions().mode() & 0o777, 0o600);
     assert_eq!(
         read(&output),
-        "--app-name=0xSk1ll\n--\nNew Harness Conflicts\nskill:pdf in agent. Open 0xSk1ll to resolve.\n"
+        "--app-name=0xSk1ll\n--icon=sk1ll-gui\n--\nNew Harness Conflicts\nskill:pdf in agent. Open 0xSk1ll to resolve.\n"
     );
 
     m.stop();

@@ -231,7 +231,7 @@ function CollectionDetail({ gone, collection, collections, entries, settings, li
         description={`${items.length ? `Its ${items.length === 1 ? 'member stays' : `${items.length} members stay`} in the Library, and ${items.length === 1 ? 'keeps its' : 'keep their'} own settings. ` : ''}${deletion.length ? `They stop following the collection. ${deletion.join(' ')}` : "Nothing turns on or off in this Machine's Harnesses."} ${linked ? 'Linked Machines lose it after you commit. ' : ''}Discard the change in Draft to get it back.`}
         action={() => api.deleteCollection(id)} onDone={() => { close(); changed(); }} />}
       <div className="flex flex-col-reverse gap-2 sm:flex-row">{!gone && <><Button variant="outline" onClick={() => { close(); reviewDraft('other:collections.toml'); }}>Review in Draft</Button>
-        <Button variant="outline" aria-expanded={mode === 'words'} disabled={pending} onClick={() => start('words')}>Edit…</Button></>}<Button onClick={close} disabled={pending}>Close</Button></div>
+        <Button variant="outline" aria-expanded={mode === 'words'} disabled={pending} onClick={() => start('words')}>Edit…</Button></>}<Button variant="outline" onClick={close} disabled={pending}>Close</Button></div>
     </DialogFooter>
     {impactDialog}
   </>;
@@ -306,7 +306,7 @@ export function Collections({ revision, status, entries, changed, reviewDraft, t
           return <TableRow key={id} data-collection={id} tabIndex={0} aria-label={`View collection ${name}, ${plural(items.length, 'member')}`} className="cursor-pointer focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
             onClick={() => setOpened(id)} onKeyDown={event => { if (event.target === event.currentTarget && ['Enter', ' '].includes(event.key)) { event.preventDefault(); setOpened(id); } }}>
             <TableCell className="h-14 max-w-md min-w-48 whitespace-normal [overflow-wrap:anywhere]"><span className="font-medium">{name}</span>
-              {description && <p className="mt-0.5 truncate text-xs text-muted-foreground" title={description}>{description}</p>}</TableCell>
+              {description && <p dir="auto" className="mt-0.5 truncate text-xs text-muted-foreground" title={description}>{description}</p>}</TableCell>
             <TableCell className="max-w-72 min-w-40 whitespace-normal"><span className="tabular-nums">{items.length}</span>{absent > 0 && <> <Badge variant="outline">{absent} not in the Library</Badge></>}
               {present.length > 0 && <p className="mt-0.5 truncate text-xs text-muted-foreground">{present.map(({ item }) => nameOf(item!)).join(', ')}</p>}</TableCell>
             <TableCell><div className="flex max-w-sm flex-wrap gap-1">{set.map(({ where, on }) => <Badge key={where} variant={on ? 'brand' : 'secondary'}>{where}{on ? '' : ' · off'}</Badge>)}

@@ -190,6 +190,19 @@ it('asks before Back closes a dialog with typed text', async () => {
   await heading('Draft');
 });
 
+it('says with each screen what waits there, and ignores a held Enter on a button', async () => {
+  const { user } = launch('linked', { hash: '#/library' });
+  await heading('Library');
+  expect((await nav().findByRole('button', { name: 'Draft' })).getAttribute('aria-description')).toBe('2 Draft items');
+  expect(nav().getByRole('button', { name: 'Settings' }).hasAttribute('aria-description')).toBe(false);
+  const button = screen.getByRole('button', { name: 'Update Harnesses' });
+  button.focus();
+  // False: the browser won't press the button.
+  expect(fireEvent.keyDown(button, { key: 'Enter', repeat: true })).toBe(false);
+  await user.keyboard('{Enter}');
+  await dialog('Update Harnesses');
+});
+
 it('lists the keyboard shortcuts on ?, but not while typing, and from the palette', async () => {
   const { user } = launch('linked', { hash: '#/library' });
   await screen.findByRole('table', { name: 'Skills and Rules' });

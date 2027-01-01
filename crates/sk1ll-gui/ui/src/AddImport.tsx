@@ -216,7 +216,7 @@ function AddImportForm({ busy, changed, reviewDraft, finalFocus }: {
       name: chosen && at >= listed && <Field data-invalid={!!problems[at]}>{nameField(at, `Name for ${value.path}`)}</Field> };
   });
   const shownLinks = Object.entries(links).filter(([key, link]) => link.state === 'added' || wanted.some(value => value.key === key));
-  return <DialogContent className="sm:max-w-2xl" finalFocus={finalFocus} busy={pending && !!resolved}>
+  return <DialogContent className="top-[8dvh] max-h-[calc(92dvh-1rem)] translate-y-0 sm:max-w-2xl" finalFocus={finalFocus} busy={pending && !!resolved}>
     <DialogHeader><DialogTitle>Add Import</DialogTitle><DialogDescription>Find the Skills in another git repo and choose which to add. They are available right away in Harnesses where new Skills are on.</DialogDescription></DialogHeader>
     {!resolved && <form onSubmit={event => { event.preventDefault(); if (link.trim()) void resolve(); }}><FieldGroup><Field><FieldLabel htmlFor="import-link">Link</FieldLabel>
       <Input ref={linkInput} id="import-link" placeholder="https://github.com/owner/repo" value={link} disabled={pending} onChange={e => setLink(e.target.value)} /></Field>

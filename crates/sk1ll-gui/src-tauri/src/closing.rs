@@ -160,12 +160,9 @@ fn ask<R: Runtime>(window: &WebviewWindow<R>, question: Question) {
             "Close",
             "Keep open",
         ),
-        Question::NotResponding => (
-            "Close 0xSk1ll anyway?",
-            "The window isn't responding, so any unsaved changes would be lost.",
-            "Close",
-            "Keep open",
-        ),
+        Question::NotResponding => {
+            ("Close 0xSk1ll anyway?", "It didn't answer. Unsaved changes would be lost.", "Close", "Keep open")
+        }
     };
     let asked = window.clone();
     window

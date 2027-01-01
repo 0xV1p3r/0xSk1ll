@@ -263,7 +263,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     <RepoFindings findings={unlisted} />
     <Panel label="Library contents" className="@container/library"><PanelToolbar>
       <Field className="relative min-w-48 max-w-xs flex-1"><FieldLabel className="sr-only" htmlFor="skill-search">Search names, descriptions, tags and file contents</FieldLabel>
-        <Input ref={searchInput} id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search names, tags and contents"
+        <Input ref={searchInput} id="skill-search" type="search" className="peer" aria-keyshortcuts="/" value={search} onChange={event => setSearch(event.target.value)} placeholder="Search Library"
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.nativeEvent.isComposing && !event.repeat && search.trim() && visible[0] && !ordering) { event.preventDefault(); open(keyFor(visible[0])); }
             if (event.key !== 'ArrowDown') return;
@@ -288,13 +288,13 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
     {unplacedUnknown > 0 && <LibraryNote action={{ label: unplacedUnknown === 1 ? 'Show it' : 'Show them', run: () => changeFilters({ placement: 'unknown' }) }}>{plural(unplacedUnknown, 'more item')} {unplacedUnknown === 1 ? 'has' : 'have'} an unknown placement and {unplacedUnknown === 1 ? "isn't" : "aren't"} listed here.</LibraryNote>}
     {undated > 0 && <LibraryNote>{plural(undated, 'more item')} {undated === 1 ? "isn't" : "aren't"} listed here, because it isn't known when {undated === 1 ? 'it' : 'they'} last changed.</LibraryNote>}
     {ordering && entries.length ? <div className="p-3.5"><Loading rows={6} /></div> : visible.length ? <Table aria-label="Skills and Rules" stickyFirstColumn>
-      <TableHeader><TableRow>{(['name', 'type', 'changed'] as const).map(column => <TableHead key={column} className={column === 'changed' ? changedColumn : undefined} title={column === 'changed' ? 'From its files in the Draft if it has changes there, else from the last commit that changed it' : undefined}
+      <TableHeader><TableRow>{(['name', 'type', 'changed'] as const).map(column => <TableHead key={column} className={column === 'changed' ? cn(changedColumn, '@min-[50rem]/library:w-32') : column === 'type' ? '@min-[50rem]/library:w-28' : undefined} title={column === 'changed' ? 'From its files in the Draft if it has changes there, else from the last commit that changed it' : undefined}
         aria-sort={sort.column === column ? sort.descending ? 'descending' : 'ascending' : 'none'}>
         {column === 'name' && <Checkbox className="mr-3 inline-flex align-middle" aria-label="Select all items shown" disabled={!shownIds.length} checked={shownIds.length > 0 && shownSelected.length === shownIds.length} indeterminate={shownSelected.length > 0 && shownSelected.length < shownIds.length}
           onCheckedChange={on => selection.set(shownIds, on)} />}
         <Button variant="ghost" size="sm" className="-ml-2.5 text-xs font-medium text-muted-foreground hover:text-foreground" onClick={() => sortBy(column)}>{columnLabels[column]}
           {sort.column === column && (sort.descending ? <ArrowDown data-icon="inline-end" /> : <ArrowUp data-icon="inline-end" />)}</Button>
-      </TableHead>)}<TableHead className="w-32" title="Changes that are not committed yet">Draft</TableHead><TableHead title="Harnesses on this Machine where this item is on. Its details say where it was placed.">On in</TableHead></TableRow></TableHeader>
+      </TableHead>)}<TableHead className="w-32" title="Changes that are not committed yet">Draft</TableHead><TableHead className="@min-[50rem]/library:w-48" title="Harnesses on this Machine where this item is on. Its details say where it was placed.">On in</TableHead></TableRow></TableHeader>
       <TableBody>{visible.map(value => {
         const key = keyFor(value), found = matches.get(key), issues = findingsOf(value), when = changedText(value.item ? changes?.get(value.item) : undefined);
         const id = markable(value) ? value.id : undefined, chosen = !!id && selection.selected.has(id);
@@ -314,7 +314,7 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
               <Checkbox className="self-center" aria-label={`Select ${value.name}`} title={id ? undefined : value.type === 'unmanaged' ? 'Adopt this skill to tag it or add it to a collection' : undefined} disabled={!id} checked={chosen} onCheckedChange={on => { if (id) select(id, on); }} /></span>
             <div className="min-w-0 flex-1"><div className="flex flex-wrap items-center gap-x-2 gap-y-1"><span className="font-medium" title={value.name}>{value.name}</span>
               <FindingsBadge findings={issues} /><RowTags tags={value.tags} filter={filterTag} /></div>
-            {value.description && <p className="mt-0.5 w-0 min-w-full truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>
+            {value.description && <p dir="auto" className="mt-0.5 w-0 min-w-full truncate text-xs text-muted-foreground" title={value.description}>{value.description}</p>}</div>
             {id && <MarkButtons id={id} name={value.name} marking={marking} inRow />}</div></TableCell>
           <TableCell className="text-muted-foreground">{typeLabels[value.type]}</TableCell><TableCell className={cn('text-muted-foreground', changedColumn)} title={when.source}>{value.type === 'unmanaged' ? '—' : when.text}</TableCell><TableCell><DraftBadge entry={value} /></TableCell>
           <TableCell><div className="flex w-max max-w-sm flex-wrap gap-1">
@@ -390,8 +390,9 @@ function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, 
 }
 
 function DiffersBadge({ count }: { count: number }) {
-  return <Tooltip><TooltipTrigger render={<Badge variant="warning" tabIndex={0} className="cursor-help" />}>Differs</TooltipTrigger>
-    <TooltipContent>Your Harnesses hold {count} different versions of this skill. Open it and choose Compare variants to see what differs.</TooltipContent></Tooltip>;
+  const hint = `Your Harnesses hold ${count} different versions of this skill. Open it and choose Compare variants to see what differs.`;
+  return <Tooltip><TooltipTrigger render={<Badge variant="warning" tabIndex={0} className="cursor-help" aria-description={hint} />}>Differs</TooltipTrigger>
+    <TooltipContent>{hint}</TooltipContent></Tooltip>;
 }
 
 const itemViews = { files: 'Files', history: 'History', relations: 'Relations' };
@@ -546,8 +547,8 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
   return <>
     <div className="flex shrink-0 flex-wrap items-start justify-between gap-x-6 gap-y-3 border-b border-border px-5 py-4 pr-12">
       <DialogHeader className="min-w-0 flex-1 basis-80 gap-1.5"><DialogTitle className="text-lg [overflow-wrap:anywhere]">{entry.name}</DialogTitle>
-        <DialogDescription className={editing ? 'sr-only' : undefined}>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
-        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><Badge variant="secondary">{typeLabels[entry.type]}</Badge>{entry.draft && <ChangeBadge change={entry.draft} />}
+        <DialogDescription dir="auto" className={editing ? 'sr-only' : undefined}>{choice?.description ?? entry.description ?? `${typeLabels[entry.type]} ${entry.type === 'rule' ? '' : 'Skill'}`}</DialogDescription>
+        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs"><span className="text-muted-foreground">{typeLabels[entry.type]}</span>{entry.draft && <ChangeBadge change={entry.draft} />}
           {entry.variants.length > 1 && <DiffersBadge count={entry.variants.length} />}{entry.clashes_with_repo && <Badge variant="warning" title="The Library already has a Skill with this name">Name taken</Badge>}
           {entry.type !== 'unmanaged' && <><span className="text-muted-foreground" title="Harnesses on this Machine where this item is on">On in: {entry.enabled_harnesses.join(', ') || 'None'}</span><Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={() => assignment(item, entry.enabled_harnesses[0])}>Open Assignment</Button>{entry.type === 'import' && openImports && <Button variant="link" size="default" className="h-auto p-0 text-xs" onClick={openImports}>Manage in Imports</Button>}</>}</div>
         {markable(entry) && !missing && !editing && <div role="group" aria-label="Marks on this Machine" className="-ml-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"><MarkButtons id={entry.id} name={entry.name} marking={marking} />
@@ -566,7 +567,7 @@ function SkillDetail({ findings, marking, lastChange, tags, filterTag, initialPa
         </>}
         {(entry.draft || fileSaved) && <Button ref={reviewButton} variant="outline" size="default" onClick={() => reviewDraft(item)}>Review in Draft</Button>}
         {entry.draft !== 'deleted' && <>
-          <div className="flex" role="group" aria-label="Edit Skill">
+          <div className="flex" role="group" aria-label={`Edit ${kindLabel(kind)}`}>
             <Button variant="outline" size="default" className="rounded-r-none" disabled={(entry.type !== 'unmanaged' && !preferred) || mutation.pending || (entry.type === 'unmanaged' && !canAdopt)}
               onClick={event => { actionTrigger.current = event.currentTarget; if (entry.type === 'unmanaged') execute(); else if (preferred) edit(preferred.id); }}><Pending pending={mutation.pending}>
                 {!mutation.pending && entry.type !== 'import' && entry.type !== 'unmanaged' && preferred && <EditorIcon editor={preferred} />}

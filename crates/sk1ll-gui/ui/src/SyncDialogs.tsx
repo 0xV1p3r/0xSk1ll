@@ -13,7 +13,7 @@ export function InstructionsDialog({ harness, onClose }: { harness: string; onCl
   const preview = useResource(load, 0);
   const { close, ...exit } = useDialogExit(onClose);
   return <Dialog {...exit} onOpenChange={open => { if (!open) close(); }}>
-    <DialogContent className="sm:max-w-3xl">
+    <DialogContent className="sm:max-w-[min(48rem,calc(100%-4rem))]">
       <DialogHeader><DialogTitle>Preview instructions for {harness}</DialogTitle>
         <DialogDescription>See the proposed files and how they compare with what is on disk.</DialogDescription></DialogHeader>
       <ErrorNotice title="Could not preview the instructions" error={preview.error} read={preview} />

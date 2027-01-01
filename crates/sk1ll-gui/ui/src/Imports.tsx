@@ -25,7 +25,7 @@ function UpstreamChanges({ update }: { update: ImportUpdate }) {
   const load = useCallback(() => api.importChanges(update.name, update.upstream), [update.name, update.upstream]);
   const changes = useResource(load, 0, undefined, open), { data, error, loading } = changes;
   return <Collapsible open={open} onOpenChange={setOpen}>
-    <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/changes" />}><ChevronRight className="transition-transform group-data-panel-open/changes:rotate-90" />Upstream changes</CollapsibleTrigger>
+    <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/changes -ml-2.5" />}><ChevronRight className="transition-transform group-data-panel-open/changes:rotate-90" />Upstream changes</CollapsibleTrigger>
     <CollapsibleContent className="flex flex-col gap-2 text-xs break-all">
       {loading ? <p role="status">Loading upstream changes…</p> : <ErrorNotice title="Could not read the upstream changes" error={error} read={changes} />}
       {!loading && !error && data && (data.locked !== update.locked ? <p>Check again to see changes for the current locked commit.</p> : <>
@@ -97,7 +97,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
           <p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">Source: {entry.source} · Branch or tag: {entry.ref} · Path: <code>{entry.path || '—'}</code> · Installed commit: <code className="whitespace-nowrap" title={entry.locked ?? undefined}>{shortSha(entry.locked)}</code></p>
           {update && <UpstreamChanges key={`${update.locked}:${update.upstream}`} update={update} />}
           {refusal && <p role="alert" className="mt-1 text-sm text-destructive">This Import has local edits. Fork it to keep them and stop getting updates, or replace them with the upstream version.</p>}</TableCell>
-          <TableCell className="align-top"><div className="flex justify-end gap-2">{update && !refusal && <Action size="default" disabled={batchPending} label="Update" failure={`${entry.name} not updated`} ariaLabel={`Update ${entry.name}`} action={async () => {
+          <TableCell className="align-top"><div className="flex justify-end gap-2">{update && !refusal && <Action disabled={batchPending} label="Update" failure={`${entry.name} not updated`} ariaLabel={`Update ${entry.name}`} action={async () => {
               try { await updateReviewed(entry.name, update.upstream); done(); toast({ title: `${entry.name} updated`, ...await reached(`skill:${entry.name}`, 'Review it in Draft, then commit.') }); }
               catch (e) {
                 if (!here.current || !localEdits(errorMessage(e))) throw e;
@@ -105,13 +105,13 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
               }
             }} />}
             {(modified || refusal) &&
-              <Confirm size="default" variant="default" triggerVariant="outline" disabled={batchPending} label="Fork to keep my edits" confirmLabel="Fork" failure={`${entry.name} not forked`} title={`Fork ${entry.name}?`} description="This makes it a Personal Skill with your edits. It no longer gets updates from its source."
+              <Confirm variant="default" triggerVariant="outline" disabled={batchPending} label="Fork to keep my edits" confirmLabel="Fork" failure={`${entry.name} not forked`} title={`Fork ${entry.name}?`} description="This makes it a Personal Skill with your edits. It no longer gets updates from its source."
                 action={() => api.fork(entry.name)} onDone={() => { done(); toast({ title: `${entry.name} is now a Personal Skill` }); }} />}
             {refusal &&
-              <Confirm key={update?.upstream} size="default" disabled={batchPending} label="Replace my edits" failure={`${entry.name} not updated`} title={`Replace your edits to ${entry.name}?`}
+              <Confirm key={update?.upstream} disabled={batchPending} label="Replace my edits" failure={`${entry.name} not updated`} title={`Replace your edits to ${entry.name}?`}
                 description={`This installs upstream commit ${shortSha(update?.upstream)} over your local edits, in this Machine's Harnesses too. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them.`}
                 action={() => updateReviewed(entry.name, update!.upstream, true)} onDone={done} />}
-            <ConfirmImpact change={{ do: 'delete_item', item: `skill:${entry.name}` }} key={entry.state ?? 'unknown'} size="default" disabled={batchPending} label="Remove" confirmLabel={modified ? 'Delete edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
+            <ConfirmImpact change={{ do: 'delete_item', item: `skill:${entry.name}` }} key={entry.state ?? 'unknown'} disabled={batchPending} label="Remove" confirmLabel={modified ? 'Delete edits and remove' : 'Remove'} failure={`${entry.name} not removed`} ariaLabel={`Remove ${entry.name}`} title={`Remove ${entry.name}?`} description={modified
               ? "This Import has local edits. Removing it deletes them, and removes it from this Machine's Harnesses now. Edits you haven't committed can't be recovered. Cancel and fork the Import to keep them."
               : `This removes it from this Machine's Harnesses now. Until you commit, you can get it back by discarding the removal in Draft.`}
               action={() => api.removeImport({ name: entry.name, force: modified })} onDone={() => { setUpdated({ name: `${entry.name} removal`, item: `skill:${entry.name}` }); setData(previous => previous && { ...previous, imports: previous.imports?.filter(row => row.name !== entry.name), updates: previous.updates.filter(row => row.name !== entry.name), errors: previous.errors.filter(row => row.name !== entry.name) }); toast({ title: `${entry.name} removed`, description: 'Commit to keep the removal, or discard it in Draft.' }); changed(); }} /></div></TableCell></TableRow>;

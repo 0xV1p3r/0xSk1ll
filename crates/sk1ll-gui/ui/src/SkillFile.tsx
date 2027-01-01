@@ -217,7 +217,7 @@ function FileEditor({ file, target, query, missing, disconnected, changed, guard
   </div>;
   return <form ref={form} id="skill-file-form" className="flex min-w-0 flex-1 flex-col gap-3" onSubmit={event => { event.preventDefault(); saveCurrent(false); }}>
     <Field className="flex-1"><FieldLabel htmlFor="skill-file-content">{file.path}</FieldLabel>
-      <Textarea ref={input} id="skill-file-content" autoFocus aria-keyshortcuts="Control+S" className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono" value={text}
+      <Textarea ref={input} id="skill-file-content" autoFocus aria-keyshortcuts="Control+S" className="field-sizing-fixed min-h-32 flex-1 resize-none font-mono [unicode-bidi:plaintext]" value={text}
         onChange={event => setText(event.target.value)} />
       <HiddenCharacters text={text} />
     </Field>
@@ -261,6 +261,7 @@ function MarkdownLink({ href = '', title, from, links, children }: { href?: stri
 
 export function SkillFile({ file, target, editor, links }: { file: FileContent; target?: FileTarget; editor?: FileEditorProps; links?: FileLinks }) {
   const [editing, setEditing] = useState(false);
+  const [saved, setSaved] = useState(false);
   const [raw, setRaw] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const restoreFocus = useRef(false);
@@ -278,7 +279,7 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     // Only the raw text has the line.
     else setRaw(true);
   }, [target, raw]);
-  if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setEditing(false); }} />;
+  if (editing && editor) return <FileEditor file={file} target={target} {...editor} exit={() => { restoreFocus.current = true; setSaved(true); setEditing(false); }} />;
   if (file.too_large) return <Notice title="File too large">This file exceeds the 1 MiB preview limit.</Notice>;
   if (file.binary || file.text === null) return <Notice title="Binary file">This file has no text preview.</Notice>;
   const markdown = /\.md$/i.test(file.path);
@@ -290,7 +291,7 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     <div className="-mx-4 -mt-4 flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted/40 px-4 py-3"><h3 ref={heading} tabIndex={-1} className="break-all font-mono text-xs">{file.path}</h3>
       <div className="flex flex-wrap items-center gap-4">
         {markdown && <Segmented label="Markdown view" value={raw ? 'raw' : 'rendered'} onChange={value => setRaw(value === 'raw')} options={[{ value: 'rendered', label: 'Rendered' }, { value: 'raw', label: 'Raw' }]} />}
-        {editor?.writable && file.fingerprint && <Button variant="outline" onClick={() => setEditing(true)}>Edit</Button>}
+        {/* Right after a save the file is read once more before it can be edited again. */}{editor?.writable && (file.fingerprint || saved) && <Button variant="outline" disabled={!file.fingerprint} onClick={() => setEditing(true)}>Edit</Button>}
       </div>
     </div>
     <HiddenCharacters text={file.text} />
@@ -298,6 +299,6 @@ export function SkillFile({ file, target, editor, links }: { file: FileContent; 
     {markdown && !raw ? <article className="skill-markdown"><Markdown remarkPlugins={[remarkGfm]} rehypePlugins={line ? [[() => markLine(line, !body.split('\n')[line - 1]?.trim())]] : []} skipHtml
       components={{ a: ({ children, href, title }) => <MarkdownLink href={href} title={title} from={file.path} links={links}>{children}</MarkdownLink>,
         img: ({ alt }) => <span>[Image: {alt || 'No description'}]</span> }}>{body}</Markdown></article>
-      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words"><RawText text={body} line={line} /></pre>}
+      : <pre className="overflow-x-auto rounded-md border bg-muted/30 p-3 font-mono text-xs whitespace-pre-wrap break-words [unicode-bidi:plaintext]"><RawText text={body} line={line} /></pre>}
   </div>;
 }

@@ -90,6 +90,10 @@ break compatibility.
 - `?` lists the keyboard shortcuts, and Settings has the theme too.
 - The Library filter **Broken** is now called **Has errors**.
 - An Import's details have **Manage in Imports**.
+- What waits for an automatic backup is one quiet line on **Draft**, and an item's
+  type no longer looks like a tag.
+- Selected text, such as a path, an error or a diff, can be copied from the
+  right-click menu.
 
 ### Fixed
 
@@ -111,6 +115,14 @@ break compatibility.
 - No window width scrolls the whole page sideways any more.
 - Toggles in the Assignment matrix stay fast with hundreds of items.
 - A collection deleted elsewhere while you edit it keeps what you typed on screen.
+- **Review again** asks again before it deletes the only copies of a change.
+- **Connect a Machine** and **Add Import** no longer move while you read, buttons
+  keep their width while they work, and loading placeholders show only when a read
+  takes a while.
+- Screen readers get the counts in the sidebar and the explanations of **Differs**,
+  **Mixed** and **Read-only**. Right-to-left text runs in its own direction.
+- File choosers belong to the app's window, which also fits small, highly scaled
+  screens. Desktop notifications name the app's icon.
 
 ## [1.0.0] - 2026-12-28
 

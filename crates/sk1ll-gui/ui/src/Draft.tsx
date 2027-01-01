@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
-import { ArrowUpFromLine, Check, ChevronRight, TriangleAlert } from 'lucide-react';
+import { Check, ChevronRight, CloudUpload, TriangleAlert } from 'lucide-react';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
@@ -211,6 +211,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
   const reason = refused ? `The backup refused the last push: ${refused}. Fix what it names and commit the fix.`
     : pushFailed ? result.pushError : backup?.error ? `The backup is out of reach: ${backup.error}`
     : backup?.automatic ? 'On the way to the backup in the background.' : undefined;
+  const pushButton = <Button size="sm" variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>;
   const waiting = !!refused || pushFailed || !!backup?.error;
 
   // An edited message belongs to the items it was written for, also once some more are checked.
@@ -298,11 +299,14 @@ export function Draft({ revision, status, peers, changed, target, session, resol
     {push.error && <Inset><ErrorNotice error={push.error} title="Push failed" /></Inset>}
     {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={<div className="flex gap-2">{resolve && apart.map((value, i) => <Button key={value.source} size="sm" variant="outline" onClick={() => resolve(value.source)}>Review and merge{apart.length > 1 ? ` ${apartNames[i]}` : ''}</Button>)}{dismissResult}</div>}>
       <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{reaches && ` ${reaches}`}</Notice></Inset>}
-    {unpushed.length > 0 && <Inset><Alert role="status" variant={waiting ? 'warning' : 'default'} className={`px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto] ${waiting ? '' : 'border-info/30 bg-brand-soft'}`}>
-      {waiting ? <TriangleAlert /> : <ArrowUpFromLine />}<AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
+    {unpushed.length > 0 && (waiting ? <Inset><Alert role="status" variant="warning" className="px-3 py-2.5 has-[>svg]:grid-cols-[auto_1fr_auto]">
+      <TriangleAlert /><AlertTitle>{plural(unpushed.length, 'item')} not backed up yet</AlertTitle>
       <AlertDescription className="col-start-2 min-w-0">{reason && <p className="text-foreground/85 [overflow-wrap:anywhere]">{reason}</p>}
         <ul className="mt-1 flex flex-wrap gap-1" aria-label="Items not backed up">{unpushed.map(item => <li className="max-w-full truncate rounded border bg-background/40 px-1.5 py-0.5 font-mono text-xs text-foreground/85" key={item} title={item}>{itemLabel(item, unpushed)}</li>)}</ul></AlertDescription>
-      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && <Button size="sm" variant={data?.length ? 'outline' : 'default'} disabled={push.pending} onClick={pushNow}>Push to backup</Button>}</div></Alert></Inset>}
+      <div className="col-start-3 row-span-2 row-start-1 flex items-center gap-2 self-center pl-2">{!refused && pushButton}</div></Alert></Inset>
+      // Nothing to do about it, so one quiet line.
+      : <div role="status" className="flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-3.5 py-2 text-xs text-muted-foreground"><CloudUpload aria-hidden className="size-3.5 shrink-0" />
+        <span title={itemLabels(unpushed)}>{plural(unpushed.length, 'item')} not backed up yet</span>{reason && <span>{reason}</span>}<span className="ml-auto">{pushButton}</span></div>)}
     {pull?.state === 'updated' && !kept?.kept?.length && <Inset><Notice title="Pull complete">Now at commit <code className="font-mono text-xs">{pull.to}</code></Notice></Inset>}
     {loading && !data && <Loading />}{data?.length === 0 && <Nothing className="rounded-none border-0" icon={Check} title="No changes">Everything on this Machine is committed.</Nothing>}
     {!!data?.length && <FieldSet className="min-w-0 w-full max-w-full gap-0"><FieldLegend className="sr-only">Draft items</FieldLegend>

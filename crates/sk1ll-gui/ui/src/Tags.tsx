@@ -21,15 +21,16 @@ export function tagProblem(text: string, tags: string[]): string {
   return tags.includes(tag) ? 'This item already has this tag.' : '';
 }
 
+// Its `after` covers the whole pill, which is `relative`: a near miss must not open the row's item.
 function FilterTag({ tag, filter }: { tag: string; filter: (tag: string) => void }) {
-  return <button type="button" className="min-w-0 cursor-pointer truncate rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring" title={`Show items tagged ${tag}`}
+  return <button type="button" className="min-w-0 cursor-pointer truncate rounded-sm outline-none after:absolute after:inset-0 hover:underline focus-visible:ring-2 focus-visible:ring-ring" title={`Show items tagged ${tag}`}
     aria-label={`Filter by tag ${tag}`} onClick={event => { event.stopPropagation(); filter(tag); }}>{tag}</button>;
 }
 
 const shownTags = 3;
 export function RowTags({ tags, filter }: { tags: string[]; filter: (tag: string) => void }) {
   const hidden = tags.slice(shownTags);
-  return <>{tags.slice(0, shownTags).map(tag => <Badge key={tag} variant="secondary" className="max-w-32"><FilterTag tag={tag} filter={filter} /></Badge>)}
+  return <>{tags.slice(0, shownTags).map(tag => <Badge key={tag} variant="secondary" className="relative max-w-32"><FilterTag tag={tag} filter={filter} /></Badge>)}
     {hidden.length > 0 && <span className="text-xs text-muted-foreground" title={hidden.join(', ')}>+{hidden.length}<span className="sr-only"> more tags: {hidden.join(', ')}</span></span>}</>;
 }
 
@@ -62,9 +63,9 @@ export function TagEditor({ entry, item, known, editable, linked, disconnected, 
   if (!editable && !tags.length) return null;
   return <div role="group" aria-label="Tags" className="flex min-w-0 flex-col gap-2 text-xs">
     <div className="flex flex-wrap items-center gap-1.5">
-      {tags.map(tag => <Badge key={tag} variant="secondary" className="max-w-64"><FilterTag tag={tag} filter={filter} />
+      {tags.map(tag => <Badge key={tag} variant="secondary" className="relative max-w-64"><FilterTag tag={tag} filter={filter} />
         {editable && <button type="button" aria-label={`Remove tag ${tag}`} title={disconnected ?? `Remove tag ${tag}`} disabled={!!disconnected} aria-disabled={blocked} onClick={() => edit([], [tag])}
-          className="-mr-1 grid size-4 shrink-0 cursor-pointer place-items-center rounded-full outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"><X aria-hidden className="size-3" /></button>}</Badge>)}
+          className="relative z-10 -mr-1 grid size-4 shrink-0 after:absolute after:-inset-1 cursor-pointer place-items-center rounded-full outline-none hover:bg-foreground/10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-50"><X aria-hidden className="size-3" /></button>}</Badge>)}
       {editable && !adding && <Button ref={trigger} variant="ghost" size="xs" disabled={!!disconnected} title={disconnected} onClick={() => { setDone(''); setAdding(true); }}><Plus data-icon="inline-start" />Add tag</Button>}
     </div>
     {editable && adding && <form className="flex max-w-lg flex-col gap-2" onSubmit={event => { event.preventDefault(); if (normalized(text) && !problem) edit([normalized(text)], []); }}
