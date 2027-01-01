@@ -1,5 +1,5 @@
 //! `sk1ll peer`: the Machines linked to this one, which exchange commits
-//! with it directly over SSH.
+//! with it directly, over SSH or a port opened for them.
 
 use std::io::IsTerminal;
 
@@ -7,9 +7,9 @@ use anyhow::{Result, bail};
 use clap::Subcommand;
 use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
-    AddPeerRequest, AnswerPeerRequest, CheckStep, FoundMachine, KeyAnswer, LetPeerManage, LinkState, MachineStatus,
-    PeerCheck, PeerProblem, PeerRequestView, PeerSync, PeerView, PeersView, ProbePeerRequest, SetPeerDestinations,
-    SetUpKeyRequest, TailnetState, TrustHostRequest,
+    AddPeerRequest, AnswerPeerRequest, CheckStep, DIRECT, FoundMachine, KeyAnswer, LetPeerManage, LinkState,
+    ListenForPeers, MachineStatus, PeerCheck, PeerProblem, PeerRequestView, PeerSync, PeerView, PeersView,
+    ProbePeerRequest, SetPeerDestinations, SetUpKeyRequest, TailnetState, TrustHostRequest, is_direct,
 };
 
 use crate::session::{Session, shell_arg, since};
@@ -22,7 +22,8 @@ pub(crate) enum PeerCmd {
     /// Link the Machine at an SSH destination, or give a linked one another destination
     #[command(after_help = "Example:\n  sk1ll peer add me@laptop\n\nThe destination is anything `ssh` takes: a host \
                             from ~/.ssh/config, or user@host. `sk1ll peer tailnet` lists the Machines on your \
-                            tailnet.")]
+                            tailnet. A linked Machine that listens (`sk1ll peer listen`) also has a destination \
+                            like sk1ll://100.64.0.2:47600, which is tried first.")]
     Add {
         destination: String,
         /// Don't ask for confirmation of who answers there
@@ -38,7 +39,7 @@ pub(crate) enum PeerCmd {
         /// A linked Machine, or an SSH destination
         machine: String,
     },
-    /// Set the SSH destinations to reach a linked Machine at, the preferred first
+    /// Set the destinations to reach a linked Machine at, the preferred first
     #[command(
         after_help = "Example:\n  sk1ll peer reach laptop me@laptop.lan me@laptop.example.ts.net\n\nReplaces the \
                             destinations it had. They are tried in this order, and a preferred one takes over again \
@@ -57,6 +58,19 @@ pub(crate) enum PeerCmd {
                             password or passphrase if SSH needs it, and adds the key to ~/.ssh/authorized_keys there, \
                             restricted to `sk1ll peer serve`. What you type is used once and not kept.")]
     Key { destination: String },
+    /// Let linked Machines connect to this one without SSH, at an IP address of its own
+    #[command(
+        after_help = "Examples:\n  sk1ll peer listen 100.64.0.4\n  sk1ll peer listen --off\n\nOnly Machines that \
+                            are linked get an answer there, and everything is encrypted. Without an address, this \
+                            shows where sk1ll listens. Nothing listens until you turn it on."
+    )]
+    Listen {
+        /// An IP address of this Machine, with or without a port
+        address: Option<String>,
+        /// Stop listening
+        #[arg(long, conflicts_with = "address")]
+        off: bool,
+    },
     /// List the Machines on your tailnet that can be linked, with the destination of each
     Tailnet,
     /// Agree to a Machine that asks to be linked
@@ -143,6 +157,21 @@ pub(crate) fn run(s: &Session, command: Option<PeerCmd>) -> Result<()> {
             s.require_daemon()?;
             set_up_key(s, destination.trim(), None)?;
             println!("sk1ll now logs in there with its dedicated key, which can do nothing else");
+        }
+        Some(PeerCmd::Listen { address, off }) => {
+            s.require_daemon()?;
+            let view = match address.is_some() || off {
+                true => s.block(s.client.call::<ep::ListenForPeers>((), &ListenForPeers { address }))?,
+                false => peers()?,
+            };
+            let Some(listener) = &view.listener else {
+                println!("linked Machines can connect to this one over SSH only");
+                return Ok(());
+            };
+            print_listener(&view);
+            if listener.problem.is_none() {
+                println!("have a linked Machine use it: run `sk1ll peer add {DIRECT}{}` there", listener.address);
+            }
         }
         Some(PeerCmd::Tailnet) => {
             s.require_daemon()?;
@@ -246,13 +275,14 @@ fn check(s: &Session, destination: &str, meant: Option<&str>, verbose: bool) -> 
     }
     if verbose || checked.problem.is_some() {
         println!("connecting to {}:", terminal_text(destination));
-        for step in CheckStep::ALL {
+        let direct = is_direct(destination);
+        for step in CheckStep::of(destination) {
             let mark = match checked.problem.as_ref().map(|problem| step.cmp(&problem.step)) {
                 None | Some(std::cmp::Ordering::Less) => "ok",
                 Some(std::cmp::Ordering::Equal) => "FAILED",
                 Some(std::cmp::Ordering::Greater) => "-",
             };
-            println!("  {mark:<7} {}", describe_step(step, meant.is_some()));
+            println!("  {mark:<7} {}", describe_step(step, direct, meant.is_some()));
         }
     }
     match (checked.problem, checked.found) {
@@ -346,8 +376,10 @@ pub(crate) fn terminal_lines(text: &str) -> String {
     text.lines().map(|line| terminal_text(line.trim_end())).collect::<Vec<_>>().join("\n")
 }
 
-fn describe_step(step: CheckStep, linked: bool) -> &'static str {
+fn describe_step(step: CheckStep, direct: bool, linked: bool) -> &'static str {
     match step {
+        CheckStep::Reach if direct => "a daemon listens there",
+        CheckStep::Login if direct => "it knows the link with this Machine",
         CheckStep::Reach => "the host is reachable over SSH",
         CheckStep::Host => "its host key is verified",
         CheckStep::Login => "it lets this Machine log in without asking",
@@ -389,6 +421,9 @@ pub(crate) fn add(s: &Session, destination: &str, yes: bool, for_repo: bool) -> 
                 false if peer.destinations.is_empty() => println!("{name} is linked already; it is now reached there"),
                 false if peer.link == LinkState::Waiting => {
                     println!("{name} is asked already; it is now reached there too, after its other destinations")
+                }
+                false if is_direct(&destination) => {
+                    println!("{name} is now reached there first, and at its other destinations if that fails")
                 }
                 false => println!(
                     "{name} is linked already; it is now reached there too, after its other destinations (`sk1ll peer \
@@ -444,8 +479,18 @@ fn find_request<'a>(requests: &'a [PeerRequestView], machine: &str) -> Result<&'
     }
 }
 
+fn print_listener(view: &PeersView) {
+    if let Some(listener) = &view.listener {
+        match &listener.problem {
+            None => println!("linked Machines can connect to {DIRECT}{}, without SSH", listener.address),
+            Some(problem) => println!("{}; sk1ll keeps trying", first_line(problem)),
+        }
+    }
+}
+
 fn print(view: &PeersView) {
     println!("this Machine: {} ({})", terminal_text(&view.machine.name), view.machine.id);
+    print_listener(view);
     for request in &view.requests {
         let name = terminal_text(&request.machine.name);
         println!(
@@ -483,7 +528,9 @@ fn print(view: &PeersView) {
         if !connected && (fixable(&peer.problem) || peer.destinations.iter().any(|to| fixable(&to.problem))) {
             println!("  once that is fixed, `sk1ll peer check {}` connects at once", shell_arg(&peer.name));
         }
-        if let (LinkState::Declined | LinkState::Removed, Some(to)) = (peer.link, peer.destinations.first()) {
+        if let (LinkState::Declined | LinkState::Removed, Some(to)) =
+            (peer.link, peer.destinations.iter().find(|to| !is_direct(&to.destination)))
+        {
             println!("  `sk1ll peer add {}` asks again", shell_arg(&to.destination));
         }
         let allowed = match (peer.may_manage, peer.manageable) {

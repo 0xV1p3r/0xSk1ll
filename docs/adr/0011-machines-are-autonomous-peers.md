@@ -1,6 +1,6 @@
 # Machines are autonomous, and sync directly with each other
 
-Status: accepted. Supersedes [ADR 0001](0001-assignment-is-server-state.md), [ADR 0002](0002-server-is-the-git-remote.md) and [ADR 0005](0005-join-code-scopes.md).
+Status: accepted. Supersedes [ADR 0001](0001-assignment-is-server-state.md), [ADR 0002](0002-server-is-the-git-remote.md) and [ADR 0005](0005-join-code-scopes.md). Amended by [ADR 0021](0021-linked-machines-may-connect-directly.md): a linked Machine can also be connected to without SSH.
 
 There is no Server. One Machine is the whole product: it has the repo, its Assignment and its Harnesses, and works alone indefinitely. Two things may be added, independently of each other:
 

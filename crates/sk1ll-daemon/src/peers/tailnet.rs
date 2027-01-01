@@ -14,7 +14,7 @@ use tokio::process::Command;
 
 use super::Link;
 use crate::Config;
-use crate::local_api::{TailnetMachine, TailnetState, TailnetView};
+use crate::local_api::{DIRECT, TailnetMachine, TailnetState, TailnetView, is_direct};
 
 /// How long the Tailscale client has to answer.
 const ANSWER: Duration = Duration::from_secs(5);
@@ -114,9 +114,9 @@ async fn status(cfg: &Config) -> Result<Status, TailnetState> {
     if status.backend_state == "Running" { Ok(status) } else { Err(TailnetState::Down) }
 }
 
-/// The host an SSH destination names.
+/// The host a destination names.
 fn host(destination: &str) -> &str {
-    let (url, rest) = match destination.strip_prefix("ssh://") {
+    let (url, rest) = match destination.strip_prefix("ssh://").or_else(|| destination.strip_prefix(DIRECT)) {
         Some(rest) => (true, rest.split('/').next().unwrap_or_default()),
         None => (false, destination),
     };
@@ -175,6 +175,11 @@ pub(crate) async fn explain(cfg: &Config, destination: &str) -> Option<String> {
             let node = nodes.values().find(|node| node.is_at(host))?;
             Some(match node.online {
                 false => format!("Tailscale says {} is offline", node.name()),
+                true if is_direct(destination) => format!(
+                    "Tailscale says {} is online, so sk1ll isn't listening there, or its firewall or the tailnet's \
+                     access rules don't let this Machine reach it",
+                    node.name()
+                ),
                 true => format!(
                     "Tailscale says {} is online, so SSH isn't running there or the tailnet's access rules don't let \
                      this Machine reach it",

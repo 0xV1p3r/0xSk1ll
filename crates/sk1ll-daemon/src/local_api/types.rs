@@ -181,6 +181,9 @@ pub struct MachineName {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeersView {
     pub machine: MachineName,
+    /// Where linked Machines may connect without SSH; `None`: nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listener: Option<PeerListener>,
     pub peers: Vec<PeerView>,
     /// Machines that ask to be linked.
     pub requests: Vec<PeerRequestView>,
@@ -219,10 +222,36 @@ pub struct PeerView {
     pub assignment: Option<AssignmentSnapshot>,
 }
 
+/// An address of this Machine where linked ones may connect directly.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerListener {
+    /// An IP address and a port.
+    pub address: String,
+    /// Why nothing is taken there right now. It is tried again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+/// `PUT /peers/listen`: takes direct connections at `address`, an IP address
+/// with or without a port, or with `None` nowhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListenForPeers {
+    #[serde(default)]
+    pub address: Option<String>,
+}
+
+/// What a direct destination starts with: `sk1ll://host:port`, where the
+/// daemon of a linked Machine listens. Any other is an SSH destination.
+pub const DIRECT: &str = "sk1ll://";
+
+pub fn is_direct(destination: &str) -> bool {
+    destination.starts_with(DIRECT)
+}
+
 /// One way to reach a linked Machine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerDestination {
-    /// An SSH destination.
+    /// An SSH destination, or a direct one ([`DIRECT`]).
     pub destination: String,
     /// The current connection goes there.
     pub in_use: bool,
@@ -253,11 +282,12 @@ pub enum LinkState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CheckStep {
-    /// The network reaches an SSH server.
+    /// The network reaches an SSH server, or a daemon that listens.
     Reach,
     /// It is a host the user has verified (`known_hosts`).
     Host,
-    /// It lets this Machine in without asking anything.
+    /// It lets this Machine in without asking anything. Directly: it knows
+    /// the link's key.
     Login,
     /// `sk1ll` runs there.
     Program,
@@ -274,6 +304,12 @@ pub enum CheckStep {
 impl CheckStep {
     pub const ALL: [Self; 8] =
         [Self::Reach, Self::Host, Self::Login, Self::Program, Self::Protocol, Self::Daemon, Self::Machine, Self::Repo];
+
+    /// Those a connection to `destination` takes.
+    pub fn of(destination: &str) -> impl Iterator<Item = Self> {
+        let direct = is_direct(destination);
+        Self::ALL.into_iter().filter(move |step| !direct || !matches!(step, Self::Host | Self::Program | Self::Daemon))
+    }
 }
 
 /// Why a Machine can't be connected to.
@@ -430,7 +466,8 @@ pub struct FoundMachine {
 }
 
 /// `POST /peers`: links the Machine at `destination`, once its user agrees.
-/// One that is linked gets the destination as a further one.
+/// One that is linked gets the destination as a further one: an SSH
+/// destination as the last to try, a direct one as the first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddPeerRequest {
     pub destination: String,

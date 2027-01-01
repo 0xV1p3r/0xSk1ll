@@ -9,6 +9,12 @@ break compatibility.
 
 ### Added
 
+- **Connect linked Machines without SSH.** `sk1ll peer listen <address>` lets linked
+  Machines connect to the daemon itself, encrypted with the link's key, so the link
+  is no longer a remote login that your desktop warns about before a restart. It is
+  off until you turn it on. Linking still takes SSH, which also stays as the way in
+  when the port can't be reached. See
+  [Connect without SSH](docs/machines.md#connect-without-ssh).
 - **Collections.** Group Skills, Imports and Rules under a name, and turn the
   group on or off in a Harness as one, here or on a linked Machine. An item added
   later follows it, and an item's own toggle still wins. The groups are shared with

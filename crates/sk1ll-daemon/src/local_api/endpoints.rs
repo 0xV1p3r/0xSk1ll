@@ -222,6 +222,8 @@ endpoints! {
     AnswerPeer: POST "/peers/{id}/answer", &'a str, AnswerPeerRequest => PeersView;
     RemovePeer: DELETE "/peers/{id}", &'a str, () => PeersView;
     SetPeerDestinations: PUT "/peers/{id}/destinations", &'a str, super::SetPeerDestinations => PeersView;
+    /// Returns once it listens there or can't, which `listener` says.
+    ListenForPeers: PUT "/peers/listen", (), super::ListenForPeers => PeersView;
     /// Machines on this one's tailnet, as destinations to suggest.
     Tailnet: GET "/tailnet", (), () => TailnetView;
     LetPeerManage: POST "/peers/{id}/manage", &'a str, super::LetPeerManage => PeersView;

@@ -11,9 +11,9 @@ use sk1ll_daemon::local_api::endpoints as ep;
 use sk1ll_daemon::local_api::{
     AddPeerRequest, AnswerPeerRequest, AssignmentOrigin, BackupChange, BackupState, CheckStep, CloneRequest,
     CopyAssignmentRequest, CreateCollection, DivergenceQuery, FoundMachine, HarnessOf, KeyAnswer, LetPeerManage,
-    LinkState, PeerCheck, PeerProblem, PeerRequestView, PeerSync, PeerView, ProbePeerRequest, PullKeepRequest,
-    PullResult, ResolveRequest, SetPeerDestinations, SetUpKeyRequest, Settlement, Source, TailnetState,
-    TrustHostRequest,
+    LinkState, ListenForPeers, PeerCheck, PeerListener, PeerProblem, PeerRequestView, PeerSync, PeerView,
+    ProbePeerRequest, PullKeepRequest, PullResult, ResolveRequest, SetPeerDestinations, SetUpKeyRequest, Settlement,
+    Source, TailnetState, TrustHostRequest,
 };
 use sk1ll_proto::{AssignmentChanges, Expected, ItemRef, MachineStatus, ToggleChange, ToggleKind};
 use sk1ll_testkit::daemon::{DaemonMachine, HARNESS, skill_id};
@@ -1395,6 +1395,290 @@ async fn each_machine_records_its_side_of_a_link() {
             "link_removed @alpha"
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Direct connections
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+}
+
+/// Has `m` take direct connections at `address`, or none; returns what it says of that.
+async fn listen(m: &DaemonMachine, address: Option<&str>) -> Result<Option<PeerListener>, Option<u16>> {
+    let request = ListenForPeers { address: address.map(String::from) };
+    let view = m.client.call::<ep::ListenForPeers>((), &request).await.map_err(|e| e.status)?;
+    Ok(view.listener)
+}
+
+/// Has `m` listen on a port of this host; returns the destination that leads there.
+async fn listens(m: &DaemonMachine) -> (String, String) {
+    let address = format!("127.0.0.1:{}", free_port());
+    let listener = listen(m, Some(&address)).await.unwrap().unwrap();
+    assert_eq!(listener, PeerListener { address: address.clone(), problem: None });
+    (format!("sk1ll://{address}"), address)
+}
+
+/// The key of `m`'s only link, and the identity of `m`.
+fn secrets(m: &DaemonMachine) -> (String, String) {
+    let read = |file: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(m.home.config_dir().join(file)).unwrap()).unwrap()
+    };
+    let text = |value: &serde_json::Value| value.as_str().unwrap().to_string();
+    (text(&read("peers.json")[0]["key"]), text(&read("machine-identity.json")["id"]))
+}
+
+/// A linked Machine is connected to without SSH where it listens, for as
+/// long as it does; SSH takes over when it can't be, and gives way again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_linked_machine_is_reached_without_ssh_while_it_listens() {
+    let (a, mut b) = two().await;
+    assert_eq!(b.client.call::<ep::Peers>((), &()).await.unwrap().listener, None, "nothing listens by itself");
+    let (direct, address) = listens(&b).await;
+    assert!(found(&a, &direct).await.linked);
+    let add = AddPeerRequest { destination: direct.clone(), machine: peer(&a, "beta").await.unwrap().id };
+    a.client.call::<ep::AddPeer>((), &add).await.unwrap();
+    // Preferred without being told to: otherwise SSH would stay in use.
+    over(&a, "beta", &direct).await;
+    eventually(|| async { b.log().contains("connected to alpha").then_some(()) }).await;
+
+    // No SSH any more, and more than a frame or a socket's buffer holds.
+    a.cut("beta");
+    let mut n = 1u64;
+    let mut next = || {
+        n = n.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        format!("{n:016x}\n")
+    };
+    a.write_repo("personal/x/data.txt", &(0..100_000).map(|_| next()).collect::<String>());
+    let commit = a.commit_all().await.sha;
+    applied(&b, &commit).await;
+    b.write_repo("personal/y/SKILL.md", "y from beta\n");
+    let commit = b.commit(&["y"]).await.sha;
+    applied(&a, &commit).await;
+    over(&a, "beta", &direct).await;
+
+    // It listens again after a restart.
+    b.stop();
+    becomes(&a, "beta", LinkState::Offline).await;
+    b.start().await;
+    over(&a, "beta", &direct).await;
+    connected(&a, &b).await;
+
+    // Turned off, connections that are up end too, and SSH is the way in.
+    a.reaches("beta", &b);
+    assert_eq!(listen(&b, None).await, Ok(None));
+    over(&a, "beta", "beta").await;
+    let problem = peer(&a, "beta").await.unwrap().destinations[0].problem.clone().unwrap();
+    assert_eq!((problem.step, problem.lasting), (CheckStep::Reach, false), "{problem:?}");
+    assert!(problem.message.contains("sk1ll peer listen"), "{problem:?}");
+    listen(&b, Some(&address)).await.unwrap();
+    found(&a, &direct).await;
+    over(&a, "beta", &direct).await;
+
+    // An address that isn't this Machine's is said to be a problem, and kept for when it is.
+    let elsewhere = listen(&b, Some("192.0.2.1")).await.unwrap().unwrap();
+    assert_eq!(elsewhere.address, "192.0.2.1:47600");
+    assert!(elsewhere.problem.unwrap().contains("can't listen on"));
+    for bad in ["beta.lan", "127.0.0.1:0", "127.0.0.1:x", ""] {
+        assert_eq!(listen(&b, Some(bad)).await, Err(Some(400)), "{bad}");
+    }
+}
+
+/// Linking takes SSH, and what a direct destination leads to has to know the
+/// link: another Machine doesn't, nor one that ended it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_destination_is_only_for_the_machine_that_is_linked() {
+    let (a, b) = two().await;
+    let (direct, _) = listens(&b).await;
+    let mut c = machine("gamma");
+    c.start().await;
+    let (elsewhere, _) = listens(&c).await;
+    // Neither a Machine with no link nor one with another gets an answer.
+    for (from, to) in [(&c, &direct), (&a, &elsewhere)] {
+        let problem = stopped(from, to).await;
+        assert_eq!((problem.step, problem.lasting), (CheckStep::Login, true), "{problem:?}");
+        assert!(problem.message.contains("Linking takes an SSH destination"), "{problem:?}");
+        assert!(!check(from, to).await.offers_key);
+    }
+    let add = AddPeerRequest { destination: direct.clone(), machine: "beta".into() };
+    assert_eq!(c.client.call::<ep::AddPeer>((), &add).await.unwrap_err().status, Some(503));
+    let bad = ["sk1ll://", "sk1ll://me@beta", "sk1ll://beta:0", "sk1ll://beta:x", "sk1ll://::1", "sk1ll://beta/x"];
+    for bad in bad {
+        assert_eq!(reach(&a, "beta", &[bad]).await.unwrap_err(), Some(400), "{bad}");
+    }
+    let key = SetUpKeyRequest { destination: direct.clone(), answers: Vec::new(), machine: None };
+    assert_eq!(a.client.call::<ep::SetUpKey>((), &key).await.unwrap_err().status, Some(400));
+
+    // One that leads elsewhere by now: SSH is used, and that is said.
+    reach(&a, "beta", &[&elsewhere, "beta"]).await.unwrap();
+    over(&a, "beta", "beta").await;
+    let problem = eventually(|| async { peer(&a, "beta").await?.destinations[0].problem.clone() }).await;
+    assert!(problem.step == CheckStep::Login && problem.message.contains("doesn't know this link"), "{problem:?}");
+
+    // Ended there: that can't be told directly, but is over SSH.
+    reach(&a, "beta", &[&direct]).await.unwrap();
+    over(&a, "beta", &direct).await;
+    b.client.call::<ep::RemovePeer>("alpha", &()).await.unwrap();
+    let out = eventually(|| async { peer(&a, "beta").await?.problem }).await;
+    assert_eq!(out.step, CheckStep::Login, "{out:?}");
+    assert_eq!(peer(&a, "beta").await.unwrap().link, LinkState::Offline);
+    reach(&a, "beta", &[&direct, "beta"]).await.unwrap();
+    becomes(&a, "beta", LinkState::Removed).await;
+
+    // Asked anew, over SSH only until its user agreed; then directly.
+    assert_eq!(reach(&a, "beta", &[&direct]).await.unwrap_err(), Some(400));
+    let code = ask(&a, "beta").await;
+    assert_eq!(peer(&a, "beta").await.unwrap().destinations[0].destination, direct);
+    answer(&b, &asked(&b, &code).await, true).await.unwrap();
+    over(&a, "beta", &direct).await;
+}
+
+/// The other end of a direct connection, as the protocol describes it.
+struct RawDirect {
+    tcp: tokio::net::TcpStream,
+    noise: snow::StatelessTransportState,
+    sent: u64,
+    heard: u64,
+}
+
+impl RawDirect {
+    async fn to(address: &str, link_key: &str) -> Self {
+        use sha2::Digest;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let key: [u8; 32] = sha2::Sha256::digest(format!("sk1ll direct\0{link_key}")).into();
+        let builder = snow::Builder::new("Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s".parse().unwrap());
+        let builder = builder.prologue(b"sk1ll direct 1").unwrap().psk(0, &key).unwrap();
+        let mut noise = builder.build_initiator().unwrap();
+        let mut tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+        let mut message = [0; 48];
+        assert_eq!(noise.write_message(&[], &mut message).unwrap(), 48);
+        tcp.write_all(&message).await.unwrap();
+        tcp.read_exact(&mut message).await.unwrap();
+        noise.read_message(&message, &mut [0; 48]).unwrap();
+        Self { tcp, noise: noise.into_stateless_transport_mode().unwrap(), sent: 0, heard: 0 }
+    }
+
+    async fn say(&mut self, message: &serde_json::Value) {
+        use tokio::io::AsyncWriteExt;
+        let text = format!("{message}\n");
+        let mut sealed = vec![0; text.len() + 16];
+        self.noise.write_message(self.sent, text.as_bytes(), &mut sealed).unwrap();
+        self.sent += 1;
+        self.tcp.write_all(&u16::try_from(sealed.len()).unwrap().to_be_bytes()).await.unwrap();
+        self.tcp.write_all(&sealed).await.unwrap();
+    }
+
+    /// The next message, which has to fit a frame.
+    async fn hear(&mut self) -> serde_json::Value {
+        use tokio::io::AsyncReadExt;
+        let mut sealed = vec![0; self.tcp.read_u16().await.unwrap().into()];
+        self.tcp.read_exact(&mut sealed).await.unwrap();
+        let mut text = vec![0; sealed.len()];
+        let size = self.noise.read_message(self.heard, &sealed, &mut text).unwrap();
+        self.heard += 1;
+        serde_json::from_slice(&text[..size]).unwrap()
+    }
+}
+
+/// What the network sees and can do: nothing in the clear, no answer without
+/// a link's key, no second use of a recording, no change of what is sent. And
+/// a linked Machine gets in as itself only.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_direct_connection_gives_nothing_to_anyone_but_its_link() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (a, mut b) = two().await;
+    let (_, address) = listens(&a).await;
+    let all = async |mut tcp: tokio::net::TcpStream| {
+        let mut heard = Vec::new();
+        let read = tokio::time::timeout(Duration::from_secs(20), tcp.read_to_end(&mut heard));
+        let _ = read.await.expect("hung up");
+        heard
+    };
+    for said in [vec![0u8; 48], b"GET / HTTP/1.1\r\nHost: alpha\r\nUser-Agent: somebody\r\n\r\n".to_vec()] {
+        let mut tcp = tokio::net::TcpStream::connect(&address).await.unwrap();
+        tcp.write_all(&said).await.unwrap();
+        assert_eq!(all(tcp).await, b"");
+    }
+
+    // A tap between the two, which notes what beta sends and can spoil it.
+    let tap = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let tapped = format!("sk1ll://{}", tap.local_addr().unwrap());
+    let taken = std::sync::Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+    let spoil = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (notes, spoils, to) = (taken.clone(), spoil.clone(), address.clone());
+    tokio::spawn(async move {
+        loop {
+            let (from, _) = tap.accept().await.unwrap();
+            let Ok(there) = tokio::net::TcpStream::connect(&to).await else { continue };
+            let ((mut from_b, mut to_b), (mut from_a, mut to_a)) = (from.into_split(), there.into_split());
+            tokio::spawn(async move { tokio::io::copy(&mut from_a, &mut to_b).await });
+            let (notes, spoils) = (notes.clone(), spoils.clone());
+            let nth = {
+                let mut notes = notes.lock().unwrap();
+                notes.push(Vec::new());
+                notes.len() - 1
+            };
+            tokio::spawn(async move {
+                let mut buffer = [0; 4096];
+                while let Ok(size @ 1..) = from_b.read(&mut buffer).await {
+                    notes.lock().unwrap()[nth].extend_from_slice(&buffer[..size]);
+                    if spoils.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        buffer[size - 1] ^= 1;
+                    }
+                    if to_a.write_all(&buffer[..size]).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    a.cut("beta");
+    reach(&b, "alpha", &[&tapped]).await.unwrap();
+    over(&b, "alpha", &tapped).await;
+    b.write_repo("personal/y/SKILL.md", "y from beta\n");
+    let commit = b.commit(&["y"]).await.sha;
+    applied(&a, &commit).await;
+    let recorded = taken.lock().unwrap().last().unwrap().clone();
+    let (key, b_id) = secrets(&b);
+    for secret in ["sk1ll", "beta", "alpha", &key, &b_id, &commit] {
+        assert!(!recorded.windows(secret.len()).any(|part| part == secret.as_bytes()), "{secret} in the clear");
+    }
+    // One changed bit ends the connection; the next one is fine.
+    let before = taken.lock().unwrap().len();
+    spoil.store(true, std::sync::atomic::Ordering::SeqCst);
+    b.write_repo("personal/y/SKILL.md", "y again\n");
+    let commit = b.commit(&["y"]).await.sha;
+    applied(&a, &commit).await;
+    assert!(taken.lock().unwrap().len() > before, "it connected anew");
+
+    // The recording gets the answer to its first message, and no more.
+    b.stop();
+    becomes(&a, "beta", LinkState::Offline).await;
+    let mut tcp = tokio::net::TcpStream::connect(&address).await.unwrap();
+    let _ = tcp.write_all(&recorded).await;
+    assert!(all(tcp).await.len() <= 48);
+    assert_eq!(peer(&a, "beta").await.unwrap().link, LinkState::Offline);
+
+    // With the link's key, but as somebody else, or to be linked as one.
+    let stranger = "00112233445566778899aabbccddeeff";
+    for purpose in ["connect", "pair"] {
+        let mut raw = RawDirect::to(&address, &key).await;
+        raw.say(&hello(stranger, "x", purpose)).await;
+        assert_eq!(raw.hear().await["verdict"]["reason"], "not_linked", "{purpose}");
+    }
+    // As itself, but with a key for a new link.
+    let mut raw = RawDirect::to(&address, &key).await;
+    raw.say(&hello(&b_id, "beta", "pair")).await;
+    assert_eq!(raw.hear().await["verdict"]["verdict"], "prove");
+    raw.say(&serde_json::json!({ "key": "another" })).await;
+    assert_eq!(raw.hear().await["verdict"]["reason"], "not_linked");
+    assert_eq!(a.client.call::<ep::Peers>((), &()).await.unwrap().requests, []);
+    // As what it is, it is let in.
+    let mut raw = RawDirect::to(&address, &key).await;
+    raw.say(&hello(&b_id, "beta", "connect")).await;
+    assert_eq!(raw.hear().await["verdict"]["verdict"], "prove");
+    raw.say(&serde_json::json!({ "key": key })).await;
+    assert_eq!(raw.hear().await["verdict"]["verdict"], "connected");
 }
 
 // ---------------------------------------------------------------------------

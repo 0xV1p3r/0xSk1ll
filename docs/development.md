@@ -23,7 +23,7 @@ The local API is declared once, in `sk1ll_daemon::local_api`: its wire types, an
 
 `recovery` owns the recovery area. Sync and pull set content aside through one guard, whose policy (a routine copy, sk1ll's own content, a pull's copy, unique content, an overwritten edit) is chosen when it begins. Everything else goes through `recovery`: `entries` lists each entry already classified (what set it aside, what it is to the user, where Adopt puts it), then `diff`, `adopt`, `discard` and `prune`; `groups`, `restore`, `discard_reviewed` and `export` act on several at once. What sets content aside begins an `Operation` first, so its entries form one group ([ADR 0016](adr/0016-recovery-operations.md)). `prune` takes the time, so tests step past the grace period without waiting; whoever runs it carries on if it fails.
 
-`peers` has seven parts besides the links' states (`Stage`): `link` dials a link's destinations with SSH, pairs and says why a connection failed (`PeerProblem`), `ssh` runs the user's SSH client and passes its questions on, `hostkey` has it trust a new host by the fingerprint the user saw, `key` installs the key dedicated to links, `tailnet` asks the local Tailscale client for destinations to suggest, `protocol` defines the messages (JSON lines over any byte stream), and `session` keeps a connected pair up to date. What to do with a commit another history has is decided in core from ancestry (`Repo::relation`), and every such commit is applied through the one `Repo::apply_incoming`, whether it came from a linked Machine, the backup or a merge.
+`peers` has eight parts besides the links' states (`Stage`): `link` dials a link's destinations with SSH, pairs and says why a connection failed (`PeerProblem`), `direct` listens and dials without SSH once two Machines are linked ([ADR 0021](adr/0021-linked-machines-may-connect-directly.md)), `ssh` runs the user's SSH client and passes its questions on, `hostkey` has it trust a new host by the fingerprint the user saw, `key` installs the key dedicated to links, `tailnet` asks the local Tailscale client for destinations to suggest, `protocol` defines the messages (JSON lines over any byte stream), and `session` keeps a connected pair up to date. What to do with a commit another history has is decided in core from ancestry (`Repo::relation`), and every such commit is applied through the one `Repo::apply_incoming`, whether it came from a linked Machine, the backup or a merge.
 
 ## Two isolated dev Machines
 
@@ -113,6 +113,7 @@ No test uses a real tailnet. Before a release that changes how Machines connect,
 3. Suspend one for some minutes, or run `tailscale down` and `tailscale up`. The link comes back within about three minutes.
 4. With a `check` rule instead, `sk1ll peer check` names the policy as the reason.
 5. Add the other Machine's LAN address and prefer it. Leave that network: the link moves to the tailnet. Come back: `sk1ll peer check` moves it to the LAN address.
+6. `sk1ll peer listen <tailscale address>` on one, `sk1ll peer add sk1ll://<address>` on the other. `loginctl list-sessions` on the first lists no session for the link. Restart it: it listens again once Tailscale is up.
 
 ## Docs
 

@@ -35,6 +35,9 @@ hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 libc = "0.2"
 notify = "9"
+sha2.workspace = true
+# Noise, for direct connections between Machines: only the suite `peers::direct` names.
+snow = { version = "0.10", default-features = false, features = ["std", "use-blake2", "use-chacha20poly1305", "use-curve25519", "use-getrandom"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "sync", "time", "signal", "fs", "io-util", "io-std", "process"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"

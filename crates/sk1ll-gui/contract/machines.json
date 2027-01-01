@@ -1128,6 +1128,10 @@
     }
   },
   "peers_view": {
+    "listener": {
+      "address": "100.64.0.4:47600",
+      "problem": "can't listen on 100.64.0.4:47600"
+    },
     "machine": {
       "id": "m-workstation",
       "name": "workstation"

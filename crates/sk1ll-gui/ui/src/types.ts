@@ -67,7 +67,9 @@ export interface PeerView extends MachineName {
 }
 // `id` names this very request: an answer to it answers no other.
 export interface PeerRequest { id: string; machine: MachineName; code: string; at: number; brings_repo: boolean }
-export interface PeersView { machine: MachineName; peers: PeerView[]; requests: PeerRequest[] }
+// Where linked Machines may connect without SSH, and why none can right now.
+export interface PeerListener { address: string; problem?: string }
+export interface PeersView { machine: MachineName; listener?: PeerListener; peers: PeerView[]; requests: PeerRequest[] }
 // The key of a host SSH has never seen. `known_as`: other hosts it already trusts with this very key.
 export interface HostKey { host: string; kind: string; fingerprint: string; known_as: string[] }
 // `machine`: the identity of the linked Machine meant, so that another one that answers is a problem.

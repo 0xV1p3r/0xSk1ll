@@ -109,10 +109,12 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
   const noRoute = (host: string): T.PeerProblem => ({ step: 'reach', message: `ssh: connect to host ${host} port 22: No route to host`, lasting: false });
   const tailscaleCheck: T.PeerProblem = { step: 'login', lasting: true, message: `Tailscale SSH wants its user to sign in again, which a daemon can't do. Use the action "accept" for this Machine in the tailnet's SSH policy instead of "check"` };
   const elsewhere: T.PeerProblem = { step: 'machine', lasting: true, message: 'another Machine answers at dev@homelab.lan: printer (peer-printer), not homelab (peer-homelab). If that is intended, take this destination from the link and add that Machine' };
-  const peers: T.PeersView = { machine: { id: 'peer-workstation', name: 'workstation' },
+  const listens = scenario === 'unlinked';
+  const peers: T.PeersView = { machine: { id: 'peer-workstation', name: 'workstation' }, ...listens && { listener: { address: '100.64.0.4:47600' } },
     requests: scenario === 'request' ? [{ id: 'request-tablet', machine: { id: 'peer-tablet', name: 'tablet' }, code: '482 913', at: now - 20, brings_repo: false }] : [],
     peers: alone ? [] : [
-      peerView('laptop', { may_manage: true, destinations: [
+      peerView('laptop', { may_manage: true, destinations: listens ? [
+        { destination: 'sk1ll://100.64.0.2:47600', in_use: true, own_key: false }, { destination: 'dev@laptop.tail1234.ts.net', in_use: false, own_key: false }] : [
         { destination: 'dev@laptop.lan', in_use: false, own_key: false, problem: noRoute('laptop.lan') }, { destination: 'dev@laptop.tail1234.ts.net', in_use: true, own_key: false }], sync: diverged ? 'diverged' : 'behind',
         report: report({ baseline: '1b2c3d4e5f60', harnesses: reported('claude') }) }),
       peerView('build-box', { destinations: [], manageable: false, last_contact: now - 12,
@@ -561,7 +563,7 @@ export function installMock(scenario: string, options: MockOptions = {}): MockDa
       case 'add_peer': {
         const { destination, machine } = a.request as T.AddPeerRequest;
         const linked = peers.peers.find(peer => peer.id === machine);
-        if (linked && found.linked) { linked.destinations.push({ destination, in_use: false, own_key: false }); return delay(peers); }
+        if (linked && found.linked) { linked.destinations[destination.startsWith('sk1ll://') ? 'unshift' : 'push']({ destination, in_use: false, own_key: false }); return delay(peers); }
         peers.peers = peers.peers.filter(peer => peer.id !== machine);
         peers.peers.push({ id: machine, name: found.machine.name, destinations: [{ destination, in_use: false, own_key: false }], link: 'waiting', code: '482 913', may_manage: false, manageable: false, sync: 'unknown' });
         return delay(peers);

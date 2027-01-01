@@ -65,6 +65,7 @@ pub(crate) fn router(d: Arc<Daemon>) -> Router {
         .at(ep::AnswerPeer, answer_peer)
         .at(ep::RemovePeer, remove_peer)
         .at(ep::SetPeerDestinations, set_peer_destinations)
+        .at(ep::ListenForPeers, listen_for_peers)
         .at(ep::Tailnet, tailnet)
         .at(ep::LetPeerManage, let_peer_manage)
         .at(ep::SetPeerAssignment, set_peer_assignment)
@@ -351,6 +352,10 @@ async fn set_peer_destinations(
     Json(req): Json<crate::local_api::SetPeerDestinations>,
 ) -> Result<Json<PeersView>> {
     Ok(Json(d.set_peer_destinations(&id, req.destinations).await?))
+}
+
+async fn listen_for_peers(State(d): St, Json(req): Json<crate::local_api::ListenForPeers>) -> Result<Json<PeersView>> {
+    Ok(Json(d.listen_for_peers(req.address.as_deref()).await?))
 }
 
 async fn tailnet(State(d): St) -> Json<crate::local_api::TailnetView> {

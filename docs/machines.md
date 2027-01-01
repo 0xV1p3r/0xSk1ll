@@ -6,7 +6,7 @@ One Machine is enough. It has the skills repo, its Assignment and its Harnesses,
 |---|---|
 | Local only | Commits are history on this Machine. Nothing leaves it. |
 | Backup only | Commits also go to a Git remote you choose. A fresh clone brings them back. |
-| Linked Machines only | Machines send each other commits over SSH. No service runs anywhere else, and none has to be up. |
+| Linked Machines only | Machines send each other commits directly, over SSH or [a port you open](#connect-without-ssh). No service runs anywhere else, and none has to be up. |
 | Both | Linked Machines keep in step with each other, and one or more of them back up. An unreachable backup doesn't hold up the links. |
 
 There is no server to run. [ADR 0011](adr/0011-machines-are-autonomous-peers.md) says why.
@@ -113,6 +113,29 @@ If you use Tailscale SSH, allow the login with an `accept` rule:
 With the action `check`, Tailscale asks you to sign in again in a browser, every 12 hours by default. A daemon can't do that, so the link goes down each time. `sk1ll peer check` says when this is the reason.
 
 In both cases the policy must let the connecting Machine reach port 22 of the other. The reverse direction isn't needed. Turning Tailscale SSH on or off can change the host key SSH sees at that address.
+
+### Connect without SSH
+
+A link over SSH is a login that stays open. The Machine connected to lists it as a remote session, and desktops such as GNOME warn about it before a restart. Once two Machines are linked, the daemon can take the connection itself, so nobody is logged in. On laptop, give it an IP address of laptop's own, such as its Tailscale address:
+
+```sh
+sk1ll peer listen 100.64.0.2
+```
+
+Then on desktop, use the destination that it prints:
+
+```sh
+sk1ll peer add sk1ll://100.64.0.2:47600
+```
+
+That destination is tried first. Keep an SSH destination after it, and the link still works when the port can't be reached. While it uses SSH, the session and the warning are back. About every 10 minutes, or after `sk1ll peer check laptop`, desktop tries the preferred one again.
+
+- **Linking still takes SSH.** Only a Machine that is linked gets an answer on the port. Everything is encrypted with a key made for the link ([ADR 0021](adr/0021-linked-machines-may-connect-directly.md)).
+- **The port is 47600** unless you add another one: `sk1ll peer listen 100.64.0.2:5000`. A firewall on laptop, and your tailnet's access rules, have to let desktop reach it. With ufw: `sudo ufw allow in on tailscale0 to any port 47600 proto tcp`.
+- **Choose the narrowest address.** On a Tailscale address, only your tailnet can reach the port. `0.0.0.0` listens on every network laptop joins.
+- If the address isn't there yet, as before Tailscale is up, the daemon keeps trying. `sk1ll peer listen` shows where it listens, or why it can't.
+- `sk1ll peer listen --off` stops it, and ends the connections that came in there.
+- If you end the link on laptop and desktop has no SSH destination, desktop can't be told so. It says that laptop doesn't know the link.
 
 ### A dedicated key
 

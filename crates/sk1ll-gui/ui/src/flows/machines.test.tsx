@@ -175,6 +175,28 @@ it('shows which destination is in use, and changes their order or takes one away
     { id: 'peer-laptop', destinations: ['dev@laptop.tail1234.ts.net', 'dev@laptop.lan'] }, { id: 'peer-laptop', destinations: ['dev@laptop.tail1234.ts.net'] }]);
 });
 
+it('reaches a linked Machine without SSH where it listens, and says where this one does', async () => {
+  const { daemon, user } = launch('unlinked', { hash: '#/machines' });
+  expect(await screen.findByText('sk1ll://100.64.0.4:47600')).toBeTruthy();
+  await user.click(await screen.findByRole('button', { name: 'Details of laptop' }));
+  const [direct, ssh] = within(machine('laptop').getByRole('list', { name: 'Destinations of laptop' })).getAllByRole('listitem');
+  expect(within(direct).getByText('Without SSH')).toBeTruthy();
+  // A key is for SSH.
+  expect(within(direct).queryByRole('button', { name: /dedicated key/ })).toBeNull();
+  expect(within(ssh).getByRole('button', { name: /dedicated key/ })).toBeTruthy();
+
+  await user.click(screen.getByRole('button', { name: 'Connect a Machine' }));
+  const connect = await dialog('Connect a Machine');
+  daemon.override('probe_peer', () => Promise.resolve({ problem: { step: 'login', message: "no Machine linked with this one answers there", lasting: true }, offers_key: false }));
+  await user.type(connect.getByLabelText('SSH destination'), 'sk1ll://100.64.0.9');
+  await user.click(connect.getByRole('button', { name: 'Find Machine' }));
+  expect(within(await connect.findByRole('list', { name: 'Connection steps' })).getAllByRole('listitem').map(step => step.textContent!.split(': ')[1]))
+    .toEqual(['passed', 'failed', 'not checked', 'not checked', 'not checked']);
+  daemon.peers.listener!.problem = "can't listen on 100.64.0.4:47600";
+  await notify('peers');
+  expect(await screen.findByText(/over SSH only: can't listen on/)).toBeTruthy();
+});
+
 it('refuses an answer to a request that was replaced meanwhile, and shows the new code', async () => {
   const { daemon, user } = launch('request', { hash: '#/machines' });
   expect(await screen.findByText('482 913')).toBeTruthy();
