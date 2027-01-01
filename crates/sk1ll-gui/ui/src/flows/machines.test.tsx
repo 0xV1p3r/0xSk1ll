@@ -55,6 +55,32 @@ it('links a Machine over SSH: who answers, the code to compare, then connected',
   expect(await connect.findByText('Linked to desktop')).toBeTruthy();
 });
 
+it('says which request failed after its dialog was closed, and nothing of a search nobody waits for', async () => {
+  const { daemon, user } = launch('alone', { hash: '#/machines' });
+  const fail: (() => void)[] = [];
+  const held = (message: string) => () => new Promise((_, reject) => { fail.push(() => reject({ message })); });
+  const find = async () => {
+    await user.click(await screen.findByRole('button', { name: 'Connect a Machine' }));
+    const connect = await dialog('Connect a Machine');
+    await user.type(connect.getByLabelText('SSH destination'), 'dev@desktop');
+    await user.click(connect.getByRole('button', { name: 'Find Machine' }));
+    return connect;
+  };
+  daemon.override('probe_peer', held('nobody there'));
+  await find();
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Connect a Machine' })).toBeNull());
+  daemon.restore('probe_peer');
+  daemon.override('add_peer', held('connection reset'));
+  const connect = await find();
+  await user.click(await connect.findByRole('button', { name: 'Ask desktop to link' }));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Connect a Machine' })).toBeNull());
+  await act(async () => fail.forEach(run => run()));
+  expect(await screen.findByText('Not linked to desktop')).toBeTruthy();
+  expect(screen.queryByText('nobody there')).toBeNull();
+});
+
 it('offers the Machines on the tailnet, and gives a linked one another destination', async () => {
   const { daemon, user } = launch('linked', { hash: '#/machines' });
   await user.click(await screen.findByRole('button', { name: 'Connect a Machine' }));

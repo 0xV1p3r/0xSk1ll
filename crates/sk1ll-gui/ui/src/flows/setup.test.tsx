@@ -1,6 +1,6 @@
 // Getting a Machine going: the first-run wizard, a repo from another Machine or a Git remote, and reaching a Daemon that isn't running.
-import { expect, it } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { expect, it, vi } from 'vitest';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import type { UserEvent } from '@testing-library/user-event';
 import { checked, dialog, heading, isDisabled, launch, nav, notify } from './harness';
 import type { MockDaemon } from '../dev/mock';
@@ -199,11 +199,18 @@ it('gets its repo from another Machine, once both agreed', async () => {
 const service = (overrides: Partial<ServiceInfo>): ServiceInfo => ({ default_socket: true, binary: '/home/dev/.cargo/bin/sk1ll', manager: 'systemd', available: true, active: false, restartable: false, unit: null, ...overrides });
 const mismatch = { message: 'local API mismatch', status: 426, unreachable: false };
 it.each<{ name: string; mismatch?: boolean; info: ServiceInfo | 'fails'; check: (user: UserEvent, daemon: MockDaemon) => Promise<void> }>([
-  { name: 'starts a stopped Daemon as its systemd user service', info: service({}), check: async (user, daemon) => {
+  { name: 'starts a stopped Daemon as its systemd user service', info: service({}), check: async (_, daemon) => {
     expect(screen.getByText(/Installs the sk1ll-daemon user service/)).toBeTruthy();
-    await user.click(screen.getByRole('button', { name: 'Start the Daemon' }));
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    fireEvent.click(screen.getByRole('button', { name: 'Start the Daemon' }));
     expect(await screen.findByRole('button', { name: 'Daemon started' })).toBeTruthy();
     expect(daemon.sent('start_daemon')).toHaveLength(1);
+    // One that never answers can be started again.
+    await act(() => vi.advanceTimersByTimeAsync(15000));
+    expect(screen.getByText('The Daemon has not answered yet')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Start again' }));
+    await act(() => vi.advanceTimersByTimeAsync(50));
+    expect(daemon.sent('start_daemon')).toHaveLength(2);
   } },
   { name: 'explains a missing sk1ll command instead of offering to start it', info: service({ binary: null }), check: async () => {
     expect(screen.getByText('The sk1ll command is not installed')).toBeTruthy();

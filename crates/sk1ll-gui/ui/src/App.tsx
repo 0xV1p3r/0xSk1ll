@@ -26,7 +26,7 @@ import { Imports } from './Imports';
 import { Skills, newLibrarySession, type SkillsHandoff } from './Skills';
 import { RepoDiagnostics } from './Diagnostics';
 import { canLeaveFile, type FileEditState } from './SkillFile';
-import { dialogBusy, useResource } from './hooks';
+import { asRead, dialogBusy, readsSettled, useResource } from './hooks';
 import { allTopics, eventTopics, type Topic } from './invalidation';
 import { plural, pullToast, pushToast } from './model';
 import { SyncDialog } from './SyncDialogs';
@@ -38,7 +38,7 @@ import { checkAtStartup, checkForUpdate } from './updateStore';
 import { forApp } from './wording';
 import { version as appVersion } from '../package.json';
 import { ConnectionLayer, ConnectionPage, GettingStarted, HarnessReview, SetupWizard, Wordmark, showGettingStarted } from './Setup';
-import { ErrorNotice, Loading, Pending } from './shared';
+import { ErrorNotice, Loading } from './shared';
 import { savingAssignments } from './assignments';
 import { guardWindowClose } from './windowClose';
 import { canLeaveTyped, openDialogs, openWork, trackTyping } from './typed';
@@ -171,6 +171,13 @@ export function App() {
   // Only the palette lists them outside their screen.
   const palette = useResource(api.collections, revision, undefined, ready && paletteOpen);
   const [refreshPending, setRefreshPending] = useState(false);
+  // Until what the screen shows is read again, and long enough to be seen.
+  const refreshAll = async () => {
+    setRefreshPending(true); invalidate(allTopics, true);
+    await new Promise(resolve => setTimeout(resolve, 400));
+    await readsSettled();
+    setRefreshPending(false);
+  };
   const runningActions = useRef(new Set<string>());
   // One toast per action: pending, then its result.
   const runAction = async (id: string, pending: string, failure: string, action: () => Promise<Pick<ToastOptions, 'title' | 'description' | 'tone'>>) => {
@@ -325,7 +332,7 @@ export function App() {
       busy = true;
       queued = false;
       try {
-        const next = await api.status();
+        const next = await asRead(api.status());
         if (current !== generation) return;
         // An unchanged status keeps its object, so an idle poll re-renders nothing.
         setStatus(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
@@ -344,7 +351,6 @@ export function App() {
       } finally {
         if (current === generation) {
           busy = false;
-          setRefreshPending(false);
           if (queued) void refresh();
           else timer = setTimeout(refresh, 5000);
         }
@@ -390,7 +396,7 @@ export function App() {
         </span>
         <Tooltip><TooltipTrigger render={<Button variant="outline" className="max-lg:w-8 max-lg:px-0" disabled={!canSync} onClick={() => setSyncOpen(true)} />}>
           <FolderSync /><span className="max-lg:sr-only">Update Harnesses</span></TooltipTrigger><TooltipContent>Write your Skills and Rules into this Machine's Harnesses now</TooltipContent></Tooltip>
-        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (refreshPending) return; setRefreshPending(true); invalidate(allTopics, true); }} />}>
+        <Tooltip><TooltipTrigger render={<Button variant="ghost" size="icon" aria-label="Refresh" aria-busy={refreshPending} aria-disabled={refreshPending} onClick={() => { if (!refreshPending) void refreshAll(); }} />}>
           <RefreshCw className={cn(refreshPending && 'animate-spin')} /></TooltipTrigger><TooltipContent>Refresh</TooltipContent></Tooltip>
         <ThemeSelector />
       </header>
@@ -424,11 +430,10 @@ export function App() {
         {screen === 'Library' && <GettingStarted key={checklist} reopened={checklistReopened} onDismiss={closeChecklist} onShown={setChecklistShown} status={status} entries={skills.data} linked={linked.length > 0} connect={connectMachine} setUpBackup={() => inSettings('backup-url')}
           addImport={addImport} newSkill={() => setSkillsHandoff({ create: 'skill' })}
           newRule={() => setSkillsHandoff({ create: 'rule' })} showUnmanaged={() => setSkillsHandoff({ filter: 'unmanaged' })} reviewDraft={reviewDraft} />}
-        {screen === 'Library' && <><ErrorNotice error={skills.error} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? skills.loading && !skills.error ? <Loading />
-          : <Button variant="outline" size="sm" className="self-start" aria-disabled={skills.loading} onClick={() => { if (!skills.loading) void refreshSkills(); }}><Pending pending={skills.loading}>Retry</Pending></Button>
+        {screen === 'Library' && <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.data && skills.error && <RepoDiagnostics revision={revision} />}{!skills.data ? !skills.error && <Loading />
           : <Skills checklist={checklistShown} disconnected={disconnected} fileEditState={fileEditState} session={librarySession} handoff={skillsHandoff} status={status} peers={peers} entries={skills.data} revision={revision} marksRevision={revisions.library} changed={changed} reviewDraft={reviewDraft} assignment={(item, harness) => { if (navigate('Assignment')) setMatrixTarget({ item, harness }); }} addImport={addImport} />}</>}
         {screen === 'Collections' && (skills.data ? <Collections target={collectionTarget} revision={revision + revisions.machines} status={status} entries={skills.data} changed={changed} reviewDraft={reviewDraft} />
-          : <><ErrorNotice error={skills.error} />{!skills.error && <Loading />}</>)}
+          : <><ErrorNotice title="Could not read the Library" error={skills.error} read={skills} />{!skills.error && <Loading />}</>)}
         {screen === 'Assignment' && <Matrix session={matrixSession} entries={skills.data} revision={revision + revisions.machines} status={status} target={matrixTarget} openHistory={openHistory} />}
         {screen === 'Machines' && <Machines peers={peers} status={status} changed={changed} target={machineTarget} connect={connect} />}
         {screen === 'Draft' && <Draft resolve={review} peers={peers.data} revision={revision} status={status} changed={changed} target={draftTarget} session={draftSession} />}

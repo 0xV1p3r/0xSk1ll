@@ -1,7 +1,8 @@
 // Grouping items into collections, and turning those on and off in Harnesses here and on linked Machines.
 import { expect, it } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
-import { dialog, heading, isDisabled, launch, main, nav, toastButton } from './harness';
+import { api } from '../api';
+import { dialog, heading, isDisabled, launch, main, nav, notify, toastButton } from './harness';
 
 async function open(name: string, ...args: Parameters<typeof launch>) {
   const app = launch(args[0] ?? 'collections', { hash: '#/collections', ...args[1] });
@@ -199,4 +200,23 @@ it('keeps a form that was typed in open after a click beside it', async () => {
   await dialog('New collection');
   await beside();
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
+it('keeps what was typed while another form shows, and after the collection was deleted elsewhere', async () => {
+  const { user, detail } = await open('Release work');
+  await user.click(detail.getByRole('button', { name: 'Edit…' }));
+  await user.type(detail.getByLabelText('Description (optional)'), ' and more');
+  const typed = (detail.getByLabelText('Description (optional)') as HTMLInputElement).value;
+  await user.click(detail.getByRole('button', { name: 'Add members' }));
+  expect(detail.queryByLabelText('Description (optional)')).toBeNull();
+  await user.click(detail.getByRole('button', { name: 'Edit…' }));
+  expect((detail.getByLabelText('Description (optional)') as HTMLInputElement).value).toBe(typed);
+
+  await api.deleteCollection('id-col-release');
+  await notify('draft');
+  expect(await detail.findByText('This collection was deleted')).toBeTruthy();
+  expect((detail.getByLabelText('Description (optional)') as HTMLInputElement).value).toBe(typed);
+  expect(detail.queryByRole('button', { name: 'Save' })).toBeNull();
+  await user.click(detail.getAllByRole('button', { name: 'Close' })[0]);
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Release work' })).toBeNull());
 });

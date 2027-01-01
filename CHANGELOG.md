@@ -79,6 +79,8 @@ break compatibility.
 - Arrow keys move between the cells of the Assignment matrix. Assignment and
   Activity keep their search, filters and position while you visit other screens.
 - **Review in Draft** for one item offers **Commit only this**.
+- Every failed read in the app has **Retry**. "Daemon started" turns into **Start
+  again** when the daemon doesn't answer.
 
 ### Fixed
 
@@ -92,6 +94,12 @@ break compatibility.
 - Library rows stay where they are while you search and while the pins load. A
   double-click on a star or pin counts once.
 - **Open Assignment** goes to the item's row when it is off everywhere.
+- A failed Harness update shows in its dialog, and the notification of a failed
+  toggle goes away once it succeeds. Notifications no longer push **Undo** out of
+  view or move it.
+- A toggle no longer dims the rest of the Assignment matrix, and its default
+  switches move at once. Activity no longer fades every 15 seconds.
+- A collection deleted elsewhere while you edit it keeps what you typed on screen.
 
 ## [1.0.0] - 2026-12-28
 

@@ -290,12 +290,18 @@ it('reads status once on startup and once per Refresh, even if clicked again whi
   const startup = daemon.sent('status').length;
   let respond!: () => void;
   daemon.override('status', () => new Promise(resolve => { respond = () => resolve(daemon.status); }));
+  let list!: () => void;
+  daemon.override('skills', () => new Promise(resolve => { list = () => resolve(daemon.content); }));
   const refresh = screen.getByRole('button', { name: 'Refresh' });
   await user.click(refresh);
   await user.click(refresh);
   expect(refresh.getAttribute('aria-busy')).toBe('true');
   expect(document.activeElement).toBe(refresh);
   await act(async () => respond());
+  // Not before the screen shows what was read.
+  await new Promise(resolve => setTimeout(resolve, 450));
+  expect(refresh.getAttribute('aria-busy')).toBe('true');
+  await act(async () => list());
   await waitFor(() => expect(refresh.getAttribute('aria-busy')).toBe('false'));
   expect([startup, daemon.sent('status').length - startup]).toEqual([1, 1]);
 });

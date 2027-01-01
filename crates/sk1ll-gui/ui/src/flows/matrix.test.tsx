@@ -1,6 +1,7 @@
 // Choosing what each Machine's Harnesses get in the Assignment matrix.
 import { expect, it } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { api } from '../api';
 import { savingAssignments } from '../assignments';
 import { checked, dialog, heading, isDisabled, launch, nav, notify, toastButton } from './harness';
 
@@ -242,6 +243,18 @@ it('queues fast toggles on one Machine, and rolls back a refused one with those 
   expect(checked(cell('skill:code-review', 'workstation / claude', 'set here'))).toBe(false);
   expect(checked(cell('rule:security', 'workstation / claude', 'uses default'))).toBe(false);
   expect(daemon.sent('set_assignment')).toHaveLength(3);
+
+  // One toast per Machine tells of every failure, and goes once what failed went through after all.
+  toggle('rule:security', 'workstation / claude', 'uses default');
+  expect(await screen.findByText('Disk full. 1 earlier change there failed too.')).toBeTruthy();
+  expect(screen.queryByText("Couldn't turn on code-review in workstation / claude")).toBeNull();
+  daemon.restore('set_assignment');
+  await waitFor(() => expect(checked(cell('rule:security', 'workstation / claude', 'uses default'))).toBe(false));
+  toggle('rule:security', 'workstation / claude', 'uses default');
+  await waitFor(() => expect(daemon.sent('set_assignment')).toHaveLength(5));
+  expect(screen.getByText("Couldn't turn on security in workstation / claude")).toBeTruthy();
+  toggle('skill:code-review', 'workstation / claude', 'set here');
+  await waitFor(() => expect(screen.queryByText("Couldn't turn on security in workstation / claude")).toBeNull());
 });
 
 it('undoes a bulk change from another screen, unless the Assignment really changed', async () => {
@@ -315,7 +328,15 @@ it('says so when a refused Undo rolls back a toggle made meanwhile', async () =>
 it('says which items a changed default pinned, and Undo restores the default and unpins them', async () => {
   const { daemon, user } = launch('linked', { hash: '#/assignment' });
   const before = structuredClone(daemon.assignments.here.harnesses.claude);
-  await user.click(await screen.findByRole('switch', { name: 'Default for new skills in workstation / claude' }));
+  let save!: () => void;
+  const held = new Promise<void>(resolve => { save = resolve; });
+  daemon.override('set_assignment', async args => { await held; daemon.restore('set_assignment'); return api.setAssignment(args.changes as Parameters<typeof api.setAssignment>[0]); });
+  const control = await screen.findByRole('switch', { name: 'Default for new skills in workstation / claude' });
+  await user.click(control);
+  // It moves at once; the items that follow it wait for the Daemon.
+  await waitFor(() => expect(checked(control)).toBe(false));
+  expect(checked(cell('skill:code-review', 'workstation / claude', 'uses default'))).toBe(true);
+  save();
   expect(await screen.findByText('Default for new Skills turned off in workstation / claude')).toBeTruthy();
   expect(screen.getByText('2 existing Skills kept their value, now set here.')).toBeTruthy();
   expect(checked(cell('skill:code-review', 'workstation / claude', 'set here'))).toBe(true);

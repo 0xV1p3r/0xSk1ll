@@ -67,7 +67,7 @@ export function HarnessPanel({ revision, editorId, changed, previewInstructions 
       <div className="flex gap-2"><Button variant="outline" size="sm" disabled={!editorId || open.pending} title={editorId ? undefined : 'Choose a preferred editor below first'}
         onClick={() => void open.run(() => api.openMachineConfig(editorId!))}><Pending pending={open.pending}>Open configuration</Pending></Button>
         <Button size="sm" variant="outline" onClick={() => setEditing({ name: '', existing: false, harness: { kind: null, home: null, skills: null, instructions: null, instructions_format: 'block', mode: 'symlink' } })}>Add Harness</Button></div></div>
-    <ErrorNotice error={settings.error || open.error} />
+    <ErrorNotice title="Could not read the Harnesses" error={settings.error} read={settings} /><ErrorNotice title="Configuration not opened" error={open.error} />
     {settings.loading && !settings.data && <Loading rows={5} />}
     {settings.data && <div id="harness-table" className="@container/harnesses overflow-hidden rounded-lg border"><Table aria-label="Harnesses on this Machine"><TableHeader><TableRow>
       {['On', 'Harness', 'Skills', 'Rules', 'Placed as', 'Source', ''].map((label, i) => <TableHead key={i} className={label === 'Placed as' ? wideOnly : undefined}>{label}</TableHead>)}

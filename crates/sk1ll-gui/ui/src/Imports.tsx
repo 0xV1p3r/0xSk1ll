@@ -6,7 +6,7 @@ import type { ImportsView, ImportUpdate } from './types';
 import { Check, CircleAlert } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { toast } from './toast';
+import { closeToast, toast } from './toast';
 import { api, errorMessage, errorStatus } from './api';
 import { reached } from './live';
 import { asBatch } from './typed';
@@ -23,11 +23,11 @@ const localEdits = (message?: string) => message?.includes('locally modified imp
 function UpstreamChanges({ update }: { update: ImportUpdate }) {
   const [open, setOpen] = useState(false);
   const load = useCallback(() => api.importChanges(update.name, update.upstream), [update.name, update.upstream]);
-  const { data, error, loading } = useResource(load, 0, undefined, open);
+  const changes = useResource(load, 0, undefined, open), { data, error, loading } = changes;
   return <Collapsible open={open} onOpenChange={setOpen}>
     <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/changes" />}><ChevronRight className="transition-transform group-data-panel-open/changes:rotate-90" />Upstream changes</CollapsibleTrigger>
     <CollapsibleContent className="flex flex-col gap-2 text-xs break-all">
-      {loading ? <p role="status">Loading upstream changes…</p> : <ErrorNotice error={error} />}
+      {loading ? <p role="status">Loading upstream changes…</p> : <ErrorNotice title="Could not read the upstream changes" error={error} read={changes} />}
       {!loading && !error && data && (data.locked !== update.locked ? <p>Check again to see changes for the current locked commit.</p> : <>
         <p className="font-medium">Commits{data.truncated && ' (first 50)'}</p>
         {data.commits.length ? <ul>{data.commits.map(commit => <li key={commit.sha}><code>{commit.sha}</code> · <time>{commit.date}</time> · {commit.subject}</li>)}</ul> : <p>No upstream commits in this range.</p>}
@@ -64,7 +64,7 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
     try {
       for (const entry of data?.updates ?? []) {
         try { await updateReviewed(entry.name, entry.upstream); successes.push(entry.name); setResults(r => [...r, { name: entry.name }]); }
-        catch (e) { failures.push(`${entry.name}: ${errorMessage(e)}`); setResults(r => [...r, { name: entry.name, error: errorMessage(e) }]); }
+        catch (e) { if (localEdits(errorMessage(e))) setRefused(previous => ({ ...previous, [entry.name]: entry.locked })); failures.push(`${entry.name}: ${errorMessage(e)}`); setResults(r => [...r, { name: entry.name, error: errorMessage(e) }]); }
       }
       if (successes.length) { setUpdated({ name: successes.join(', '), item: successes.length === 1 ? `skill:${successes[0]}` : undefined }); changed(); }
       if (failures.length && !here.current) toast({ title: 'Import update failed', description: failures.join(' '), tone: 'destructive' });
@@ -73,18 +73,18 @@ export function Imports({ imports, changed, reviewDraft, openAdd = false }: { im
   const rows = data?.imports ?? data?.updates.map(update => ({ ...update, path: '', state: undefined })) ?? [];
   return <>
     <Panel label="Imports"><PanelToolbar><SectionTitle>Imports</SectionTitle>{data && <p className="text-xs text-muted-foreground">Last checked <When seconds={data.checked_at} /></p>}
-      <Action size="default" label="Check now" failure="Import check failed" disabled={batchPending} action={async () => setData(await api.checkImports())} />
+      <Action size="default" label="Check now" failure="Import check failed" disabled={batchPending} action={async () => { setData(await api.checkImports()); closeToast('check-imports'); }} />
       {(data?.updates.length ?? 0) >= 2 && <Action size="default" label="Update all" failure="Import update failed" disabled={batchPending} action={() => asBatch(updateAll)} />}
       <div className="ml-auto"><AddImport initiallyOpen={openAdd} changed={changed} reviewDraft={reviewDraft} /></div></PanelToolbar>
-    {results.length > 0 && <ul aria-label="Update results" className="space-y-2 p-4 text-sm">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${forApp(result.error)}` : 'Updated.'}</span></li>)}</ul>}
+    {results.length > 0 && <div className="flex items-start gap-2 p-4"><ul aria-label="Update results" className="min-w-0 flex-1 space-y-2 text-sm [overflow-wrap:anywhere]">{results.map(result => <li key={result.name} className="flex items-start gap-2">{result.error ? <CircleAlert aria-hidden="true" className="size-4 shrink-0 text-destructive" /> : <Check aria-hidden="true" className="size-4 shrink-0 text-success-foreground" />}<span>{result.name}: {result.error ? `Failed: ${forApp(result.error)}` : 'Updated.'}</span></li>)}</ul>{!batchPending && <Button variant="ghost" size="sm" onClick={() => setResults([])}>Dismiss</Button>}</div>}
     <InDraft {...updated} reviewDraft={reviewDraft} />
-    <ErrorNotice error={error} />{loading && !data && <Loading rows={2} />}
+    <ErrorNotice title="Could not read the Imports" error={error} read={imports} />{loading && !data && <Loading rows={2} />}
     {data && (!rows.length ? <Nothing className="rounded-none border-0" title="No Imports yet">Add an Import to use Skills from another git repo and get their updates.</Nothing> : <div className="overflow-x-auto"><Table aria-label="Imports">
       <TableHeader><TableRow>{['Import'].map(label => <TableHead key={label}>{label}</TableHead>)}<TableHead className="text-right">Actions</TableHead></TableRow></TableHeader>
       <TableBody>{rows.map(entry => {
         const update = data.updates.find(u => u.name === entry.name), failure = data.errors.find(e => e.name === entry.name);
         const modified = entry.state === 'modified';
-        const refusal = update && (modified || refused[entry.name] === update.locked || localEdits(results.find(r => r.name === entry.name)?.error));
+        const refusal = update && (modified || refused[entry.name] === update.locked);
         const done = () => {
           setUpdated({ name: entry.name, item: `skill:${entry.name}` });
           setRefused(previous => Object.fromEntries(Object.entries(previous).filter(([name]) => name !== entry.name)));

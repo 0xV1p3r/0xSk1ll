@@ -2,6 +2,16 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { errorMessage } from './api';
 import { toast } from './toast';
 
+// Reads of every mounted screen and of the App's status that are under way.
+let reads = 0;
+const waiting = new Set<() => void>();
+export async function asRead<T>(read: Promise<T>) {
+  reads++;
+  try { return await read; } finally { if (!--reads) { waiting.forEach(done => done()); waiting.clear(); } }
+}
+/** Once nothing is being read any more. */
+export const readsSettled = () => reads ? new Promise<void>(done => waiting.add(done)) : Promise.resolve();
+
 const replace = <T,>(_previous: T | undefined, next: T) => next;
 export function useResource<T>(load: () => Promise<T>, revision: number | string, merge = replace<T>, enabled = true) {
   const [data, setData] = useState<T>();
@@ -17,7 +27,7 @@ export function useResource<T>(load: () => Promise<T>, revision: number | string
     do {
       read.again = false;
       try {
-        const value = await load();
+        const value = await asRead(load());
         if (running.current !== read) return;
         setData(previous => merge(previous, value)); setError(''); setUpdatedAt(Date.now() / 1000);
       } catch (e) {
@@ -44,8 +54,8 @@ let settling = false;
 /** Whether an open dialog is still working (`<DialogContent busy>`), so nothing may take the user away from it. */
 export const dialogBusy = () => !settling && !!document.querySelector('[data-slot=dialog-content][data-busy]');
 
-/** `failure` titles the toast raised when the component is gone by the time the action fails. */
-export function useMutation(onSuccess?: () => void, failure = 'Action failed') {
+/** `failure` titles the toast raised when the component is gone by the time the action fails; null for one that matters no more then. */
+export function useMutation(onSuccess?: () => void, failure: string | null = 'Action failed') {
   const [pending, setPending] = useState(false);
   const [error, setError] = useState('');
   const lock = useRef(false);
@@ -61,7 +71,7 @@ export function useMutation(onSuccess?: () => void, failure = 'Action failed') {
       try { done?.(value); onSuccess?.(); } finally { settling = false; }
     } catch (e) {
       if (mounted.current) setError(errorMessage(e));
-      else toast({ title: failure, description: errorMessage(e), tone: 'destructive' });
+      else if (failure !== null) toast({ title: failure, description: errorMessage(e), tone: 'destructive' });
     } finally { lock.current = false; setPending(false); }
   };
   const reset = useCallback(() => setError(''), []);

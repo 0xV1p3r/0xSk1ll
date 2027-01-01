@@ -48,7 +48,7 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
           Desktop notifications
         </label>
         <p id="notifications-hint" className="mt-1 pl-6 text-sm text-muted-foreground">Sent when an update is blocked by your Draft, commits here and elsewhere have diverged, a Harness has new Conflicts, or an Import check fails.</p>
-        <ErrorNotice error={notifications.error || saveNotifications.error} />
+        <ErrorNotice title="Could not read the notification setting" error={notifications.error} read={notifications} /><ErrorNotice title="Desktop notifications not changed" error={saveNotifications.error} />
       </div>
       <HarnessPanel revision={revision} editorId={preferred ?? editorData.data?.preferred_editor} changed={changed}
         previewInstructions={setPreviewHarness} />
@@ -56,9 +56,9 @@ export function Settings({ revision, status, socket, changed, resolveBackup, can
     </Panel>
     <BackupPanel status={status} changed={changed} resolve={resolveBackup} />
     <Panel label="Editor"><PanelToolbar><SectionTitle>Editor</SectionTitle></PanelToolbar>
-      <div className="flex flex-col gap-3 p-3.5"><ErrorNotice error={editorData.error || saveEditor.error} />
+      <div className="flex flex-col gap-3 p-3.5"><ErrorNotice title="Could not find the editors" error={editorData.error} read={editorData} /><ErrorNotice title="Preferred editor not saved" error={saveEditor.error} />
         {editorData.loading && !editorData.data && <Loading rows={1} />}
-        {(!editorData.data || editorData.data.editors.length === 0) && !editorData.loading && <div>{editorData.data && <p className="mb-3 text-sm text-muted-foreground">No editors found</p>}<Button variant="outline" onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw data-icon="inline-start" />Refresh editors</Button></div>}
+        {editorData.data?.editors.length === 0 && !editorData.loading && <div><p className="mb-3 text-sm text-muted-foreground">No editors found</p><Button variant="outline" onClick={() => { setPreferred(undefined); setRefresh(value => value + 1); }}><RefreshCw data-icon="inline-start" />Refresh editors</Button></div>}
         {!!editorData.data?.editors.length && <Field className="max-w-sm"><FieldLabel htmlFor="preferred-editor">Preferred editor</FieldLabel>
           <div className="flex items-center gap-2"><NativeSelect id="preferred-editor" className="w-full" value={preferred ?? editorData.data.preferred_editor} disabled={saveEditor.pending}
             onChange={e => { const value = e.target.value; void saveEditor.run(() => api.setPreferredEditor(value), () => { setPreferred(value); toast({ title: 'Preferred editor saved' }); }); }}>

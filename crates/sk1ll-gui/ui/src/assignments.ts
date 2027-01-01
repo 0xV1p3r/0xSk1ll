@@ -37,6 +37,22 @@ function failureTitle(machine: string, { changes, replace }: Edit) {
 export function warnUnplaced(machine: string, update: AssignmentUpdate) {
   if (update.errors?.length) toast({ id: `unplaced:${machine}`, title: 'Saved, but not placed', description: `${machine}: ${update.errors.join(' ')}`, tone: 'warning' });
 }
+// The failed changes of each Machine that no later write made up for, by what they set. One toast per Machine says so.
+const failed = new Map<string, Set<string>>();
+const settingsOf = ({ replace, changes }: Edit) => [...Object.keys(replace ?? {}).map(harness => JSON.stringify([harness])), ...changes.map(({ harness, kind, item_id }) => JSON.stringify([harness, kind, item_id]))];
+function reportFailure(machine: string, edit: Edit, { title, description }: { title: string; description: string }) {
+  const settings = failed.get(machine) ?? new Set(), now = settingsOf(edit), earlier = [...settings].filter(setting => !now.includes(setting)).length;
+  now.forEach(setting => settings.add(setting));
+  failed.set(machine, settings);
+  toast({ id: `assignment:${machine}`, tone: 'destructive', title, closed: () => failed.delete(machine),
+    description: [description, earlier > 0 && `${plural(earlier, 'earlier change')} there failed too.`].filter(Boolean).join(' ') });
+}
+function madeUp(machine: string, edit: Edit) {
+  const settings = failed.get(machine);
+  if (!settings) return;
+  settingsOf(edit).forEach(setting => settings.delete(setting));
+  if (!settings.size) closeToast(`assignment:${machine}`);
+}
 let undoable: { id: string; machines: string[] }[] = [];
 // Announces a change with its Undo. An older one goes once every Machine it covers has changed again, since its Undo would be refused.
 export function toastUndo(machines: string[], options: { title: string; description?: string; undo: () => void }) {
@@ -94,7 +110,7 @@ const unconfirmed = (): ReadonlyMap<string, Edit> => new Map([...queues].map(([m
 /** Whether closing the app now could lose changes that are already shown. */
 export const savingAssignments = () => queues.size > 0;
 /** For tests: forgets writes that are still running. */
-export const resetAssignmentWrites = () => queues.clear();
+export const resetAssignmentWrites = () => { queues.clear(); failed.clear(); };
 /** Writes the Assignments of this Machine and linked ones, one request at a time per Machine and each against the revision shown. Nothing is kept for one that is away. */
 export function useAssignmentWrites({ assignments, accept, refresh }: {
   assignments: Record<string, Shown> | undefined; accept: (machine: string, snapshot: CachedAssignmentSnapshot) => void; refresh: () => Promise<void>;
@@ -123,6 +139,7 @@ export function useAssignmentWrites({ assignments, accept, refresh }: {
         expected = { revision: update.revision };
         queue.sending = [];
         warnUnplaced(name, update);
+        madeUp(machine, editOf(sent));
         sent.forEach(write => write.settle(accepted));
       } catch (error) {
         // Later changes were made on top of this one, so they go with it.
@@ -134,7 +151,7 @@ export function useAssignmentWrites({ assignments, accept, refresh }: {
         if (first.onConflict && (conflict || status === 404)) {
           first.onConflict();
           if (rolledBack) toast({ tone: 'destructive', title: 'Assignment changed', description: rolledBack });
-        } else toast({ tone: 'destructive', title: conflict ? 'Assignment changed' : status === 503 && machine !== here ? `No confirmation from ${name}` : title,
+        } else reportFailure(machine, editOf(dropped), { title: conflict ? 'Assignment changed' : status === 503 && machine !== here ? `No confirmation from ${name}` : title,
           description: [conflict ? `${title}. Review the refreshed Assignment and try again.` : errorMessage(error).replace(/[^.!?]$/, '$&.'), rolledBack].filter(Boolean).join(' ') });
         dropped.forEach(write => write.settle(null));
       }

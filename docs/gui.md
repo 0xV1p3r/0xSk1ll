@@ -140,6 +140,8 @@ Items that are only in the Draft carry a `Draft only` badge, and you can only as
 
 The command palette (Ctrl/Cmd+K) also finds Skills and Rules by name, tag and description, opens collections, deleted items and the Assignment history, and switches the theme. Its last entry searches the Library for what you typed.
 
+When something can't be read, its message has **Retry**. A notification of a failure stays until you dismiss it. One about the Assignment also goes once the same change succeeds. A notification with **Undo** is always in view, and newer ones don't move it.
+
 A form you typed in stays open when you click beside it. Escape and **Cancel** close it at once.
 
 Assignment toggles update the screen before the daemon replies and roll back if it reports an error. Toggles made while one is saving are queued and saved in order. Commit and Discard changes record the selected items and their content fingerprints. The Daemon checks them before it acts, and Commit again once git has read the files. An edit saved after the check of Discard changes goes to Recovered content with the rest. If a selected item has changed, the app reloads the Draft and asks you to review it again. The GUI never retries a mutation on its own.

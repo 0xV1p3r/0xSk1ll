@@ -70,10 +70,21 @@ const stateWords: Record<DecidedBy, string> = { toggle: 'set here', collection: 
 /** `target`: the cell to go to, or the item's first one here if it names no Harness. `openHistory`: each new object opens the history. */
 type MatrixProps = { revision: number; status: StatusView; entries?: ContentEntry[]; target?: { item: string; harness?: string }; openHistory?: object; session?: RefObject<MatrixSession> };
 const control = '[role=checkbox]:not([data-disabled]), [role=switch], label[tabindex]';
-// Stays focusable while a Machine saves (`locked`), so the focus comes back to it after its action.
-function Actions({ label, actions, where, disabled = false, locked }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean }) {
+// Whether `active` has been true for so long that the user may wonder.
+function useLate(active: boolean) {
+  const [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    const timer = setTimeout(() => setLate(true), 400);
+    return () => { clearTimeout(timer); setLate(false); };
+  }, [active]);
+  return active && late;
+}
+// Stays focusable while a Machine saves (`locked`), so the focus comes back to it after its action. Most saves are
+// over at once, so it only looks unavailable when one takes long (`dim`).
+function Actions({ label, actions, where, disabled = false, locked, dim }: { /** What the actions change, when the row or column doesn't say. */ where?: string; label: string; actions: { label: string; run: () => void }[]; disabled?: boolean; locked: boolean; dim: boolean }) {
   return <DropdownMenu onOpenChange={(open, details) => { if (open && locked) details.cancel(); }}>
-    <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className="aria-disabled:cursor-not-allowed aria-disabled:opacity-50" aria-label={label} disabled={disabled} aria-disabled={disabled || locked || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
+    <DropdownMenuTrigger render={<Button size="icon-xs" variant="ghost" className={cn(locked && dim && 'cursor-not-allowed opacity-50')} aria-label={label} disabled={disabled} aria-disabled={disabled || locked || undefined} />}><MoreHorizontal /></DropdownMenuTrigger>
     <DropdownMenuContent className={where && 'max-w-80'}><DropdownMenuGroup>{where && <DropdownMenuLabel className="font-normal whitespace-normal">In {where}</DropdownMenuLabel>}{actions.map(action =>
       <DropdownMenuItem key={action.label} onClick={action.run}>{action.label}</DropdownMenuItem>)}</DropdownMenuGroup></DropdownMenuContent>
   </DropdownMenu>;
@@ -102,6 +113,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
   const { pending, write, assignment } = useAssignmentWrites({ assignments: data?.assignments, accept, refresh });
   // Every change but an Undo first says what it takes from items that need it.
   const { write: save, agreed, dialog: impactDialog } = useGuardedWrites(write, { assignments: data?.assignments, revision });
+  const slow = useLate(pending.size > 0);
   const [copyTarget, setCopyTarget] = useState<{ machine: string; harness: string }>();
   const [historyOpen, setHistoryOpen] = useState(false);
   useEffect(() => { if (openHistory) setHistoryOpen(true); }, [openHistory]);
@@ -119,7 +131,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
   }, [highlighted]);
   const fitted = useFittedTable(memory, !target);
   const searchInput = useRef<HTMLInputElement>(null);
-  if (!data) return <><ErrorNotice error={error} />{loading && <Loading />}</>;
+  if (!data) return <><ErrorNotice title="Could not read the Assignment" error={error} read={{ loading, refresh }} />{loading && !error && <Loading />}</>;
   const tags = new Map(entries?.map(entry => [entry.item, entry.tags]));
   const items = data.items.filter(i => ['skill', 'rule'].includes(splitItem(i.item).kind)
     && (kindFilter === 'all' || splitItem(i.item).kind === kindFilter)
@@ -208,6 +220,9 @@ export function Matrix({ revision, status, entries, target, openHistory, session
     toastUndo(accepted.map(result => result.machine), { title: title(accepted.reduce((sum, result) => sum + result.changes, 0), selectedColumns.filter(c => accepted.some(result => result.machine === c.machine && result.previous.changes.some(change => change.harness === c.harness)))), description: unchanged,
       undo: () => void undo(accepted, n => `Undid ${plural(n, 'change')}`) });
   };
+  // The switch moves at once. The items below wait, since the Daemon first keeps each at its value.
+  const defaultOf = ({ machine, harness }: (typeof columns)[number], kind: 'new_skills_default' | 'new_rules_default') =>
+    pending.get(machine)?.changes.find(change => change.harness === harness && change.kind === kind)?.enabled ?? harnessOf(assignment(machine), harness)[kind];
   const setDefault = async ({ machine, harness }: (typeof columns)[number], kind: 'skill' | 'rule', enabled: boolean) => {
     const change = { harness, kind: kind === 'skill' ? 'new_skills_default' : 'new_rules_default' } as const, toggles = kind === 'skill' ? 'skills' : 'rules';
     const name = nameOf(machine), before = harnessOf(own(data.assignments, machine)!.assignment, harness);
@@ -317,7 +332,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
           { label: `Turn on the ${shownItems} shown`, run: () => columnBulk(c, true) },
           { label: `Turn off the ${shownItems} shown`, run: () => columnBulk(c, false) },
           { label: 'Copy Assignment from…', run: () => setCopyTarget(c) },
-        ]} locked={pending.has(c.machine)} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
+        ]} locked={pending.has(c.machine)} dim={slow} disabled={!!readOnly(c.machine) || !items.some(item => available(item, c.machine))} /></div></TableHead>,
         g => <TableHead key={`${g.machine.key}/collapsed`} scope="col" className={cn(headEdge, 'top-9 h-8 text-xs font-normal text-muted-foreground')}>{harnessCount(g.harnesses.length)}</TableHead>)}
       </TableRow></TableHeader>
       <TableBody id="assignment-items">
@@ -326,9 +341,9 @@ export function Matrix({ revision, status, entries, target, openHistory, session
             <span className="text-sm">Default for new {kind === 'skill' ? 'Skills' : 'Rules'}</span>
             <Tooltip><TooltipTrigger render={<Button size="icon-xs" variant="ghost" className="text-muted-foreground" aria-label={`About the default for new ${kind}s`} />}><Info /></TooltipTrigger>
               <TooltipContent className="max-w-64">{defaultHint}</TooltipContent></Tooltip></div></TableHead>
-          {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><div className="flex min-h-8 items-center justify-center gap-1"><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center has-aria-disabled:cursor-not-allowed">
-            <Switch.Root className="inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75 aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-              checked={harnessOf(assignment(c.machine), c.harness)[kind === 'skill' ? 'new_skills_default' : 'new_rules_default']}
+          {segments(c => <TableCell key={`${c.machine}/${c.harness}`} className="border-l"><div className="flex min-h-8 items-center justify-center gap-1"><label className="inline-flex min-h-8 min-w-8 cursor-pointer items-center justify-center">
+            <Switch.Root className={cn('inline-flex h-[18px] w-8 shrink-0 cursor-pointer items-center rounded-full bg-control-border p-0.5 transition-colors outline-none focus-visible:ring-3 focus-visible:ring-ring data-checked:bg-foreground/75', (!!readOnly(c.machine) || (slow && pending.has(c.machine))) && 'cursor-not-allowed opacity-50')}
+              checked={defaultOf(c, kind === 'skill' ? 'new_skills_default' : 'new_rules_default')}
               readOnly={pending.has(c.machine) || !!readOnly(c.machine)} aria-disabled={pending.has(c.machine) || !!readOnly(c.machine) || undefined} aria-label={`Default for new ${kind}s in ${nameOf(c.machine)} / ${c.harness}`} aria-describedby="default-hint"
               onCheckedChange={enabled => void setDefault(c, kind, enabled)}>
               <Switch.Thumb className="size-3.5 rounded-full bg-card shadow-sm transition-transform data-checked:translate-x-3.5" /></Switch.Root></label><span className="size-6 shrink-0" /></div></TableCell>,
@@ -341,7 +356,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
                 { label: 'Turn on', run: () => rowBulk(item, true) },
                 { label: 'Turn off', run: () => rowBulk(item, false) },
                 { label: followsIn(item) ? 'Use its collections or the default' : 'Use the default', run: () => rowBulk(item, null) },
-              ]} where={places(rowColumns(item))} locked={columns.some(c => pending.has(c.machine))} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
+              ]} where={places(rowColumns(item))} locked={columns.some(c => pending.has(c.machine))} dim={slow} disabled={!columns.some(c => available(item, c.machine) && !readOnly(c.machine))} /></span>
               {item.draft === 'deleted' ? <Badge variant="info">Deleted in Draft</Badge> : itemStateLabel(item) && <Badge variant="info">{itemStateLabel(item)}</Badge>}
               {/* Takes its space beside the kind alone, so a toggle that mixes the row doesn't widen the column. After a state badge it would wrap and leave a gap. */}
               {new Set(columns.map(c => stateOf(item, c.machine, c.harness).enabled)).size > 1
@@ -364,7 +379,7 @@ export function Matrix({ revision, status, entries, target, openHistory, session
     {/* Below the table: these come later, and must not push the checkboxes down under the pointer. */}
     <div ref={fitted.below}>
       {data.collections.problem && setsCollections(here) && <div className="border-t p-2"><Notice tone="warning" title="Collections can't be read">Items that follow one are shown as if it weren't set, and this Machine's Harnesses aren't updated until <code className="font-mono">collections.toml</code> is fixed. See Collections.</Notice></div>}
-      {error && <div className="border-t p-2"><ErrorNotice title="Could not refresh the Assignment" error={error} /></div>}
+      {error && <div className="border-t p-2"><ErrorNotice title="Could not refresh the Assignment" error={error} read={{ loading, refresh }} /></div>}
     </div>
     </Panel>
   </>;

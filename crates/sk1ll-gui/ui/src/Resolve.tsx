@@ -93,7 +93,7 @@ export function ResolveDialog({ divergence, gone, name, onClose, changed, review
   return <Dialog {...exit} onOpenChange={next => { if (!next) leave(close); }}><DialogContent busy={merge.pending} className="sm:max-w-4xl">
     <DialogHeader><DialogTitle>Merge changes from {name}</DialogTitle>
       <DialogDescription>This Machine and {name} have diverged: each has commits the other doesn't. Merging makes one commit with the changes of both, which linked Machines then apply. Until then, nothing changes on either side.</DialogDescription></DialogHeader>
-    <ErrorNotice title="Could not read both sides" error={preview.error} />{preview.loading && !data && <Loading />}
+    <ErrorNotice title="Could not read both sides" error={preview.error} read={preview} />{preview.loading && !data && <Loading />}
     {noLonger ? <Notice title="Nothing left to merge" tone="warning">This Machine and {name} no longer diverge.{written.length > 0 && ' What you wrote is below. Copy what you still need before you close.'}</Notice>
       : arrived && <Notice title="New commits arrived" tone="warning">Review the merge again. Choices for unchanged files are kept, and so is the text you wrote.</Notice>}
     {data && <><div className="grid gap-3 sm:grid-cols-2"><Commits title="Only on this Machine" commits={data.our_commits} /><Commits title={`Only on ${name}`} commits={data.their_commits} /></div>

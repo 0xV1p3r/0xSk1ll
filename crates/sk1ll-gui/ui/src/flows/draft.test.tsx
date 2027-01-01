@@ -257,6 +257,25 @@ it('says when there was nothing to push, and why a push after a commit failed', 
   daemon.override('push', () => Promise.reject({ message: 'still unreachable' }));
   await user.click(screen.getByRole('button', { name: 'Push to backup' }));
   expect(await screen.findByText('Push failed')).toBeTruthy();
+  // It is over once the backup has everything, whoever pushed it.
+  daemon.restore('push');
+  await user.keyboard('{Control>}k{/Control}');
+  await user.type(await screen.findByRole('combobox'), 'push{Enter}');
+  expect(await screen.findByText('Push complete')).toBeTruthy();
+  await waitFor(() => expect(screen.queryByText('Push failed')).toBeNull());
+});
+
+it('reads the Draft again on request after a failed read', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/draft' });
+  await screen.findByRole('button', { name: 'Commit (2)' });
+  daemon.override('draft', () => Promise.reject({ message: 'Draft refresh failed' }));
+  await notify('draft');
+  await screen.findByText('Could not read the Draft');
+  expect(isDisabled(screen.getByRole('button', { name: 'Commit (2)' }))).toBe(true);
+  daemon.restore('draft');
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.queryByText('Could not read the Draft')).toBeNull());
+  expect(isDisabled(screen.getByRole('button', { name: 'Commit (2)' }))).toBe(false);
 });
 
 it('pushes unpushed work and clears the notes an interrupted keep left', async () => {

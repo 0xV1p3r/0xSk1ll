@@ -136,7 +136,8 @@ export function ConnectMachine({ peers, forRepo = false, footer, initial = '' }:
   const [found, setFound] = useState<FoundMachine>();
   const [asked, setAsked] = useState<FoundMachine>();
   const current = useRef(initial);
-  const probe = useMutation(), add = useMutation();
+  // Nobody waits for a search any more once its dialog is closed; a request may still have gone out.
+  const probe = useMutation(undefined, null), add = useMutation(undefined, `Not linked to ${found?.machine.name ?? 'the other Machine'}`);
   if (asked) {
     const { name, id } = asked.machine, peer = peers.data?.peers.find(peer => peer.id === id);
     if (!peer || peer.link === 'declined' || peer.link === 'removed') return <><Notice title={`${name} turned the link down`} tone="warning">Nothing was exchanged.</Notice><div><Button variant="outline" onClick={() => { setAsked(undefined); setFound(undefined); }}>Start again</Button></div></>;
@@ -262,7 +263,7 @@ export function Machines({ peers, status, changed, target, connect = 0 }: { peer
     requestAnimationFrame(() => { row?.scrollIntoView?.({ block: 'center' }); row?.focus({ preventScroll: true }); });
   }, [target, view]);
   const update = (next: PeersView) => { peers.setData(next); changed(); };
-  return <><ErrorNotice title="Could not read the linked Machines" error={peers.error} />
+  return <><ErrorNotice title="Could not read the linked Machines" error={peers.error} read={peers} />
     {view && <PeerRequests requests={view.requests} answered={update} />}
     <Panel label="Linked Machines"><PanelToolbar><SectionTitle>Linked Machines</SectionTitle>
       <Button ref={title} className="ml-auto" onClick={() => open('')}>Connect a Machine</Button></PanelToolbar>

@@ -18,11 +18,12 @@ import { forApp } from './wording';
 type Adopted = { name: string; item?: string };
 
 // The Daemon's diff turns the Harness content into the Draft's. Here the other content is what's new: green, against the Draft in red.
-function ConflictDiff({ diff: { data, error, loading }, displaced }: { diff: Resource<DiffResponse>; displaced: boolean }) {
+function ConflictDiff({ diff, displaced }: { diff: Resource<DiffResponse>; displaced: boolean }) {
+  const { data, error, loading } = diff;
   return <div className="mt-1.5 flex flex-col gap-1.5"><div className="text-xs">
     <p className="text-success-foreground">+ {displaced ? 'Recovered copy' : 'Harness version'}</p>
     <p className="text-destructive-foreground">− Draft version</p></div>
-    <ErrorNotice error={error} title="Could not read the diff" />{loading && !data && <Loading rows={2} />}
+    <ErrorNotice error={error} title="Could not read the diff" read={diff} />{loading && !data && <Loading rows={2} />}
     {data?.target && <p className="text-xs break-all">Draft destination <code className="font-mono">{data.target}</code></p>}
     {data && <DiffView diff={reverseUnified(data.diff)} label="Conflict diff" />}</div>;
 }
@@ -152,7 +153,7 @@ export function Conflicts({ revision, changed, reviewDraft }: { revision: number
   const total = (conflicts.data?.length ?? 0) + (recovery.data?.total ?? 0);
   return <>
     <InDraft {...adopted} reviewDraft={reviewDraft} />
-    <ErrorNotice error={conflicts.error} /><ErrorNotice error={recovery.error} />
+    <ErrorNotice title="Could not read the Conflicts" error={conflicts.error} read={conflicts} /><ErrorNotice title="Could not read Recovered content" error={recovery.error} read={recovery} />
     {!ready && <Loading rows={2} />}
     {ready && conflicts.data?.length === 0 && recovery.data?.total === 0 && !recovery.data.unreadable && <Nothing icon={Check} title="No Conflicts">Every Harness has what this Machine's Draft says.</Nothing>}
     {ready && !!conflicts.data?.length && <Section title="Harness conflicts" description="These were changed outside sk1ll, so it left them alone. Choose which version to keep.">

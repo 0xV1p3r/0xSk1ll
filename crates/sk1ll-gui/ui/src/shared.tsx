@@ -131,9 +131,11 @@ export function DiffView({ diff, label, empty = 'No differences.', className }: 
 export function StatusBadge({ status }: { status: MachineStatus }) {
   return <Badge variant={statusTone[status]} title={statusHints[status]}><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" />{statusLabels[status]}</Badge>;
 }
-export function ErrorNotice({ error, title = 'Could not complete the request' }: { error?: string; title?: string }) {
-  return error ? <Alert variant="destructive" role="alert"><CircleAlert /><AlertTitle>{title}</AlertTitle>
-    <AlertDescription className="break-words">{forApp(error)}</AlertDescription></Alert> : null;
+/** `read`: what failed to load, which the notice offers to read again. */
+export function ErrorNotice({ error, title = 'Could not complete the request', read }: { error?: string; title?: string; read?: { refresh: () => Promise<void>; loading: boolean } }) {
+  return error ? <Alert variant="destructive" role="alert" className={read && 'has-[>svg]:grid-cols-[auto_1fr_auto]'}><CircleAlert /><AlertTitle>{title}</AlertTitle>
+    <AlertDescription className="col-start-2 break-words">{forApp(error)}</AlertDescription>
+    {read && <div className="col-start-3 row-span-2 row-start-1 self-center pl-2"><Button variant="outline" size="sm" aria-disabled={read.loading} onClick={() => { if (!read.loading) void read.refresh(); }}><Pending pending={read.loading}>Retry</Pending></Button></div>}</Alert> : null;
 }
 const noticeIcons = { default: Info, success: CircleCheck, warning: TriangleAlert, destructive: CircleAlert };
 export function Notice({ title, children, tone = 'default', action }: { title: string; children: ReactNode; tone?: keyof typeof noticeIcons; action?: ReactNode }) {

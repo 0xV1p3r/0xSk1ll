@@ -69,11 +69,11 @@ export function Activity({ revision, entries: library, open, session }: { revisi
     const timer = setTimeout(() => filter({ item: name }), 300);
     return () => clearTimeout(timer);
   }, [item, filters.item, filter]);
-  const load = useCallback(() => newest({
+  const load = useCallback(async () => ({ filters, count, ...await newest({
     machine: filters.machine || undefined, item: filters.item || undefined, action: filters.action || undefined,
     from: filters.from ? dayStart(filters.from) : undefined, to: filters.to ? dayStart(filters.to, 1) : undefined,
-  }, count), [filters, count]);
-  const { data, error, loading } = useResource(load, revision);
+  }, count) }), [filters, count]);
+  const entriesRead = useResource(load, revision), { data, error, loading } = entriesRead;
   // Once the entries are there, so the page is long enough to scroll.
   const ready = !!data;
   useLayoutEffect(() => {
@@ -83,6 +83,8 @@ export function Activity({ revision, entries: library, open, session }: { revisi
     window.addEventListener('scroll', save, { passive: true });
     return () => { cancelAnimationFrame(frame); window.removeEventListener('scroll', save); };
   }, [memory, ready]);
+  // The background reads say nothing: only what the user asked for and doesn't see yet.
+  const waiting = loading && !!data && (data.filters !== filters || data.count !== count);
   const filtered = Object.values(filters).some(Boolean) || !!item;
 
   const days = useMemo(() => {
@@ -102,12 +104,12 @@ export function Activity({ revision, entries: library, open, session }: { revisi
   }, [library]);
   const target = ({ item, id }: ActivityItem) => id ? present.get(`id ${id}`) : present.get(item);
 
-  if (!data) return error ? <ErrorNotice error={error} /> : <Loading rows={6} />;
+  if (!data) return error ? <ErrorNotice title="Could not read the activity" error={error} read={entriesRead} /> : <Loading rows={6} />;
   const offered = groups.map(group => ({ ...group, actions: (Object.entries(group.actions) as [ActivityAction, string][]).filter(([action]) => data.actions.includes(action)) })).filter(group => group.actions.length);
   // The log is empty as a whole, not just for these filters.
   const nothing = !data.actions.length && !filtered;
   return <>
-    <ErrorNotice error={error} />
+    <ErrorNotice title="Could not read the activity" error={error} read={entriesRead} />
     {nothing ? <Nothing title="No activity yet" icon={History}>Commits, Assignment changes, Imports, Harness settings, backups and links show here from now on.</Nothing> : <Panel label="Activity">
       <PanelToolbar className="items-end gap-x-3">
         <Filter id="activity-machine" label="Machine"><NativeSelect id="activity-machine" className="w-full" value={filters.machine} onChange={event => filter({ machine: event.target.value })}>
@@ -128,15 +130,15 @@ export function Activity({ revision, entries: library, open, session }: { revisi
         <Filter id="activity-to" label="To"><Input id="activity-to" type="date" min={filters.from || undefined} value={filters.to} onChange={event => filter({ to: event.target.value })} /></Filter>
         {filtered && <Button variant="ghost" onClick={clear}>Clear filters</Button>}
       </PanelToolbar>
-      <p className="sr-only" role="status">{loading ? 'Loading activity' : `${plural(data.entries.length, 'entry', 'entries')} shown`}</p>
-      <div aria-busy={loading} className={cn(loading && 'opacity-60')}>
+      <p className="sr-only" role="status">{waiting ? 'Loading activity' : `${plural(data.entries.length, 'entry', 'entries')} shown`}</p>
+      <div aria-busy={waiting} className={cn('transition-opacity', waiting && 'opacity-60')}>
         {days.map(({ day, name, entries }) => <section key={day} aria-label={name}>
           <SectionTitle className="border-b bg-muted/40 px-3.5 py-2">{name}</SectionTitle>
           <ul>{entries.map(entry => <Row key={entry.id} entry={entry} target={target} open={open} />)}</ul>
         </section>)}
         {!data.entries.length && <Nothing title="Nothing matches" icon={SearchX} className="m-3.5" action={<Button variant="outline" size="sm" onClick={clear}>Clear filters</Button>}>No recorded activity matches these filters.</Nothing>}
       </div>
-      {data.next !== undefined && <div className="flex justify-center px-3.5 py-3"><Button variant="outline" size="sm" aria-disabled={loading} onClick={() => { if (!loading) setCount(value => value + pageSize); }}><Pending pending={loading}>Show more</Pending></Button></div>}
+      {data.next !== undefined && <div className="flex justify-center px-3.5 py-3"><Button variant="outline" size="sm" aria-disabled={waiting} onClick={() => { if (!waiting) setCount(value => value + pageSize); }}><Pending pending={waiting}>Show more</Pending></Button></div>}
     </Panel>}
   </>;
 }

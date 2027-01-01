@@ -3,7 +3,7 @@ import { Tabs } from '@base-ui/react/tabs';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, useDialogExit } from '@/components/ui/dialog';
 import { cn } from '@/lib/utils';
-import { api, errorMessage } from './api';
+import { api } from './api';
 import { useMutation, useResource } from './hooks';
 import { DiffView, ErrorNotice, Loading, Pending } from './shared';
 import { toast } from './toast';
@@ -16,7 +16,7 @@ export function InstructionsDialog({ harness, onClose }: { harness: string; onCl
     <DialogContent className="sm:max-w-3xl">
       <DialogHeader><DialogTitle>Preview instructions for {harness}</DialogTitle>
         <DialogDescription>See the proposed files and how they compare with what is on disk.</DialogDescription></DialogHeader>
-      <ErrorNotice error={preview.error} />
+      <ErrorNotice title="Could not preview the instructions" error={preview.error} read={preview} />
       {preview.loading && <Loading rows={2} />}
       {preview.data?.length === 0 && <p>No instructions selected for this Harness.</p>}
       {!!preview.data?.length && <Tabs.Root defaultValue={preview.data[0].path}>
@@ -45,7 +45,7 @@ const itemKinds: Record<string, string> = { skill: 'Skill', rule: 'Rule', instru
 
 export function SyncDialog({ onClose, changed }: { onClose: () => void; changed: () => void }) {
   const preview = useResource(api.previewSync, 0);
-  const apply = useMutation();
+  const apply = useMutation(undefined, 'Harnesses not updated');
   const [replanned, setReplanned] = useState(false);
   const actions = preview.data?.actions;
   const changedPlacement = preview.data?.changed;
@@ -82,25 +82,21 @@ export function SyncDialog({ onClose, changed }: { onClose: () => void; changed:
           </li>)}
         </ul> : <p>Every Harness is up to date.</p>}
       </>}
+      <ErrorNotice title="Harnesses not updated" error={apply.error} />
       <DialogFooter>
         <Button variant="outline" disabled={apply.pending} onClick={close}>Cancel</Button>
         <Button disabled={preview.loading || !preview.data?.fingerprint || !actions?.some(action => action.kind !== 'conflict') || apply.pending}
           onClick={() => void apply.run(async () => {
-            try {
-              const result = await api.syncNow(preview.data!.fingerprint!);
-              if (result.fingerprint) {
-                preview.setData(result);
-                setReplanned(true);
-                if (result.changed) changed();
-                return;
-              }
-              toast(result.errors?.length
-                ? { title: 'Harnesses updated with errors', description: result.errors.join('\n'), tone: 'destructive' }
-                : { title: 'Harnesses updated', description: result.conflicts.length ? `${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict' : 'conflicts'} remaining.` : undefined });
-            } catch (error) {
-              toast({ title: 'Harnesses not updated', description: errorMessage(error), tone: 'destructive' });
+            const result = await api.syncNow(preview.data!.fingerprint!);
+            if (result.fingerprint) {
+              preview.setData(result);
+              setReplanned(true);
+              if (result.changed) changed();
               return;
             }
+            toast(result.errors?.length
+              ? { id: 'sync', title: 'Harnesses updated with errors', description: result.errors.join('\n'), tone: 'destructive' }
+              : { id: 'sync', title: 'Harnesses updated', description: result.conflicts.length ? `${result.conflicts.length} ${result.conflicts.length === 1 ? 'conflict' : 'conflicts'} remaining.` : undefined });
             changed();
             close();
           })}><Pending pending={apply.pending}>Apply</Pending></Button>

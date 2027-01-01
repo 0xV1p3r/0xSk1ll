@@ -62,6 +62,14 @@ it('shows older entries on demand and keeps them when something new happens', as
   await notify('assignment');
   await waitFor(() => expect(daemon.sent('activity').length).toBeGreaterThan(before));
   expect(rows()).toHaveLength(72);
+  // A read in the background is no reason to dim or announce anything.
+  daemon.override('activity', () => new Promise(() => {}));
+  const reads = daemon.sent('activity').length;
+  await notify('peers');
+  await waitFor(() => expect(daemon.sent('activity').length).toBeGreaterThan(reads));
+  expect(main().getByText('72 entries shown')).toBeTruthy();
+  await user.selectOptions(main().getByLabelText('Machine'), 'laptop');
+  expect(await main().findByText('Loading activity')).toBeTruthy();
 });
 
 it('reads on with the cursor beyond what one request brings', async () => {

@@ -33,11 +33,17 @@ it('applies the reviewed sync plan only after confirming, and asks again wheneve
   await user.click(sync.getByRole('button', { name: 'Apply' }));
   expect(await sync.findByText('Something changed since this list was made. Review the new list before you apply it.')).toBeTruthy();
   expect(screen.getByRole('dialog', { name: 'Update Harnesses' })).toBeTruthy();
+  // A failure stays with what can be tried again, not in a toast beside the success that follows.
+  daemon.override('sync_now', () => Promise.reject({ message: 'the disk is full' }));
+  await user.click(sync.getByRole('button', { name: 'Apply' }));
+  expect(await sync.findByText('the disk is full')).toBeTruthy();
+  daemon.restore('sync_now');
   await user.click(sync.getByRole('button', { name: 'Apply' }));
   await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Update Harnesses' })).toBeNull());
+  expect(screen.queryByText('Harnesses not updated')).toBeNull();
   expect(await screen.findByText('1 conflict remaining.')).toBeTruthy();
   expect(daemon.sent('sync_now').map(args => args.fingerprint)).toEqual([
-    JSON.stringify([true, daemon.conflicts]), 'remaining', JSON.stringify([true, daemon.conflicts]),
+    JSON.stringify([true, daemon.conflicts]), 'remaining', JSON.stringify([true, daemon.conflicts]), JSON.stringify([true, daemon.conflicts]),
   ]);
 
   await user.click(screen.getByRole('button', { name: 'Update Harnesses' }));

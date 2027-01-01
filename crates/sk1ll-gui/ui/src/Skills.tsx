@@ -356,7 +356,7 @@ function LibraryNote({ children, retry, action = retry && { label: 'Retry', run:
 type BrowserEditor = { footer: HTMLElement | null; setEditing: (editing: boolean) => void; writable: boolean; missing: boolean; disconnected?: string; changed: () => void; guard: (state: FileEditState) => void };
 function SkillFilePreview({ query, path, target, revision, editor, links }: { query: () => ContentQuery; path: string; target?: FileTarget; revision: number; editor?: BrowserEditor; links: FileLinks }) {
   const file = useResource(useCallback(() => api.skillFile({ ...query(), path }), [query, path]), revision);
-  return <>{!editor?.missing && <ErrorNotice error={file.error} />}{file.data ? <SkillFile file={file.data} target={target} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
+  return <>{!editor?.missing && <ErrorNotice title="Could not read the file" error={file.error} read={file} />}{file.data ? <SkillFile file={file.data} target={target} links={links} editor={editor && { ...editor, query: query(), reload: file.setData }} /> : file.loading && <Loading />}</>;
 }
 
 function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, editor, canLeave }: { selectedPath: string; /** In the file at `selectedPath`. */ target?: FileTarget; setSelectedPath: (path: string) => void; query: () => ContentQuery; revision: number; editor?: BrowserEditor; canLeave: () => boolean }) {
@@ -368,9 +368,9 @@ function SkillBrowser({ selectedPath, target, setSelectedPath, query, revision, 
   const select = (next: string) => { if (next !== path && canLeave()) setSelectedPath(next); };
   const multiple = (tree.data?.filter(file => file.kind !== 'directory').length ?? 0) > 1;
   if (tree.loading && !tree.data) return <Loading rows={2} />;
-  if (!tree.data?.length) return <><ErrorNotice error={tree.error} />{!tree.error && <p className="text-sm text-muted-foreground">No files.</p>}</>;
+  if (!tree.data?.length) return <><ErrorNotice title="Could not list the files" error={tree.error} read={tree} />{!tree.error && <p className="text-sm text-muted-foreground">No files.</p>}</>;
   return <>
-      <ErrorNotice error={tree.error} />
+      <ErrorNotice title="Could not list the files" error={tree.error} read={tree} />
       <div className={multiple ? 'grid min-w-0 flex-1 grid-rows-[auto_1fr] gap-4 md:grid-cols-[13rem_minmax(0,1fr)] md:grid-rows-[1fr]' : 'flex min-w-0 flex-1 flex-col'}>
         {multiple && <nav aria-label="Files" className="flex max-h-64 min-w-0 flex-col gap-1 overflow-auto md:sticky md:top-0 md:max-h-[calc(100dvh-16rem)] md:self-start">
           {tree.data.map(value => value.kind === 'directory'
@@ -419,7 +419,7 @@ function VariantCompare({ item, base, variants, revision }: { item: string; base
         {others.map(variant => <NativeSelectOption key={variant.hash} value={variant.hash}>{variantLabel(variant)}: {variant.locations[0]?.path}</NativeSelectOption>)}
       </NativeSelect></Field>
     <p className="text-xs text-muted-foreground"><span className="text-destructive-foreground">−</span> lines are only in {baseLabel}; <span className="text-success-foreground">+</span> lines are only in {other ? variantLabel(other) : 'the other variant'}.</p>
-    <ErrorNotice error={diff.error} />
+    <ErrorNotice title="Could not compare them" error={diff.error} read={diff} />
     {diff.loading && diff.data === undefined ? <Loading rows={2} /> : diff.data !== undefined && <DiffView diff={diff.data} label="Variant diff" empty="No textual differences." />}
   </div>;
 }

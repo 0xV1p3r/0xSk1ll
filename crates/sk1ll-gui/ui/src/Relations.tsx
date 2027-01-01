@@ -64,7 +64,7 @@ export function Relations({ entry, item, entries, revision, editable, disconnect
   const declare = (target: ItemRef, kind: RelationKind, source?: string, after?: () => void) =>
     change({ set: [{ target, kind, ...source && { source } }] }, `${nameOf(target)} ${kind === 'requires' ? 'required' : 'recommended'}`, after);
   const data = relations.data;
-  if (!data) return relations.error ? <ErrorNotice title="Could not read the relations" error={relations.error} /> : <Loading />;
+  if (!data) return relations.error ? <ErrorNotice title="Could not read the relations" error={relations.error} read={relations} /> : <Loading />;
   const declared = data.outgoing.filter(link => link.kind !== 'refers'), suggestions = data.outgoing.filter(link => link.kind === 'refers');
   const requires = declared.some(link => link.kind === 'requires');
   // The same two choices wherever something isn't declared yet.
@@ -72,7 +72,7 @@ export function Relations({ entry, item, entries, revision, editable, disconnect
     <Button size="sm" variant="outline" aria-label={`Require ${nameOf(target)}`} disabled={locked} aria-disabled={edit.pending} title={disconnected} onClick={() => declare(target, 'requires', source, after)}>Require</Button>
     <Button size="sm" variant="outline" aria-label={`Recommend ${nameOf(target)}`} disabled={locked} aria-disabled={edit.pending} title={disconnected} onClick={() => declare(target, 'recommends', source, after)}>Recommend</Button></span>;
   return <div className="flex min-w-0 flex-col gap-6">
-    <ErrorNotice title="Could not read the relations" error={relations.error} />
+    <ErrorNotice title="Could not read the relations" error={relations.error} read={relations} />
     {data.problem && <Notice tone="warning" title="Some of this may be missing">{forApp(data.problem)}</Notice>}
     {data.cycles.length > 0 && <Notice tone="warning" title="Requirements go in a circle">
       <ul className="flex flex-col gap-1">{data.cycles.map(cycle => <li key={cycle.join()} className="flex flex-wrap items-center gap-1 [overflow-wrap:anywhere]">{[...cycle, cycle[0]].map((step, i) => <span key={i} className="inline-flex items-center gap-1">{i > 0 && <ArrowRight aria-label="requires" className="size-3" />}{nameOf(step)}</span>)}</li>)}</ul>
@@ -178,7 +178,7 @@ function InHarnesses({ entry, entries, harnesses, revision, disconnected, change
       {reason === 'off' && needed?.id && <Button size="sm" variant="outline" aria-label={`Turn on ${nameOf(needs)} in ${harness}`} disabled={!!disconnected || !shown} aria-disabled={pending.has(here)} title={disconnected} onClick={() => { if (!pending.has(here)) void turnOn(harness, needed); }}>Turn on</Button>}</li>;
   };
   return <Section title="Requirements in this Machine's Harnesses">
-    <ErrorNotice title="Could not read the Assignment" error={own_.error} />
+    <ErrorNotice title="Could not read the Assignment" error={own_.error} read={own_} />
     {harnesses.length ? <ul aria-label="Requirements by Harness" className={list}>{harnesses.map(({ harness, enabled, unmet }) => <li key={harness} aria-label={harness} className="flex flex-col gap-2 px-3 py-2">
       <div className="flex flex-wrap items-center gap-2"><span className="font-medium">{harness}</span>
         {unmet.length ? <Badge variant={enabled ? 'warning' : 'outline'}>{enabled ? 'Something is missing' : `${entry.name} is off here`}</Badge> : <Badge variant={enabled ? 'success' : 'outline'}>{enabled ? 'Has all it needs' : `${entry.name} is off here`}</Badge>}

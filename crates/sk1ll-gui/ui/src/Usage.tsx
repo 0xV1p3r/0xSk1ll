@@ -120,11 +120,11 @@ export function Usage({ entry, item, missing, status, peers, revision }: { entry
     </summary>
     {open && <>
       <Heading>This Machine · {status.machine_id}</Heading>
-      {explanation.error && <div className="border-t p-2"><ErrorNotice title="Could not explain this Machine's Harnesses" error={explanation.error} /></div>}
+      {explanation.error && <div className="border-t p-2"><ErrorNotice title="Could not explain this Machine's Harnesses" error={explanation.error} read={explanation} /></div>}
       {explained && explanation.error && <p className="border-t px-3 py-2 text-warning-foreground">This is the last answer and may be out of date.</p>}
       {explained ? <ThisMachine explanation={explained} rule={entry.type === 'rule'} />
         : explanation.error || missing ? <ul className="border-t">{row(self)}</ul> : <div className="border-t p-3"><Loading rows={2} /></div>}
-      {peers.error && !peers.data && <div className="border-t p-2"><ErrorNotice title="Could not read the linked Machines" error={peers.error} /></div>}
+      {peers.error && !peers.data && <div className="border-t p-2"><ErrorNotice title="Could not read the linked Machines" error={peers.error} read={peers} /></div>}
       {others.length > 0 && <><Heading>Linked Machines, as each last reported</Heading>
         <ul aria-label="Linked Machines" className="divide-y border-t">{others.map(row)}</ul></>}
     </>}

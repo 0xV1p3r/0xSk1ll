@@ -134,7 +134,10 @@ export function Draft({ revision, status, peers, changed, target, session, resol
   const stopSuggesting = () => { asked.current++; setSuggestion({ pending: false, error: '' }); };
   const push = useMutation(changed, 'Push failed');
   const saving = committing.pending || restoring.pending;
-  const pushNow = () => void push.run(api.push, value => { setResult(undefined); toast(pushToast(value)); });
+  const resetPush = push.reset, backedUp = !status.report.unpushed.length;
+  // Everything went out meanwhile, whoever pushed it.
+  useEffect(() => { if (backedUp) resetPush(); }, [backedUp, resetPush]);
+  const pushNow = () => void push.run(api.push, value => { setResult(undefined); toast({ id: 'push', ...pushToast(value) }); });
   // Latch changes across refreshes, even if an item later returns to its reviewed content. A running commit or Restore
   // changes the Draft itself; when it fails, this looks again.
   useEffect(() => {
@@ -202,7 +205,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
   const clashes = status.report.clashes;
   const keepItems = keep?.all ? clashes : keep?.items ?? [];
   const allExpanded = !!data?.length && data.every(entry => expanded.includes(entry.item));
-  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull from backup'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast(pullToast(value)); }} onDone={changed} />;
+  const pullAction = (size: 'sm' | 'default') => canPull && <Action label={fromPeer ? 'Finish update' : 'Pull from backup'} failure={fromPeer ? 'Update not finished' : 'Pull failed'} size={size} action={async () => { const value = await api.pull(); setPull(value); setKept(undefined); toast({ id: 'pull', ...pullToast(value) }); }} onDone={changed} />;
   const { unpushed, push_refused: refused } = status.report;
   const pushFailed = !!result?.pushError && unpushed.some(item => result.items.includes(item));
   const reason = refused ? `The backup refused the last push: ${refused}. Fix what it names and commit the fix.`
@@ -291,7 +294,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
         onClick={event => openRestore(event.currentTarget, items)}>Discard changes {items.length > 0 ? `(${items.length})` : ''}</Button></>}
       {!!data?.length && <Button variant="outline" onClick={() => setExpanded(allExpanded ? [] : data.map(entry => entry.item))}>{allExpanded ? 'Collapse all' : 'Expand all diffs'}</Button>}
     </PanelToolbar>}
-    {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" /></Inset>}
+    {error && <Inset><ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} /></Inset>}
     {push.error && <Inset><ErrorNotice error={push.error} title="Push failed" /></Inset>}
     {result && <Inset focusRef={completion}><Notice title="Commit complete" tone="success" action={<div className="flex gap-2">{resolve && apart.map((value, i) => <Button key={value.source} size="sm" variant="outline" onClick={() => resolve(value.source)}>Review and merge{apart.length > 1 ? ` ${apartNames[i]}` : ''}</Button>)}{dismissResult}</div>}>
       <code className="font-mono text-xs">{result.sha}</code>{result.pushed ? ' Pushed to the backup.' : ' Saved on this Machine.'}{reaches && ` ${reaches}`}</Notice></Inset>}
@@ -321,7 +324,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
         onKeyDown={(event: KeyboardEvent) => { if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) { event.preventDefault(); if (!event.repeat) submitCommit(); } }}><DialogHeader><DialogTitle>Commit changes</DialogTitle>
         <DialogDescription>{commitReview?.items.length ? `Saves ${plural(commitReview.items.length, 'Draft item')} to this Machine's history.${apart.length ? ` ${reaches}` : linked ? ' Linked Machines apply the commit automatically, without asking.' : ''} Expand an item to review its diff.` : 'No selected items remain in Draft.'}</DialogDescription></DialogHeader>
         {commitReview && <ReviewNotice review={commitReview} disabled={reviewDisabled || loading} accept={acceptCommit} />}
-        <ErrorNotice error={error} title="Could not read the Draft" />
+        <ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} />
         <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message" placeholder={suggestion.pending ? 'Suggesting a message…' : undefined} aria-busy={suggestion.pending || undefined}
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
         {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
@@ -353,7 +356,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
       </DialogHeader>
         {restoreReview && <ReviewNotice review={restoreReview} disabled={reviewDisabled || loading}
           accept={() => setRestore({ review: confirmReview(restoreReview) })} />}
-        <ErrorNotice error={error} title="Could not read the Draft" /><ErrorNotice error={restoring.error} title="Changes not discarded" /><DialogFooter>
+        <ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} /><ErrorNotice error={restoring.error} title="Changes not discarded" /><DialogFooter>
           <Button variant="outline" disabled={restoring.pending} onClick={() => setRestore(undefined)}>Cancel</Button>
           <Button variant="destructive" disabled={!restoreCount || !!restoreReview?.changes.length || reviewDisabled} onClick={submitRestore}><Pending pending={restoring.pending}>Discard changes</Pending></Button>
         </DialogFooter></DialogContent>

@@ -90,12 +90,12 @@ export function ConnectionPage({ socket, error, apiMismatch = false, covers = fa
   </Frame>;
   return <Frame focusTitle={covers} theme={!covers} title="Daemon is not running" description="The Daemon keeps this Machine's Harnesses in step and serves this window. The connection retries automatically.">
     {info?.default_socket && info.binary && <div className="flex flex-col items-start gap-2">
-      <Button disabled={start.pending || !!started} onClick={() => void start.run(api.startDaemon, setStarted)}>
-        <Pending pending={start.pending}>{started ? <><Check data-icon="inline-start" />Daemon started</> : 'Start the Daemon'}</Pending></Button>
+      <Button disabled={start.pending || (!!started && !slow)} onClick={() => { setStarted(undefined); setSlow(false); void start.run(api.startDaemon, setStarted); }}>
+        <Pending pending={start.pending}>{slow ? 'Start again' : started ? <><Check data-icon="inline-start" />Daemon started</> : 'Start the Daemon'}</Pending></Button>
       <p className="text-xs text-muted-foreground">{how} <span className="font-mono break-all">{info.binary}</span></p>
       <div className="whitespace-pre-line"><ErrorNotice error={start.error} title="Could not start the Daemon" /></div></div>}
     {info?.default_socket && !info.binary && <Notice title="The sk1ll command is not installed">Install it, for example with <code className="font-mono">cargo install --path crates/sk1ll-cli</code> in the 0xSk1ll source, then start the Daemon here.</Notice>}
-    {slow && log && <Notice title="The Daemon has not answered yet">Check its log for the reason:<div><CopyCommand command={log} /></div></Notice>}
+    {slow && log && <Notice title="The Daemon has not answered yet">Check its log for the reason, or start it again:<div><CopyCommand command={log} /></div></Notice>}
     <Collapsible defaultOpen={!info || !info.default_socket || !info.binary} key={String(!!info)}>
       <CollapsibleTrigger render={<Button variant="ghost" size="sm" className="group/start -ml-2" />}><ChevronRight data-icon="inline-start" className="transition-transform group-data-panel-open/start:rotate-90" />Start it yourself</CollapsibleTrigger>
       <CollapsibleContent className="flex flex-col gap-3 pt-2">
@@ -228,7 +228,7 @@ function HarnessStep({ revision, toggle, onFound, declined, setDeclined }: {
   const missing = choices.data?.filter(choice => !choice.installed && !choice.enabled) ?? [];
   const set = (choice: HarnessChoice, enabled: boolean) => { setChanging(choice.name); void toggle.run(() => api.setSetupHarness(choice.name, enabled), next => choices.setData(next)).finally(() => setChanging(undefined)); };
   return <div className="flex flex-col gap-3">
-    <ErrorNotice error={choices.error || candidates.error || toggle.error} />
+    <ErrorNotice title="Could not look for Harnesses" error={choices.error || candidates.error} read={choices.error ? choices : candidates} /><ErrorNotice title="Harness not changed" error={toggle.error} />
     {choices.data && !shown.length && !found.length && <Notice title="No Harnesses found">Install an agent tool such as Claude Code or Codex, or add a Harness to machine.toml. You can continue now and add one later.</Notice>}
     {shown.length > 0 && <ul className="flex flex-col divide-y rounded-lg border" aria-label="Harnesses">{shown.map(choice => <li key={choice.name}>
       <label className="flex cursor-pointer items-start gap-3 p-3">
