@@ -312,6 +312,19 @@ it('pushes with a commit only when asked while the backup is not automatic', asy
   expect(daemon.calls.map(call => call.cmd).filter(cmd => cmd === 'commit' || cmd === 'push')).toEqual(['commit', 'push']);
 });
 
+it.each([false, true])('tries once on commit unless authorization is paused (%s)', async paused => {
+  const { daemon, user } = launch('backup', { hash: '#/draft' });
+  await heading('Draft');
+  Object.assign(daemon.status.backup!, { on_commit: true, authorization_required: paused });
+  await notify('status');
+  await user.click(await screen.findByRole('button', { name: 'Commit (2)' }));
+  const commit = await dialog('Commit changes');
+  await commit.findByText(paused ? /Backup is paused/ : /will try once/);
+  await user.click(commit.getByRole('button', { name: 'Commit' }));
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Commit changes' })).toBeNull());
+  expect(daemon.sent('push')).toHaveLength(paused ? 0 : 1);
+});
+
 it('offers an edited message only for items it was written for', async () => {
   const { user } = launch('linked', { hash: '#/draft' });
   await user.click(await screen.findByRole('checkbox', { name: 'Select rule:style' }));

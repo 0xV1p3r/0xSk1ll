@@ -48,8 +48,13 @@ impl Standing {
                 }
                 _ => {}
             }
-            let automatic = MachineConfig::load(config).is_ok_and(|config| config.backup.automatic);
-            standing.backup = Some(BackupStanding { url, automatic, state });
+            let policy = MachineConfig::load(config).map(|config| config.backup).unwrap_or_default();
+            standing.backup = Some(BackupStanding {
+                url,
+                automatic: policy.automatic && !policy.on_commit,
+                on_commit: policy.on_commit,
+                state,
+            });
         }
         for (id, commit) in exchange::peer_tips(root).unwrap_or_default() {
             match relation(&commit) {

@@ -115,6 +115,23 @@ it('forks an Import and adopts an Unmanaged skill\'s chosen variant before openi
   await waitFor(() => expect(document.activeElement).toBe(review));
 });
 
+it('adds the bundled sk1ll skill once and opens the personal copy', async () => {
+  const { daemon, user } = launch('linked', { hash: '#/library' });
+  await heading('Library');
+  await user.click(await screen.findByRole('button', { name: 'New' }));
+  await user.click(await screen.findByRole('menuitem', { name: 'Add sk1ll skill…' }));
+  const form = await dialog('Add sk1ll skill');
+  expect(daemon.sent('create_item')).toHaveLength(0);
+  await user.click(form.getByRole('button', { name: 'Add to Draft' }));
+  await dialog('sk1ll');
+  expect(daemon.sent('create_item')).toEqual([{ request: { kind: 'skill', name: 'sk1ll', bundled: 'sk1ll' } }]);
+  await user.keyboard('{Escape}');
+  await screen.findByRole('row', { name: /^View Personal sk1ll, Added/ });
+  await user.click(screen.getByRole('button', { name: 'New' }));
+  await screen.findByRole('menuitem', { name: 'New Skill' });
+  expect(screen.queryByRole('menuitem', { name: 'Add sk1ll skill…' })).toBeNull();
+});
+
 it('creates, renames and deletes personal items in the Draft, refusing names already taken', async () => {
   const { daemon, user } = launch('linked', { hash: '#/library' });
   await heading('Library');

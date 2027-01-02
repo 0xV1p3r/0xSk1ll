@@ -229,6 +229,8 @@ fn status_golden() -> Value {
     let backup = |state| BackupView {
         url: "git@github.com:dev/skills.git".into(),
         automatic: true,
+        on_commit: false,
+        authorization_required: false,
         state,
         confirmed: Some(Confirmed { commit: "9f3c2a17d4e1".into(), at: 1_760_000_000 }),
         error: Some("could not resolve host github.com".into()),
@@ -236,10 +238,11 @@ fn status_golden() -> Value {
     let changes = [
         BackupChange::Set { url: "git@github.com:dev/skills.git".into() },
         BackupChange::Remove,
+        BackupChange::OnCommit,
         BackupChange::Automatic { enabled: false },
     ];
     let _every = |c: &BackupChange| match c {
-        BackupChange::Set { .. } | BackupChange::Remove | BackupChange::Automatic { .. } => (),
+        BackupChange::Set { .. } | BackupChange::Remove | BackupChange::OnCommit | BackupChange::Automatic { .. } => (),
     };
     let linked = StatusView {
         machine_id: "workstation".into(),

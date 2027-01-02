@@ -17,10 +17,19 @@ pub(crate) enum BackupCmd {
     },
     /// Back up nowhere (the remote keeps what it has)
     Remove,
+    /// Choose when to push to the backup
+    Mode { mode: Mode },
     /// Push every commit on its own, or only with `sk1ll push`
     Auto { state: Switch },
     /// Fetch from the backup to see where it stands, applying nothing
     Check,
+}
+
+#[derive(Clone, clap::ValueEnum)]
+pub(crate) enum Mode {
+    Manual,
+    OnCommit,
+    Automatic,
 }
 
 pub(crate) fn run(s: &Session, command: Option<BackupCmd>) -> Result<()> {
@@ -30,6 +39,11 @@ pub(crate) fn run(s: &Session, command: Option<BackupCmd>) -> Result<()> {
         Some(BackupCmd::Check) => s.block(s.client.call::<ep::CheckBackup>((), &()))?,
         Some(BackupCmd::Set { url }) => change(BackupChange::Set { url })?,
         Some(BackupCmd::Remove) => change(BackupChange::Remove)?,
+        Some(BackupCmd::Mode { mode }) => change(match mode {
+            Mode::OnCommit => BackupChange::OnCommit,
+            Mode::Automatic => BackupChange::Automatic { enabled: true },
+            Mode::Manual => BackupChange::Automatic { enabled: false },
+        })?,
         Some(BackupCmd::Auto { state }) => change(BackupChange::Automatic { enabled: state.on() })?,
     };
     match view {
@@ -43,10 +57,23 @@ fn print(view: &BackupView) {
     println!("backup: {}", terminal_text(&view.url));
     println!("{}", state(view));
     println!("{}", confirmed(view));
-    println!("commits are pushed {}", if view.automatic { "on their own" } else { "with `sk1ll push`" });
+    println!(
+        "commits are pushed {}",
+        if view.on_commit {
+            "once when you commit a Draft"
+        } else if view.automatic {
+            "on their own"
+        } else {
+            "with `sk1ll push`"
+        }
+    );
 }
 
 fn state(view: &BackupView) -> String {
+    if view.authorization_required {
+        let retry = if view.state == BackupState::Pending { "sk1ll push" } else { "sk1ll backup check" };
+        return format!("backup needs authorization. Retry with `{retry}`");
+    }
     let state = match view.state {
         BackupState::Current => "it has every commit of this Machine",
         BackupState::Pending if view.automatic => "this Machine has commits it doesn't have yet",
@@ -74,6 +101,6 @@ fn confirmed(view: &BackupView) -> String {
 /// What `sk1ll status` says about it, on one line; nothing while all is well.
 pub(crate) fn status_line(view: &BackupView) -> Option<String> {
     let first = state(view).replace('\n', "; ");
-    (view.state != BackupState::Current || view.error.is_some())
+    (view.authorization_required || view.state != BackupState::Current || view.error.is_some())
         .then(|| format!("backup: {first} ({})", confirmed(view)))
 }

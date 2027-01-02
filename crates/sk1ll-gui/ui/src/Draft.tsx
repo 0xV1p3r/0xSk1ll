@@ -209,10 +209,10 @@ export function Draft({ revision, status, peers, changed, target, session, resol
   const { unpushed, push_refused: refused } = status.report;
   const pushFailed = !!result?.pushError && unpushed.some(item => result.items.includes(item));
   const reason = refused ? `The backup refused the last push: ${refused}. Fix what it names and commit the fix.`
-    : pushFailed ? result.pushError : backup?.error ? `The backup is out of reach: ${backup.error}`
+    : backup?.authorization_required ? 'Backup needs authorization.' : pushFailed ? result.pushError : backup?.error ? `The backup is out of reach: ${backup.error}`
     : backup?.automatic ? 'On the way to the backup in the background.' : undefined;
   const pushButton = <Button size="sm" variant="outline" disabled={push.pending} onClick={pushNow}>Push to backup</Button>;
-  const waiting = !!refused || pushFailed || !!backup?.error;
+  const waiting = !!refused || pushFailed || !!backup?.authorization_required || !!backup?.error;
 
   // An edited message belongs to the items it was written for, also once some more are checked.
   const editedFor = (items: string[]) => { const edited = memory.current.message; return edited?.items.some(item => items.includes(item)) ? edited : undefined; };
@@ -244,7 +244,7 @@ export function Draft({ revision, status, peers, changed, target, session, resol
       const committed = await saveReviewed(commitReview, review => setCommit(value => value && { ...value, review }),
         () => api.commit({ items: commitReview.items, message: commit.message, reviewed: reviewedItems(commitReview) }));
       if (!committed) return;
-      if (!backup || backup.automatic || !pushAfterCommit) return committed;
+      if (!backup || backup.automatic || backup.authorization_required || (!backup.on_commit && !pushAfterCommit)) return committed;
       // The commit stands whatever becomes of the push.
       try { await api.push(); return { ...committed, pushed: true }; } catch (e) { return { ...committed, pushError: errorMessage(e) }; }
     }, value => {
@@ -331,7 +331,9 @@ export function Draft({ revision, status, peers, changed, target, session, resol
         <ErrorNotice error={error} title="Could not read the Draft" read={{ loading, refresh }} />
         <Field><FieldLabel htmlFor="commit-message">Message</FieldLabel><Textarea id="commit-message" placeholder={suggestion.pending ? 'Suggesting a message…' : undefined} aria-busy={suggestion.pending || undefined}
           value={commit?.message ?? ''} disabled={committing.pending} onChange={e => editMessage(e.target.value)} /></Field>
-        {backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
+        {backup?.authorization_required ? <p className="text-sm">Backup is paused until you retry authorization.</p>
+          : backup?.on_commit ? <p className="text-sm">After committing, 0xSk1ll will try once to push all pending commits.</p>
+          : backup && !backup.automatic && <Field orientation="horizontal"><Checkbox id="push-after-commit" checked={pushAfterCommit} onCheckedChange={setPushAfterCommit} disabled={committing.pending} /><FieldLabel htmlFor="push-after-commit">Push to backup after the commit</FieldLabel></Field>}
         <ErrorNotice error={suggestion.error} title="Could not suggest a commit message" /><ErrorNotice error={committing.error} title="Commit failed" /><DialogFooter>
           <span className="mr-auto hidden self-center text-xs text-muted-foreground sm:inline"><kbd className="rounded border px-1 font-mono text-[10px]">Ctrl Enter</kbd> to commit</span>
           <Button variant="outline" disabled={committing.pending} onClick={closeCommit}>Cancel</Button>

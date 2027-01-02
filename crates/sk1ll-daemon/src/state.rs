@@ -58,6 +58,9 @@ pub struct PullRecord {
     /// The backup refused to take `commit` for good, until `HEAD` moves on.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
     pub push_refused: Option<PushRefusal>,
+    /// Stop unattended attempts even across restarts and new commits.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
+    pub backup_authorization_required: bool,
     /// This Machine has committed a Draft.
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "std::ops::Not::not")]
     pub draft_commit_complete: bool,

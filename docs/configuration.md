@@ -380,11 +380,12 @@ If `collections.toml` can't be read, a Machine that has a collection on or off d
 
 ## Backup
 
-`[backup]` in `machine.toml` has one key, which `sk1ll backup auto on` sets:
+Use `sk1ll backup mode manual`, `on-commit` or `automatic` to set both flags together. Both default to false (Manual). If both are true in a hand-edited file, On commit takes precedence.
 
 ```toml
 [backup]
-automatic = true   # push every commit in the background; default: false
+automatic = false  # background pushes with retries
+on_commit = true   # one attempt after committing a Draft
 ```
 
 The backup itself is the skills repo's `origin` remote. See [Back up to a Git remote](machines.md#back-up-to-a-git-remote).

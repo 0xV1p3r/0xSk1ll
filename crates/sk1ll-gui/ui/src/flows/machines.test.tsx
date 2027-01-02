@@ -351,8 +351,16 @@ it('sets up a Git backup, says what it is known to have, and stops it', async ()
   daemon.restore('change_backup');
   await user.click((await backup()).getByRole('button', { name: 'Set up backup' }));
   expect(await (await backup()).findByText('Missing commits from this Machine')).toBeTruthy();
-  await user.click((await backup()).getByRole('checkbox', { name: 'Back up every commit automatically' }));
-  await user.click((await backup()).getByRole('button', { name: 'Push to backup' }));
+  await user.click((await backup()).getByRole('radio', { name: 'On commit' }));
+  await waitFor(() => expect(daemon.status.backup?.on_commit).toBe(true));
+  await user.click((await backup()).getByRole('radio', { name: 'Automatic' }));
+  await waitFor(() => expect(daemon.status.backup?.automatic).toBe(true));
+  daemon.status.backup!.authorization_required = true;
+  await notify('status');
+  await screen.findByText(/Backup needs authorization/);
+  await user.click(screen.getByRole('button', { name: 'Retry' }));
+  await waitFor(() => expect(screen.queryByText(/Backup needs authorization/)).toBeNull());
+  expect(daemon.sent('push')).toHaveLength(1);
   expect(await (await backup()).findByText('Has every commit from this Machine')).toBeTruthy();
   expect((await backup()).getByText('9f3c2a17')).toBeTruthy();
   daemon.status.backup!.error = 'Could not resolve host';
@@ -362,6 +370,6 @@ it('sets up a Git backup, says what it is known to have, and stops it', async ()
   await user.click((await dialog('Stop backing up?')).getByRole('button', { name: 'Remove backup' }));
   expect(await (await backup()).findByRole('button', { name: 'Set up backup' })).toBeTruthy();
   expect(daemon.sent('change_backup').slice(1).map(sent => sent.change)).toEqual([
-    { do: 'set', url: '/media/drive/skills.git' }, { do: 'automatic', enabled: true }, { do: 'remove' }]);
+    { do: 'set', url: '/media/drive/skills.git' }, { do: 'on_commit' }, { do: 'automatic', enabled: true }, { do: 'remove' }]);
   expect(main().queryByText('Could not reach the backup')).toBeNull();
 });

@@ -16,6 +16,8 @@ const widthIdx = args.indexOf("--width");
 if (widthIdx >= 0) { width = Number(args[widthIdx + 1]); args.splice(widthIdx, 2); }
 // States a scenario only reaches after some input. Each step focuses an element and types into it, picks its option, or clicks it.
 const states = {
+  "library-sk1ll": { scenario: "default", steps: [
+    { at: "#main button", text: "New", click: true }, { at: "[role=menuitem]", text: "Add sk1ll skill", click: true }] },
   "library-search": { scenario: "repo-findings", steps: [
     { at: "#skill-search", type: "pull request" }, { at: "#skill-harness", pick: "claude" }] },
   "library-item": { scenario: "default", steps: [
@@ -83,6 +85,8 @@ const states = {
     { at: 'button[aria-label="Use attic"]', click: true }, { at: "[role=dialog] button", text: "Find Machine", click: true },
     { at: "[role=dialog] button", text: "Set up a dedicated key", click: true }, { at: "[role=dialog] button", text: "Add it by hand" }] },
   "resolve": { scenario: "diverged", steps: [{ at: "#main button", text: "Review and merge", click: true }] },
+  "backup-modes": { scenario: "backup-auth", steps: [
+    { at: "nav button", text: "Settings", click: true }, { at: '#main button', text: 'Change remote' }] },
   "settings": { scenario: "default", steps: [{ at: "nav button", text: "Settings", click: true }] },
   "draft": { scenario: "default", steps: [{ at: "nav button", text: "Draft", click: true }] },
   "library-history": { scenario: "default", steps: [
@@ -137,7 +141,7 @@ const states = {
     { at: "input[value=clone]", click: true }, { at: "button", text: "Continue", click: true }] },
 };
 const scenarios = args.length ? args : [
-  "default", "empty", "alone", "backup", "first-run", "review", "request", "diverged", "unreachable", ...Object.keys(states),
+  "default", "empty", "alone", "backup", "backup-auth", "first-run", "review", "request", "diverged", "unreachable", ...Object.keys(states),
 ];
 const chrome = process.env.CHROME_PATH ?? "google-chrome";
 mkdirSync(out, { recursive: true });

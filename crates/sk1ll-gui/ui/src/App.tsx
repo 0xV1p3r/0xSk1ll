@@ -414,6 +414,13 @@ export function App() {
         <div className="flex flex-col gap-1"><h1 ref={heading} tabIndex={-1} className="rounded-sm text-2xl font-semibold tracking-tight outline-none focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ring">{screen}</h1>
           {screens[screen].description && <p className="text-sm text-muted-foreground">{screens[screen].description}</p>}</div>
         <AppUpdateNotice canLeave={canLeaveForUpdate} />
+        {status.backup?.authorization_required && <Alert variant="warning" role="status" className="flex flex-wrap items-center gap-3">
+          <TriangleAlert /><AlertTitle className="min-w-0 flex-1">Backup needs authorization. Unlock your SSH agent or check your Git credentials, then retry.</AlertTitle>
+          <Button size="sm" variant="outline" onClick={() => {
+            if (status.backup?.state === 'pending') void runAction('push', 'Pushing…', 'Push failed', async () => pushToast(await api.push()));
+            else void runAction('check-backup', 'Checking backup…', 'Backup check failed', async () => { await api.checkBackup(); return { title: 'Backup checked' }; });
+          }}>Retry</Button>
+        </Alert>}
         <VersionNotices status={status} app={appVersion} />
         <ErrorNotice error={error} />
         {status.divergences?.map(value => { const name = sourceName(value.source, peers.data); return <Alert key={value.source} variant="warning" role="status" className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg px-3 py-2.5 *:[svg]:translate-y-0">

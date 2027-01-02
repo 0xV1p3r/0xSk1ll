@@ -269,10 +269,14 @@ impl Daemon {
     /// `POST /backup`.
     pub(crate) async fn change_backup(self: &Arc<Self>, change: BackupChange) -> Result<Option<BackupView>> {
         match change {
-            BackupChange::Automatic { enabled } => {
+            BackupChange::Automatic { .. } | BackupChange::OnCommit => {
                 let _harnesses = self.harness_changes.lock().await;
                 self.blocking(move |d, eng| {
-                    MachineConfig::set_automatic_backup(&d.cfg.machine_config, enabled)?;
+                    if let BackupChange::Automatic { enabled } = change {
+                        MachineConfig::set_automatic_backup(&d.cfg.machine_config, enabled)?;
+                    } else {
+                        MachineConfig::set_backup_on_commit(&d.cfg.machine_config)?;
+                    }
                     d.reconcile(eng).map(drop)
                 })
                 .await?;
@@ -367,6 +371,10 @@ impl Daemon {
     }
 }
 
+fn automatic_push(backup: &BackupView) -> bool {
+    backup.automatic && !backup.authorization_required && backup.state == BackupState::Pending
+}
+
 /// Pushes commits on their own while automatic backup is on: once per new
 /// `HEAD`, and after a failure that may pass (out of reach, timed out) a few
 /// more times, further and further apart. A push the backup rejected waits
@@ -378,7 +386,7 @@ pub(crate) async fn back_up_automatically(d: Arc<Daemon>) {
     loop {
         let (head, url, wanted) = {
             let v = view.borrow_and_update();
-            let backup = v.backup.as_ref().filter(|b| b.automatic && b.state == BackupState::Pending);
+            let backup = v.backup.as_ref().filter(|b| automatic_push(b));
             (v.report.baseline.clone(), backup.map(|b| b.url.clone()), backup.is_some())
         };
         if (&tried.0, &tried.1) != (&head, &url) {
@@ -396,7 +404,7 @@ pub(crate) async fn back_up_automatically(d: Arc<Daemon>) {
                 let before = (tried.0.clone(), tried.1.clone());
                 while view.changed().await.is_ok() {
                     let v = view.borrow_and_update();
-                    let url = v.backup.as_ref().filter(|b| b.automatic).map(|b| b.url.clone());
+                    let url = v.backup.as_ref().filter(|b| automatic_push(b)).map(|b| b.url.clone());
                     if (v.report.baseline.clone(), url) != before {
                         return;
                     }
@@ -413,6 +421,9 @@ pub(crate) async fn back_up_automatically(d: Arc<Daemon>) {
                 d.note(|lc| lc.set_backup_error(Some(e)));
                 tried.2 = ATTEMPTS;
                 continue;
+            }
+            Err(e) if d.view().backup.is_some_and(|b| b.authorization_required) => {
+                tracing::info!("automatic backup paused for authorization: {e}");
             }
             Err(e) => tracing::info!("automatic backup: {e}; trying again later"),
         }

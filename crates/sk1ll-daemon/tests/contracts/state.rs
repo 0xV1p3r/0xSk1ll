@@ -16,6 +16,7 @@ fn blocked() -> PullRecord {
             items: vec!["skill:pdf".parse().unwrap()],
         },
         push_refused: None,
+        backup_authorization_required: false,
         draft_commit_complete: true,
     }
 }

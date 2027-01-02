@@ -95,7 +95,9 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   }, [memory]);
   const editors = useResource(loadEditors, 0);
 
-  const [creating, setCreating] = useState<'skill' | 'rule'>();
+  const [creationMode, setCreating] = useState<'skill' | 'rule' | 'sk1ll'>();
+  const bundled = creationMode === 'sk1ll';
+  const creating = bundled ? 'skill' : creationMode;
   const [created, setCreated] = useState<{ key: string; kind: 'skill' | 'rule' }>();
   const [name, setName] = useState(''), [description, setDescription] = useState('');
   const creation = useMutation(changed, `Could not create the ${kindLabel(creating)}`);
@@ -104,9 +106,9 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
   const [nameTouched, setNameTouched] = useState(false);
   // The list can already hold the new item while its creation is still pending.
   // Without one, a new Skill starts out with an error and its Harness can't tell when to load it.
-  const describe = creating === 'skill' && !description.trim();
+  const describe = creationMode === 'skill' && !description.trim();
   const nameError = createPending ? '' : !name ? 'Enter a name' : !validName(name) ? nameRule : creating && nameTaken(entries, creating, name) ? 'This name is already taken.' : '';
-  const startCreate = useCallback((kind: 'skill' | 'rule') => { setName(''); setNameTouched(false); setDescription(''); resetCreation(); setCreating(kind); }, [resetCreation]);
+  const startCreate = useCallback((kind: 'skill' | 'rule' | 'sk1ll') => { setName(kind === 'sk1ll' ? kind : ''); setNameTouched(false); setDescription(''); resetCreation(); setCreating(kind); }, [resetCreation]);
 
   const [selected, setSelected] = useState<Selection>();
   const visits = useRef(0);
@@ -275,7 +277,9 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         <span role="status" className="sr-only">{contents.searching ? 'Searching file contents' : search.trim() ? `${plural(visible.length, 'item')} found` : ''}</span></Field>
       <FilterBar filters={active} change={changeFilters} tags={tags} harnesses={harnesses} collections={groups} linked={linked} withDiagnostics={entries.filter(value => findingsOf(value).length > 0).length} clear={() => clear(false)} />
       <div className="ml-auto flex flex-wrap gap-2"><SavedSearches searches={marks.searches} current={current.search || isFiltered(active) ? current : undefined} collection={collectionName} disabled={!view || !!disconnected} run={run} saved={setMarks} /><DeletedItems request={handoff.deleted ? handoff : undefined} revision={revision} disconnected={disconnected} changed={changed} reviewDraft={reviewDraft} />
-      <DropdownMenu><DropdownMenuTrigger render={<Button />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem></DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu></div>
+      <DropdownMenu><DropdownMenuTrigger render={<Button />}>New<ChevronDown data-icon="inline-end" /></DropdownMenuTrigger><DropdownMenuContent align="end"><DropdownMenuGroup><DropdownMenuItem onClick={() => startCreate('skill')}>New Skill</DropdownMenuItem><DropdownMenuItem onClick={() => startCreate('rule')}>New Rule</DropdownMenuItem>
+        {!nameTaken(entries, 'skill', 'sk1ll') && <DropdownMenuItem onClick={() => startCreate('sk1ll')}>Add sk1ll skill…</DropdownMenuItem>}
+      </DropdownMenuGroup><DropdownMenuSeparator /><DropdownMenuGroup><DropdownMenuItem onClick={addImport}>Add Import…</DropdownMenuItem></DropdownMenuGroup></DropdownMenuContent></DropdownMenu></div>
     </PanelToolbar>
     {contents.error && <LibraryNote retry={contents.retry}>Could not search file contents: {contents.error} Names, descriptions and tags are still searched.</LibraryNote>}
     {contents.results?.truncated && <LibraryNote>The search stopped at its limit, so some file contents may be missing. Search for something more specific.</LibraryNote>}
@@ -332,14 +336,16 @@ export function Skills({ fileEditState, entries, revision, changed, reviewDraft,
         : !checklist && <div className="flex gap-2"><Button onClick={() => startCreate('skill')}>New Skill</Button><Button variant="outline" onClick={() => startCreate('rule')}>New Rule</Button><Button variant="outline" onClick={addImport}>Add Import</Button></div>}>{!entries.length ? 'Create a Skill or Rule, or import Skills from a git repo.'
         : isFiltered(active) ? 'Change the search or the filters.' : 'No name, description, tag or file matches this search.'}</Nothing>}</Panel>
     <BulkBar selection={selection} shown={shownSelected} showAll={() => { setFilters(noFilters); setSearch(''); }} known={tags} collections={collections} linked={linked} disconnected={disconnected} changed={changed} />
-    <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>New {kindLabel(creating)}</DialogTitle>
+    <Dialog open={!!creating} onOpenChange={open => { if (!open && !createPending) setCreating(undefined); }}><DialogContent busy={createPending}><DialogHeader><DialogTitle>{bundled ? 'Add sk1ll skill' : `New ${kindLabel(creating)}`}</DialogTitle>
       <DialogDescription>Available right away in Harnesses where new {creating === 'rule' ? 'Rules' : 'Skills'} are on.{!!peers.data?.peers.length && ' Linked Machines get it after you commit.'}</DialogDescription></DialogHeader>
-      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !describe && !createPending) void creation.run(() => api.createItem({ kind: creating, name, description: description.trim() || undefined }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
+      <form className="flex flex-col gap-4" onSubmit={event => { event.preventDefault(); setNameTouched(true); if (creating && !nameError && !describe && !createPending) void creation.run(() => api.createItem({ kind: creating, name, ...(bundled ? { bundled: 'sk1ll' } : { description: description.trim() || undefined }) }), () => setCreated({ key: `${creating}:${name}`, kind: creating })); }}>
+      {bundled ? <p className="text-sm">This skill teaches agents to manage skills with the sk1ll CLI. You’ll get an editable Personal Skill in your Draft. It won’t update when you upgrade 0xSk1ll.</p> :
       <FieldGroup><Field data-invalid={nameTouched && !!nameError}><FieldLabel htmlFor="new-name">Name</FieldLabel><Input id="new-name" value={name} readOnly={createPending} onBlur={() => setNameTouched(true)} onChange={event => { setName(event.target.value); setNameTouched(true); }} aria-invalid={nameTouched && !!nameError} aria-describedby="name-error" />{nameTouched && nameError ? <FieldError id="name-error">{nameError}</FieldError> : <p id="name-error" className="text-xs text-muted-foreground">{nameRule}</p>}</Field>
       <Field><FieldLabel htmlFor="new-description">{creating === 'rule' ? 'Description (optional)' : 'Description'}</FieldLabel><Input id="new-description" value={description} required={creating !== 'rule'} readOnly={createPending} aria-describedby={creating === 'rule' ? undefined : 'new-description-hint'} onChange={event => setDescription(event.target.value)} />
-        {creating !== 'rule' && <p id="new-description-hint" className="text-xs text-muted-foreground">Say what it does and when to use it. Harnesses use this to decide when to load it.</p>}</Field></FieldGroup>
+        {creating !== 'rule' && <p id="new-description-hint" className="text-xs text-muted-foreground">Say what it does and when to use it. Harnesses use this to decide when to load it.</p>}</Field></FieldGroup>}
+      {bundled && nameError && <FieldError>{nameError}</FieldError>}
       <p className="text-sm text-muted-foreground">You can turn it on or off for each Harness under Assignment.</p><ErrorNotice error={creation.error} />
-      <DialogFooter><Button type="button" variant="outline" disabled={createPending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || describe || createPending}><Pending pending={createPending}>Create</Pending></Button></DialogFooter></form></DialogContent>
+      <DialogFooter><Button type="button" variant="outline" disabled={createPending} onClick={() => setCreating(undefined)}>Cancel</Button><Button type="submit" disabled={!!nameError || describe || createPending}><Pending pending={createPending}>{bundled ? 'Add to Draft' : 'Create'}</Pending></Button></DialogFooter></form></DialogContent>
     </Dialog>
     <Dialog open={!!entry} onOpenChange={open => { if (!open) leave(() => setSelected(undefined)); }}>
       <DialogContent ref={sheet} initialFocus={sheet} busy={edit === 'saving'} className="flex h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:h-[calc(100dvh-4rem)] sm:max-w-[min(72rem,calc(100%-4rem))]">

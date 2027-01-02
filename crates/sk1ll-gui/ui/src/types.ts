@@ -38,8 +38,8 @@ export interface Divergence { source: Source; name: string; commit: string }
 // `ahead`: it has newer commits to pull; `unrelated`: it holds another repo; `refused`: it refused this Machine's commits for good.
 export type BackupState = 'current' | 'pending' | 'ahead' | 'diverged' | 'unrelated' | 'refused';
 // `confirmed`: the newest commit of this Machine the backup is known to have, and when it had it.
-export interface BackupView { url: string; automatic: boolean; state: BackupState; confirmed?: { commit: string; at: number }; error?: string }
-export type BackupChange = { do: 'set'; url: string } | { do: 'remove' } | { do: 'automatic'; enabled: boolean };
+export interface BackupView { url: string; automatic: boolean; on_commit: boolean; authorization_required: boolean; state: BackupState; confirmed?: { commit: string; at: number }; error?: string }
+export type BackupChange = { do: 'set'; url: string } | { do: 'remove' } | { do: 'on_commit' } | { do: 'automatic'; enabled: boolean };
 // A kept version still in recovery (`entry`, its recovery id), or a note (`entry` null).
 export interface Unkept { item: ItemRef; entry: string | null; error: string }
 export interface MachineName { id: string; name: string }
@@ -282,7 +282,7 @@ export interface Editor { id: string; name: string; kind: 'gui' | 'terminal' | '
 export interface EditorsView { editors: Editor[]; preferred_editor: string }
 
 export interface PushResult { pushed: boolean }
-export interface CreateItemRequest { kind: 'skill' | 'rule'; name: string; description?: string }
+export interface CreateItemRequest { kind: 'skill' | 'rule'; name: string; description?: string; bundled?: 'sk1ll' }
 // Personal Skills and Rules only; Imports use removeImport. Both are Draft changes.
 export interface DeleteItemRequest { kind: 'skill' | 'rule'; name: string }
 export interface RenameItemRequest { kind: 'skill' | 'rule'; name: string; to: string }

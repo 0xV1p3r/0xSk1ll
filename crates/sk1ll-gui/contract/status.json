@@ -4,6 +4,9 @@
       "do": "automatic",
       "enabled": false
     },
+    "on_commit": {
+      "do": "on_commit"
+    },
     "remove": {
       "do": "remove"
     },
@@ -14,62 +17,74 @@
   },
   "backup_view": {
     "ahead": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "ahead",
       "url": "git@github.com:dev/skills.git"
     },
     "current": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "current",
       "url": "git@github.com:dev/skills.git"
     },
     "diverged": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "diverged",
       "url": "git@github.com:dev/skills.git"
     },
     "pending": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "pending",
       "url": "git@github.com:dev/skills.git"
     },
     "refused": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "refused",
       "url": "git@github.com:dev/skills.git"
     },
     "unrelated": {
+      "authorization_required": false,
       "automatic": true,
       "confirmed": {
         "at": 1760000000,
         "commit": "9f3c2a17d4e1"
       },
       "error": "could not resolve host github.com",
+      "on_commit": false,
       "state": "unrelated",
       "url": "git@github.com:dev/skills.git"
     }
@@ -164,12 +179,14 @@
     "linked": {
       "assignment_revision": 42,
       "backup": {
+        "authorization_required": false,
         "automatic": true,
         "confirmed": {
           "at": 1760000000,
           "commit": "9f3c2a17d4e1"
         },
         "error": "could not resolve host github.com",
+        "on_commit": false,
         "state": "pending",
         "url": "git@github.com:dev/skills.git"
       },

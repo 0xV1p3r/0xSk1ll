@@ -308,7 +308,7 @@ For an item that is called `diff` or `restore`, write `skill:diff`.
 | `adopt <harness> <name>` | Copy a hand edit or an unmanaged skill into the draft. A hand edit goes into the item it was placed from, found by its Item ID even if it was renamed since |
 | `recover list\|adopt\|discard\|export` | Inspect content that sync or pull moved aside: each entry's id, item, harness (or `pull`), age and whether it changed. `--paths` adds where it was and where it is kept. `discard --all` deletes every entry after confirming. [Groups](#recover-several-entries) can be listed, adopted, discarded and exported. `dismiss-notes` clears the notes an [interrupted keep](known-limitations.md#an-interrupted-keep-mine) left |
 | `draft`, `diff`, `commit`, `restore`, `push`, `pull` | Draft workflow, see above |
-| `backup [set <url>\|remove\|auto on\|off\|check]` | Show, choose or check the Git backup, and turn automatic backup on or off |
+| `backup [set <url>\|remove\|mode <mode>\|auto on\|off\|check]` | Show, choose or check the Git backup. [Modes](machines.md#back-up-to-a-git-remote) are `manual`, `on-commit` and `automatic` |
 | `peer [list]` | List linked Machines and those that ask to be |
 | `peer add <ssh destination>`, `peer accept\|decline <machine>` | Link two Machines: ask on one, agree on the other. See [Connect two Machines](machines.md#connect-two-machines) |
 | `peer check <machine or ssh destination>` | Connect and show which step fails. See [When it doesn't connect](machines.md#when-it-doesnt-connect) |

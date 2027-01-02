@@ -229,11 +229,25 @@ Any Git remote will do: a private GitHub repo, a bare repo on a NAS, a path on a
 ```sh
 sk1ll backup set git@github.com:me/skills.git
 sk1ll push                    # send this Machine's commits
-sk1ll backup auto on          # or push every commit in the background
+sk1ll backup mode on-commit   # try once each time you commit a Draft
 sk1ll backup                  # where it stands: last confirmed commit and when
 ```
 
-Automatic backup is off until you turn it on. A push that failed is tried again after 10 seconds, then after longer and longer waits, eight tries over about three hours. After that it waits for the next commit or for `sk1ll push`. A backup that fails never undoes a commit and never touches the Draft.
+With an SSH URL, Git uses your usual SSH configuration. The running daemon handles backup requests even from the CLI. If [Bitwarden](https://bitwarden.com/help/ssh-agent/) works in your terminal but the daemon cannot reach it, check whether you set `SSH_AUTH_SOCK` only in your shell. Set [`IdentityAgent`](https://man.openbsd.org/ssh_config#IdentityAgent) for the backup host in `~/.ssh/config` to the Bitwarden socket for your installation, or pass `SSH_AUTH_SOCK` to the daemon when it starts. The key used for linked Machines is separate.
+
+Run `sk1ll backup check` to test read access without applying changes. Bitwarden may ask you to unlock or approve a request, including during automatic backup. If a push fails, you can retry with `sk1ll push` when you are ready to approve it.
+
+Choose a mode in **Settings → Git backup** or with `sk1ll backup mode` on each Machine.
+
+| Mode | When it pushes |
+| --- | --- |
+| `manual` (default) | Only when you ask, including `sk1ll commit --push`. |
+| `on-commit` | Once after you commit a Draft in the app or CLI. Useful when you approve each SSH request. Commits from linked Machines wait for your next push. |
+| `automatic` | The daemon pushes pending commits in the background, including those received from linked Machines. |
+
+All modes send accumulated commits together. If Git reports an authentication failure, **Backup needs authorization** stays visible across restarts. On commit and Automatic pause even as new commits arrive. Unlock the agent or fix the credentials, then choose **Retry**. With pending commits this pushes them (`sk1ll push`), otherwise it checks the remote (`sk1ll backup check`). A successful contact clears the pause. The older `backup auto on` and `backup auto off` commands select Automatic and Manual.
+
+In Automatic mode a network failure is tried again after 10 seconds, then after longer and longer waits, eight tries over about three hours. After that it waits for the next commit or for `sk1ll push`. A backup that fails never undoes a commit and never touches the Draft.
 
 sk1ll only ever adds to the backup's history. It doesn't force-push or rebase. If the backup has commits this Machine lacks, `sk1ll backup check` finds out, and nothing is applied until you run `sk1ll pull`. If each side has commits the other lacks, run `sk1ll resolve backup`. If the remote refuses a push (a protected branch, say), automatic backup stops and shows the reason until there is something new to push or you run `sk1ll push`.
 
